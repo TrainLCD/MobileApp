@@ -128,6 +128,7 @@ export type Recording = {
   motion: { observedAtMs: number; legIndex: number; sample: MotionSample }[];
   stopTrial?: {
     model: string;
+    magneticGuidanceEnabled?: boolean;
     field: { timeMs: number; magnitude: number }[];
     decisions: (StopTrialObservation & {
       observedAtMs: number;

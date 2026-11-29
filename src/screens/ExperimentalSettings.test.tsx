@@ -96,6 +96,23 @@ describe('ExperimentalSettingsScreen', () => {
     ).toBe('false');
   });
 
+  it('磁気併用のオン・オフを保存し、次回起動時のトグルに反映する', () => {
+    jest.replaceProperty(appVariant, 'isDevApp', true);
+    const label = 'Use magnetic field for stop detection';
+    let screen = renderWithStore();
+    for (const enabled of [true, false]) {
+      fireEvent.press(screen.getByLabelText(label));
+      expect(storage.getString(STORAGE_KEYS.IMU_MAGNETIC_GUIDANCE)).toBe(
+        String(enabled)
+      );
+      screen.unmount();
+      screen = renderWithStore();
+      expect(
+        screen.getByLabelText(label).props.accessibilityState.checked
+      ).toBe(enabled);
+    }
+  });
+
   it('IMUシャドーモードを通常版に表示しない', () => {
     jest.replaceProperty(appVariant, 'isDevApp', false);
     expect(renderWithStore().queryByLabelText('IMU shadow mode')).toBeNull();

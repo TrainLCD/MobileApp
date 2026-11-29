@@ -26,39 +26,44 @@ test('frozen stop score uses only trailing samples and keeps the missing-field r
   expect(trial.step(sample(251))).toBeNull(); // missing 1 s of motion
 });
 
-test('sustained stop evidence changes only the reference while the field is active', () => {
-  jest.isolateModules(() => {
-    jest.doMock('../../assets/imu/stop-forest.json', () => ({
-      sourceSha256: 'test',
-      trees: [[[1]]],
-    }));
-    try {
-      const { ImuStopTrial: Trial } =
-        jest.requireActual<typeof import('./imuStopTrial')>('./imuStopTrial');
-      const trial = new Trial();
-      for (let i = 0; i < 250; i++) {
-        trial.addField(i * 100, 20 + 12 * (i % 2));
-        trial.step(sample(i));
+test.each([true, false])(
+  'magnetic suppression in guidance follows the toggle (%s)',
+  (enabled) => {
+    jest.isolateModules(() => {
+      jest.doMock('../../assets/imu/stop-forest.json', () => ({
+        sourceSha256: 'test',
+        trees: [[[1]]],
+      }));
+      try {
+        const { ImuStopTrial: Trial } =
+          jest.requireActual<typeof import('./imuStopTrial')>('./imuStopTrial');
+        const trial = new Trial();
+        for (let i = 0; i < 250; i++) {
+          trial.addField(i * 100, 20 + 12 * (i % 2));
+          trial.step(sample(i), enabled);
+        }
+        trial.addField(25000, 20);
+        expect(trial.step(sample(250), enabled)).toMatchObject({
+          baseline: 'stop',
+          magnetic: 'running',
+          guardedRestart: enabled ? 'running' : 'stop',
+          vetoEvidence: true,
+        });
+        // After field updates cease, the same frozen score can confirm both arms.
+        let last: ReturnType<ImuStopTrial['step']> = null;
+        for (let i = 251; i <= 275; i++)
+          last = trial.step(sample(i), enabled) ?? last;
+        expect(last).toMatchObject({
+          magnetic: 'stop',
+          magneticSd: null,
+          vetoEvidence: false,
+        });
+      } finally {
+        jest.dontMock('../../assets/imu/stop-forest.json');
       }
-      trial.addField(25000, 20);
-      expect(trial.step(sample(250))).toMatchObject({
-        baseline: 'stop',
-        magnetic: 'running',
-        vetoEvidence: true,
-      });
-      // After field updates cease, the same frozen score can confirm both arms.
-      let last: ReturnType<ImuStopTrial['step']> = null;
-      for (let i = 251; i <= 275; i++) last = trial.step(sample(i)) ?? last;
-      expect(last).toMatchObject({
-        magnetic: 'stop',
-        magneticSd: null,
-        vetoEvidence: false,
-      });
-    } finally {
-      jest.dontMock('../../assets/imu/stop-forest.json');
-    }
-  });
-});
+    });
+  }
+);
 
 test('a sample just beyond the upper edge of a feature window follows the training clock', () => {
   const trial = new ImuStopTrial();

@@ -8,7 +8,7 @@ import type { RouteStop } from '~/lib/imuShadow';
 import { ImuStopTrial, type StopTrialPhase } from '~/lib/imuStopTrial';
 import { rememberTrackDistances } from '~/lib/trackDistances';
 import {
-  imuShadowEnabledAtom,
+  imuRecordingActiveAtom,
   recordedRidePhaseAtom,
 } from '~/store/atoms/imuShadow';
 import {
@@ -97,7 +97,7 @@ it.each([
     }));
     mockListener = undefined;
     const store = createStore();
-    store.set(imuShadowEnabledAtom, recording);
+    store.set(imuRecordingActiveAtom, recording);
     store.set(stationsAtom, stops);
     store.set(stationAtom, stops[0]);
     store.set(selectedBoundAtom, stops[2]);

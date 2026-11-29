@@ -31,7 +31,11 @@ import {
 import type { StopTrialObservation, StopTrialPhase } from '~/lib/imuStopTrial';
 import { getTrackDistance } from '~/lib/trackDistances';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
-import { recordedRidePhaseAtom } from '~/store/atoms/imuShadow';
+import {
+  imuRecordingActiveAtom,
+  imuMagneticGuidanceAtom,
+  recordedRidePhaseAtom,
+} from '~/store/atoms/imuShadow';
 import { locationAtom, rawLocationAtom } from '~/store/atoms/location';
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
@@ -232,6 +236,7 @@ export const ImuShadowPanel = () => {
     const leg = recording?.legs.at(-1)?.leg;
     if (leg) store.set(clearImuDepartureAtom, leg);
     if (recording?.mode === 'imu') store.set(recordedRidePhaseAtom, null);
+    if (recording) store.set(imuRecordingActiveAtom, false);
     recordingRef.current = null;
     estimatorRef.current = null;
     activeRouteKeyRef.current = null;
@@ -550,6 +555,7 @@ export const ImuShadowPanel = () => {
         setTrialOutput(null);
       };
       let lastGuidancePhase: StopTrialPhase = 'waiting';
+      const magneticGuidanceEnabled = store.get(imuMagneticGuidanceAtom);
       const recording: Recording = {
         schemaVersion: 1,
         mode,
@@ -569,6 +575,7 @@ export const ImuShadowPanel = () => {
         ...(trialModule && {
           stopTrial: {
             model: trialModule.STOP_MODEL_ID,
+            magneticGuidanceEnabled,
             field: [],
             decisions: [],
           },
@@ -578,6 +585,7 @@ export const ImuShadowPanel = () => {
         throw new Error('route-unavailable');
       }
       recordingRef.current = recording;
+      store.set(imuRecordingActiveAtom, true);
       rememberImuShadowRecording(recording);
       void recordBattery(recording);
       let lastBatteryAt = recording.startedAtMs;
@@ -678,7 +686,9 @@ export const ImuShadowPanel = () => {
           });
           const advances =
             lastAcceptedTimeMs == null || sample.timeMs > lastAcceptedTimeMs;
-          const decision = advances ? trial.step(sample) : null;
+          const decision = advances
+            ? trial.step(sample, magneticGuidanceEnabled)
+            : null;
           if (advances && trial.lastMotionTimeMs === sample.timeMs) {
             if (
               lastAcceptedTimeMs != null &&

@@ -15,13 +15,18 @@ import {
   type Leg,
   MAX_GAP_SECONDS,
 } from '~/lib/imuShadow';
-import { loadImuShadowSensor, readMotionSample } from '~/lib/imuShadowSensor';
+import {
+  loadImuShadowSensor,
+  readMotionSample,
+  subscribeImuTrialField,
+} from '~/lib/imuShadowSensor';
 import type { ImuStopTrial, StopTrialPhase } from '~/lib/imuStopTrial';
 import { getTrackDistance } from '~/lib/trackDistances';
 import type { LineDirection } from '~/models/Bound';
 import { applyImuArrivalAtom } from '~/store/atoms/imuArrival';
 import {
-  imuShadowEnabledAtom,
+  imuRecordingActiveAtom,
+  imuMagneticGuidanceAtom,
   recordedRidePhaseAtom,
 } from '~/store/atoms/imuShadow';
 import { backgroundLocationTrackingAtom } from '~/store/atoms/location';
@@ -58,12 +63,13 @@ export const DevImuArrival = () => {
   const direction = useAtomValue(selectedDirectionAtom);
   const bound = useAtomValue(selectedBoundAtom);
   const simulation = useAtomValue(autoModeEnabledAtom);
-  const shadow = useAtomValue(imuShadowEnabledAtom);
+  const recording = useAtomValue(imuRecordingActiveAtom);
+  const magneticGuidance = useAtomValue(imuMagneticGuidanceAtom);
   const active = useIsAppActive();
   const focused = useIsFocused();
   const tracking = useAtomValue(backgroundLocationTrackingAtom);
   const rideMode =
-    focused && !simulation ? (shadow ? 'recording' : 'guidance') : null;
+    focused && !simulation ? (recording ? 'recording' : 'guidance') : null;
   const displayedLeg = useRef<Leg | null>(null);
   const session = useRef<{
     trial: ImuStopTrial | null;
@@ -97,14 +103,14 @@ export const DevImuArrival = () => {
   useEffect(() => {
     if (
       !enabled ||
-      shadow ||
+      recording ||
       !tracking ||
       !nativeMotion?.setRideBackgroundEnabled
     )
       return;
     nativeMotion.setRideBackgroundEnabled(true);
     return () => nativeMotion.setRideBackgroundEnabled?.(false);
-  }, [enabled, shadow, tracking, nativeMotion]);
+  }, [enabled, recording, tracking, nativeMotion]);
 
   useEffect(() => {
     if (
@@ -214,7 +220,7 @@ export const DevImuArrival = () => {
         displayedLeg.current = null;
       }
     };
-    if (shadow) {
+    if (recording) {
       const applyRecordedPhase = () => {
         const change = store.get(recordedRidePhaseAtom);
         applyPhase(change?.phase ?? null, change?.timeMs ?? 0);
@@ -225,6 +231,7 @@ export const DevImuArrival = () => {
 
     let disposed = false;
     let started = false;
+    let fieldSubscription: { remove(): void } | null = null;
     let subscription: { remove(): void } | undefined;
     const start = async () => {
       if (started || (!store.get(arrivedAtom) && ride.timeMs == null)) return;
@@ -258,6 +265,19 @@ export const DevImuArrival = () => {
         const { ImuStopTrial: Trial } =
           require('~/lib/imuStopTrial') as typeof import('~/lib/imuStopTrial');
         ride.trial ??= new Trial();
+        if (magneticGuidance) {
+          const active = () => !disposed && session.current === ride;
+          void subscribeImuTrialField((timeMs, magnitude) => {
+            if (active()) ride.trial?.addField(timeMs, magnitude);
+          }, active)
+            .then((subscription) => {
+              if (active()) fieldSubscription = subscription;
+              else subscription?.remove();
+            })
+            .catch(() => {
+              /* Continue with motion data alone. */
+            });
+        }
         sensor.setUpdateInterval(100);
         subscription = sensor.addListener((data) => {
           if (
@@ -290,7 +310,7 @@ export const DevImuArrival = () => {
             ride.firstDepartureMs = null;
           }
           ride.timeMs = sample.timeMs;
-          const decision = ride.trial?.step(sample);
+          const decision = ride.trial?.step(sample, magneticGuidance);
           if (decision) applyPhase(decision.guardedRestart, decision.timeMs);
           if (
             session.current === ride &&
@@ -315,11 +335,13 @@ export const DevImuArrival = () => {
       appStateSubscription.remove();
       disposed = true;
       unsubscribe();
+      fieldSubscription?.remove();
       subscription?.remove();
     };
   }, [
     enabled,
-    shadow,
+    recording,
+    magneticGuidance,
     route,
     origin,
     target,
