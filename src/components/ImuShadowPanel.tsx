@@ -234,9 +234,11 @@ export const ImuShadowPanel = () => {
       rememberFinalBatteryObservation(recording, recordBattery(recording));
     }
     const leg = recording?.legs.at(-1)?.leg;
-    if (leg) store.set(clearImuDepartureAtom, leg);
-    if (recording?.mode === 'imu') store.set(recordedRidePhaseAtom, null);
-    if (recording) store.set(imuRecordingActiveAtom, false);
+    if (recording?.mode === 'imu') {
+      if (leg) store.set(clearImuDepartureAtom, leg);
+      store.set(recordedRidePhaseAtom, null);
+      store.set(imuRecordingActiveAtom, false);
+    }
     recordingRef.current = null;
     estimatorRef.current = null;
     activeRouteKeyRef.current = null;
@@ -585,7 +587,7 @@ export const ImuShadowPanel = () => {
         throw new Error('route-unavailable');
       }
       recordingRef.current = recording;
-      store.set(imuRecordingActiveAtom, true);
+      if (mode === 'imu') store.set(imuRecordingActiveAtom, true);
       rememberImuShadowRecording(recording);
       void recordBattery(recording);
       let lastBatteryAt = recording.startedAtMs;
@@ -783,7 +785,7 @@ export const ImuShadowPanel = () => {
     const value = readEstimate(recording, atMs);
     recordDeparture(recording, atMs, value);
     recordEvent(recording, 'arrival', leg.toId, atMs, value);
-    store.set(clearImuDepartureAtom, leg);
+    if (recording.mode === 'imu') store.set(clearImuDepartureAtom, leg);
     arrivalMarkedAtRef.current = atMs;
     setArrivalMarked(true);
   };
