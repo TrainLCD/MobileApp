@@ -32,8 +32,8 @@ import type { StopTrialObservation, StopTrialPhase } from '~/lib/imuStopTrial';
 import { getTrackDistance } from '~/lib/trackDistances';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import {
-  imuRecordingActiveAtom,
   imuMagneticGuidanceAtom,
+  imuRecordingActiveAtom,
   recordedRidePhaseAtom,
 } from '~/store/atoms/imuShadow';
 import { locationAtom, rawLocationAtom } from '~/store/atoms/location';

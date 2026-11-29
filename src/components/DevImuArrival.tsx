@@ -25,8 +25,8 @@ import { getTrackDistance } from '~/lib/trackDistances';
 import type { LineDirection } from '~/models/Bound';
 import { applyImuArrivalAtom } from '~/store/atoms/imuArrival';
 import {
-  imuRecordingActiveAtom,
   imuMagneticGuidanceAtom,
+  imuRecordingActiveAtom,
   recordedRidePhaseAtom,
 } from '~/store/atoms/imuShadow';
 import { backgroundLocationTrackingAtom } from '~/store/atoms/location';
