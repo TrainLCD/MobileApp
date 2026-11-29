@@ -2,10 +2,17 @@ import findNearest from 'geolib/es/findNearest';
 import getDistance from 'geolib/es/getPreciseDistance';
 import { useAtomValue } from 'jotai';
 import type { Station } from '~/@types/graphql';
+import type { LineDirection } from '~/models/Bound';
 import { locationAtom } from '~/store/atoms/location';
+import getCurrentStationIndex from '~/utils/currentStationIndex';
 import { memoizeLastCalls, memoizeWeak } from '~/utils/memoizeLastCalls';
-import { stationAtom, stationsAtom } from '../store/atoms/station';
+import {
+  selectedDirectionAtom,
+  stationAtom,
+  stationsAtom,
+} from '../store/atoms/station';
 import getIsPass from '../utils/isPass';
+import { useLoopLine } from './useLoopLine';
 import { useNextStation } from './useNextStation';
 
 // GPS更新(Androidは約10秒間隔、iOSは移動距離基準)ごとに走る計算のため、
@@ -131,6 +138,21 @@ const resolveApproachingStation = memoizeLastCalls(
   4
 );
 
+// 地下で古い測位結果が届いても、最後に到着した駅より手前へ案内を戻さない。
+const isBehindDepartedStation = memoizeLastCalls(
+  (
+    stations: Station[],
+    departed: Station,
+    candidate: Station,
+    direction: LineDirection
+  ): boolean => {
+    const from = getCurrentStationIndex(stations, departed);
+    const to = getCurrentStationIndex(stations, candidate);
+    if (from < 0 || to < 0) return false;
+    return direction === 'INBOUND' ? to < from : to > from;
+  }
+);
+
 /**
  * GPSの現在地を起点に「実際に接近している次の停車駅」を求める。
  *
@@ -143,6 +165,8 @@ export const useApproachingStation = (): Station | undefined => {
   const location = useAtomValue(locationAtom);
   const stations = useAtomValue(stationsAtom);
   const departedStation = useAtomValue(stationAtom);
+  const direction = useAtomValue(selectedDirectionAtom);
+  const { isLoopLine } = useLoopLine();
   const latitude = location?.coords.latitude;
   const longitude = location?.coords.longitude;
 
@@ -168,7 +192,7 @@ export const useApproachingStation = (): Station | undefined => {
     departedStation ?? undefined
   );
 
-  return resolveApproachingStation(
+  const candidate = resolveApproachingStation(
     latitude,
     longitude,
     nearestStop,
@@ -177,4 +201,14 @@ export const useApproachingStation = (): Station | undefined => {
     departedStation?.id,
     departedStation?.groupId
   );
+  if (
+    candidate &&
+    departedStation &&
+    direction &&
+    !isLoopLine &&
+    isBehindDepartedStation(stations, departedStation, candidate, direction)
+  ) {
+    return nextOfDepartedStation;
+  }
+  return candidate;
 };

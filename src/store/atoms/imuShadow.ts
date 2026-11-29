@@ -9,7 +9,13 @@ export const imuShadowEnabledAtom = atomWithLazy(
   () => storage.getString(STORAGE_KEYS.IMU_SHADOW_ENABLED) === 'true'
 );
 
-// The foreground recorder owns the native sensor while shadow mode is enabled.
+export const imuMagneticGuidanceAtom = atomWithLazy(
+  () => storage.getString(STORAGE_KEYS.IMU_MAGNETIC_GUIDANCE) === 'true'
+);
+
+export const imuRecordingActiveAtom = atom(false);
+
+// The foreground recorder owns the sensor during a recording.
 // Publish only phase changes so ride guidance can use that same sensor stream.
 export const recordedRidePhaseAtom = atom<{
   phase: StopTrialPhase;

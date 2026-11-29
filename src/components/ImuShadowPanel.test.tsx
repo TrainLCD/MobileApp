@@ -7,7 +7,10 @@ import { type Station, TransportType } from '~/@types/graphql';
 import type { RouteStop } from '~/lib/imuShadow';
 import { getLastImuShadowRecording } from '~/lib/imuShadowRecording';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
-import { recordedRidePhaseAtom } from '~/store/atoms/imuShadow';
+import {
+  imuRecordingActiveAtom,
+  recordedRidePhaseAtom,
+} from '~/store/atoms/imuShadow';
 import { autoModeEnabledAtom, headerStateAtom } from '~/store/atoms/navigation';
 import {
   arrivedAtom,
@@ -100,6 +103,35 @@ jest.mock('~/utils/exportImuShadow', () => ({
     jest.requireActual('~/utils/exportImuShadow').exportImuShadow
   ),
 }));
+
+test.each([
+  ['Baseline', false],
+  ['Record IMU', true],
+] as const)(
+  '%s takes over ride guidance only when supplying motion phases',
+  async (button, suppliesPhases) => {
+    const previousState = AppState.currentState;
+    AppState.currentState = 'active';
+    const store = createStore();
+    const screen = render(
+      <Provider store={store}>
+        <ImuShadowPanel />
+      </Provider>
+    );
+    try {
+      await act(async () => fireEvent.press(screen.getByText(button)));
+      expect(screen.getByText('Finish & export')).toBeTruthy();
+      expect(store.get(imuRecordingActiveAtom)).toBe(suppliesPhases);
+      await act(async () =>
+        fireEvent.press(screen.getByText('Finish & export'))
+      );
+      expect(store.get(imuRecordingActiveAtom)).toBe(false);
+    } finally {
+      screen.unmount();
+      AppState.currentState = previousState;
+    }
+  }
+);
 
 test('records Android motion without requesting physical activity permission', async () => {
   const os = jest.replaceProperty(Platform, 'OS', 'android');

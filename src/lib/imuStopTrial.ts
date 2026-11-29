@@ -188,7 +188,10 @@ export class ImuStopTrial {
     return true;
   }
 
-  step(sample: MotionSample): StopTrialObservation | null {
+  step(
+    sample: MotionSample,
+    useMagneticGuidance = false
+  ): StopTrialObservation | null {
     const t = sample.timeMs;
     if (!Number.isFinite(t) || (this.previous && t <= this.previous.timeMs))
       return null;
@@ -279,7 +282,7 @@ export class ImuStopTrial {
     const guardedRestart = this.guardedRestart.phase;
     this.baseline.step(sample, p, false, gapMs);
     this.magnetic.step(sample, p, veto, gapMs);
-    this.guardedRestart.step(sample, p, false, gapMs);
+    this.guardedRestart.step(sample, p, useMagneticGuidance && veto, gapMs);
     if (
       p == null &&
       baseline === this.baseline.phase &&

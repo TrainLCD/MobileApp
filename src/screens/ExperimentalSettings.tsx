@@ -21,7 +21,10 @@ import {
   setRemoteTTSOverride,
 } from '~/lib/remoteTTSOverride';
 import { useAppColors } from '~/providers/AppColorsProvider';
-import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
+import {
+  imuMagneticGuidanceAtom,
+  imuShadowEnabledAtom,
+} from '~/store/atoms/imuShadow';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
 import { isLEDThemeAtom } from '~/store/atoms/theme';
 import tuningState from '~/store/atoms/tuning';
@@ -169,6 +172,9 @@ const ExperimentalSettingsScreen: React.FC = () => {
   const [tuning, setTuning] = useAtom(tuningState);
   const [servicePatternDetectionEnabled, setServicePatternDetectionEnabled] =
     useAtom(servicePatternDetectionEnabledAtom);
+  const [magneticGuidance, setMagneticGuidance] = useAtom(
+    imuMagneticGuidanceAtom
+  );
   const [imuShadowEnabled, setImuShadowEnabled] = useAtom(imuShadowEnabledAtom);
   // 値の情報源はモジュール側のキャッシュなので、画面はローカル state を持たず購読する。
   const remoteTTSOverride = useRemoteTTSOverride();
@@ -216,6 +222,19 @@ const ExperimentalSettingsScreen: React.FC = () => {
       showDialog(translate('errorTitle'), translate('failedToSavePreference'));
     }
   }, [tuning.telemetryEnabled, setTuning]);
+
+  const toggleMagneticGuidance = () => {
+    try {
+      storage.set(
+        STORAGE_KEYS.IMU_MAGNETIC_GUIDANCE,
+        String(!magneticGuidance)
+      );
+      setMagneticGuidance(!magneticGuidance);
+    } catch (error) {
+      console.error('Failed to save magnetic guidance setting', error);
+      showDialog(translate('errorTitle'), translate('failedToSavePreference'));
+    }
+  };
 
   const handleToggleImuShadow = () => {
     const enabled = !imuShadowEnabled;
@@ -307,6 +326,17 @@ const ExperimentalSettingsScreen: React.FC = () => {
             !isClip() &&
             (Platform.OS === 'ios' || Platform.OS === 'android') && (
               <>
+                <View style={styles.toggleSpacer}>
+                  <ToggleItem
+                    title={
+                      isJapanese
+                        ? '停車判定に磁気を併用'
+                        : 'Use magnetic field for stop detection'
+                    }
+                    state={magneticGuidance}
+                    onToggle={toggleMagneticGuidance}
+                  />
+                </View>
                 <View style={styles.toggleSpacer}>
                   <ToggleItem
                     title={isJapanese ? 'IMUシャドーモード' : 'IMU shadow mode'}
