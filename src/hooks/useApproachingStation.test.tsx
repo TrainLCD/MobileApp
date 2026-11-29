@@ -21,8 +21,13 @@ jest.mock('~/store/atoms/location', () => ({
 
 jest.mock('../store/atoms/station', () => ({
   __esModule: true,
+  selectedDirectionAtom: 'DIRECTION_ATOM',
   stationAtom: 'STATION_ATOM',
   stationsAtom: 'STATIONS_ATOM',
+}));
+
+jest.mock('./useLoopLine', () => ({
+  useLoopLine: () => ({ isLoopLine: false }),
 }));
 
 jest.mock('./useNextStation', () => ({
@@ -51,9 +56,11 @@ describe('useApproachingStation', () => {
 
   const setLocation = (
     coords: { latitude: number; longitude: number } | null,
-    currentStation?: ReturnType<typeof createStation>
+    currentStation?: ReturnType<typeof createStation>,
+    direction = 'INBOUND'
   ) => {
     mockUseAtomValue.mockImplementation((atom: unknown) => {
+      if (atom === 'DIRECTION_ATOM') return direction;
       if (atom === 'LOCATION_ATOM') {
         return coords ? { coords } : null;
       }
@@ -198,6 +205,29 @@ describe('useApproachingStation', () => {
     // 発車済みの X ではなく、次の停車駅 Y を接近駅として返す
     expect(result.id).toBe(3);
   });
+
+  it.each(['INBOUND', 'OUTBOUND'])(
+    '%s: 新高島を出た後にみなとみらいの位置情報が届いても横浜を案内する',
+    (direction) => {
+      const minatomirai = createStation(1, { latitude: 35, longitude: 139 });
+      const shintakashima = createStation(2, {
+        latitude: 35.1,
+        longitude: 139,
+      });
+      const yokohama = createStation(3, { latitude: 35.2, longitude: 139 });
+      stations = [minatomirai, shintakashima, yokohama];
+      if (direction === 'OUTBOUND') stations.reverse();
+      setLocation({ latitude: 35, longitude: 139 }, shintakashima, direction);
+      mockUseNextStation.mockImplementation((_ignorePass, origin) =>
+        origin === shintakashima ? yokohama : shintakashima
+      );
+
+      const { getByTestId } = render(<TestComponent />);
+      expect(JSON.parse(getByTestId('station').props.children).id).toBe(
+        yokohama.id
+      );
+    }
+  );
 
   it('次の停車駅が存在しない(終点)場合は最寄り停車駅を返す', () => {
     const stationA = createStation(1, { latitude: 35.0, longitude: 135.0 });
