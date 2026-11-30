@@ -1,31 +1,12 @@
-import * as Device from 'expo-device';
 import { useEffect, useRef } from 'react';
 import {
   EXPERIMENTAL_TELEMETRY_ENDPOINT_URL,
   EXPERIMENTAL_TELEMETRY_TOKEN,
 } from 'react-native-dotenv';
-import { z } from 'zod';
 import { TELEMETRY_MAX_QUEUE_SIZE } from '~/constants/telemetry';
 import { sanitizeTelemetryMessage } from '~/utils/sanitizeTelemetryMessage';
+import { sendLogEvent, type TelemetryLog } from '~/utils/telemetryEvents';
 import { useTelemetryEnabled } from './useTelemetryEnabled';
-
-const LogRequest = z.object({
-  device: z.string(),
-  timestamp: z.number(),
-  log: z.object({
-    type: z.enum(['system', 'app', 'client']),
-    level: z.enum(['debug', 'info', 'warn', 'error']),
-    message: z.string().min(1),
-  }),
-});
-
-type LogLevel = 'debug' | 'info' | 'warn' | 'error';
-
-type QueuedLog = {
-  message: string;
-  level: LogLevel;
-  timestamp: number;
-};
 
 const originalConsole = {
   log: console.log.bind(console),
@@ -52,7 +33,7 @@ export const useConsoleTelemetry = (
   token = EXPERIMENTAL_TELEMETRY_TOKEN
 ): void => {
   const isTelemetryEnabled = useTelemetryEnabled();
-  const queueRef = useRef<QueuedLog[]>([]);
+  const queueRef = useRef<TelemetryLog[]>([]);
   const isFlushingRef = useRef(false);
 
   useEffect(() => {
@@ -60,7 +41,7 @@ export const useConsoleTelemetry = (
       return;
     }
 
-    const enqueue = (level: LogLevel, args: unknown[]) => {
+    const enqueue = (level: TelemetryLog['level'], args: unknown[]) => {
       if (isFlushingRef.current) {
         return;
       }
@@ -93,8 +74,6 @@ export const useConsoleTelemetry = (
       originalConsole.error(...args);
     };
 
-    const device = Device.modelName ?? 'unknown';
-
     const flush = async () => {
       const queue = queueRef.current;
       if (isFlushingRef.current || queue.length === 0) {
@@ -104,35 +83,9 @@ export const useConsoleTelemetry = (
       isFlushingRef.current = true;
       const logs = queue.splice(0, queue.length);
 
+      // 送信エラーを console に出すと再びキューに入るため、ここでは記録しない。
       await Promise.allSettled(
-        logs.map(async (log) => {
-          const payload = LogRequest.safeParse({
-            device,
-            timestamp: log.timestamp,
-            log: {
-              type: 'app',
-              level: log.level,
-              message: log.message,
-            },
-          });
-
-          if (payload.error) {
-            return;
-          }
-
-          try {
-            await fetch(`${baseUrl}/api/log`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${token}`,
-              },
-              body: JSON.stringify(payload.data),
-            });
-          } catch {
-            // NOTE: 送信失敗時はカスケードエラーを防ぐため静かに無視する
-          }
-        })
+        logs.map((log) => sendLogEvent(baseUrl, token, log))
       );
 
       isFlushingRef.current = false;

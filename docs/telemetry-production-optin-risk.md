@@ -34,15 +34,9 @@ isTelemetryEnabledByBuild = isDevApp && ENABLE_EXPERIMENTAL_TELEMETRY === 'true'
 | `sendLogEvent` / `sendInteractionEvent` | アプリ内ログ、`app_launch` などの操作イベント | 随時 |
 | `useConsoleTelemetry` | `console.log` / `debug` / `warn` / `error` の全出力 | 5 秒ごとにフラッシュ |
 
-送信先はいずれも `EXPERIMENTAL_TELEMETRY_ENDPOINT_URL`。GraphQL ミューテーション
-(`/graphql`) と、コンソールテレメトリだけが使う REST (`/api/log`) の 2 系統がある。
-
-ただし後者には対応するルートが無い。THQ (`TrainLCD/THQ`) のルータに定義されて
-いるのは `/`、`/ws`、`/healthz`、`/graphql` の 4 つで、`/api/log` は含まれない
-(`src/server.rs`)。GraphQL 側には同じ役割の `sendLogEvent` があり、そちらは
-`sessionId` / `appVersion` / `platform` / `channel` も受け取れる。クライアント側は
-カスケードエラーを防ぐため送信結果を見ないので、この不一致はアプリ側からは
-分からない。どちらへ寄せるかの方針決めは TrainLCD/THQ#38。
+すべてのイベントを `EXPERIMENTAL_TELEMETRY_ENDPOINT_URL` の `/graphql` に送信します。
+コンソールログには `sendLogEvent` を使います。ログの出力時刻とレベルを保持し、
+位置情報や操作イベントと同じ `sessionId`、`appVersion`、`platform`、`channel` を付けます。
 
 ### 同意文言と取得範囲のズレ
 
@@ -98,13 +92,6 @@ production 環境のビルドで `transform-remove-console` を有効にし、`w
 `sanitizeTelemetryMessage` の防御は正規表現 4 本
 (`src/utils/sanitizeTelemetryMessage.ts`) で、キー名が想定外の秘密情報や生の JWT は
 素通りする。
-
-加えて `/api/log` への送信ペイロードには `channel` も `sessionId` も入っていない
-ため、本番ログと canary ログが基盤側で区別できない。
-
-前述のとおり、この経路の送信先 `/api/log` は THQ のルータに無い。受け口を用意すれば
-上記の内容がそのまま流れ込むので、本番へ出す前にコンソール経路を `sendLogEvent` へ
-寄せるか、経路ごと落とすかを決めておく。
 
 対応は、本番では `FxConsoleTelemetry` (`src/screens/Main.tsx`) をマウントしない。
 出すなら `warn` / `error` 限定かつ送信元を許可リストで絞る作りに変えてから。
