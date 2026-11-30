@@ -1,5 +1,7 @@
 import { renderHook } from '@testing-library/react-native';
+import { getDefaultStore } from 'jotai';
 import { useTelemetrySender } from '~/hooks/useTelemetrySender';
+import tuningState from '~/store/atoms/tuning';
 
 jest.mock('~/utils/telemetryConfig', () => ({
   isTelemetryEnabledByBuild: false,
@@ -7,15 +9,6 @@ jest.mock('~/utils/telemetryConfig', () => ({
 
 jest.mock('expo-device', () => ({
   modelName: 'TestDevice',
-}));
-
-jest.mock('jotai', () => ({
-  atom: jest.fn(),
-  useAtomValue: jest.fn(() => ({
-    arrived: false,
-    approaching: true,
-    telemetryEnabled: false,
-  })),
 }));
 
 jest.mock('~/hooks/useIsPassing', () => ({
@@ -31,7 +24,7 @@ jest.mock('~/hooks/useCurrentLine', () => ({
 }));
 
 jest.mock('~/store/atoms/location', () => ({
-  locationAtom: null,
+  locationAtom: jest.requireActual('jotai').atom(null),
   accuracyHistoryAtom: [],
 }));
 
@@ -41,6 +34,10 @@ describe('useTelemetrySender (ENABLE_EXPERIMENTAL_TELEMETRY=false)', () => {
   let consoleWarnSpy: jest.SpyInstance;
 
   beforeEach(() => {
+    getDefaultStore().set(tuningState, (prev) => ({
+      ...prev,
+      telemetryEnabled: true,
+    }));
     mockFetch = jest.fn();
 
     consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation();

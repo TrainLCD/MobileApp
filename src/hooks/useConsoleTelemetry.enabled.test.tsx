@@ -1,6 +1,8 @@
-import { renderHook } from '@testing-library/react-native';
+import { act, renderHook } from '@testing-library/react-native';
+import { getDefaultStore } from 'jotai';
 import { useConsoleTelemetry } from '~/hooks/useConsoleTelemetry';
-import { useTelemetryEnabled } from '~/hooks/useTelemetryEnabled';
+import { consoleLogOptInAtom } from '~/store/atoms/telemetry';
+import tuningState from '~/store/atoms/tuning';
 
 jest.mock('expo-application', () => ({
   nativeApplicationVersion: '1.2.3',
@@ -12,13 +14,11 @@ jest.mock('expo-device', () => ({ modelName: 'MockDevice' }));
 jest.mock('~/utils/telemetryConfig', () => ({
   isTelemetryEnabledByBuild: true,
 }));
-jest.mock('~/hooks/useTelemetryEnabled', () => ({
-  useTelemetryEnabled: jest.fn(),
-}));
 jest.mock('~/constants/telemetry', () => ({
   TELEMETRY_MAX_QUEUE_SIZE: 5,
 }));
 
+const store = getDefaultStore();
 let mockFetch: jest.Mock;
 
 // NOTE: console.* のオリジナルを保存してテスト間で復元する
@@ -39,7 +39,8 @@ describe('useConsoleTelemetry (enabled)', () => {
     });
     global.fetch = mockFetch;
 
-    (useTelemetryEnabled as jest.Mock).mockReturnValue(true);
+    store.set(tuningState, (prev) => ({ ...prev, telemetryEnabled: true }));
+    store.set(consoleLogOptInAtom, true);
 
     jest.useFakeTimers();
   });
@@ -311,6 +312,70 @@ describe('useConsoleTelemetry (enabled)', () => {
     ).toBe('next message');
 
     unmount();
+  });
+
+  test('buffers logs while the previous GraphQL response body is pending', async () => {
+    let finish!: () => void;
+    const body = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    mockFetch.mockResolvedValueOnce({ ok: true, json: () => body });
+    const { unmount } = renderHook(() =>
+      useConsoleTelemetry('https://example.com')
+    );
+    console.warn('first');
+    await jest.advanceTimersByTimeAsync(5000);
+    console.error('second');
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    finish();
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(
+      mockFetch.mock.calls.map(
+        ([, init]) => JSON.parse(init.body).variables.input.message
+      )
+    ).toEqual(['first', 'second']);
+    unmount();
+  });
+
+  test.each(['console', 'telemetry'])(
+    'discards queued logs on %s opt-out',
+    async (setting) => {
+      const { unmount } = renderHook(() =>
+        useConsoleTelemetry('https://example.com')
+      );
+      console.warn('queued before opt-out');
+      act(() => {
+        if (setting === 'console') store.set(consoleLogOptInAtom, false);
+        else
+          store.set(tuningState, (prev) => ({
+            ...prev,
+            telemetryEnabled: false,
+          }));
+      });
+      console.warn('after opt-out');
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(mockFetch).not.toHaveBeenCalled();
+      unmount();
+    }
+  );
+
+  test('does not capture console output with only the original telemetry opt-in', async () => {
+    store.set(consoleLogOptInAtom, false);
+    const before = console.warn;
+    const { unmount } = renderHook(() =>
+      useConsoleTelemetry('https://example.com')
+    );
+    expect(console.warn).toBe(before);
+    console.warn('before explicit consent');
+    act(() => store.set(consoleLogOptInAtom, true));
+    console.warn('after explicit consent');
+    unmount();
+    expect(
+      mockFetch.mock.calls.map(
+        ([, init]) => JSON.parse(init.body).variables.input.message
+      )
+    ).toEqual(['after explicit consent']);
   });
 
   test('should not send if baseUrl is empty', () => {

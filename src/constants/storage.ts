@@ -22,6 +22,7 @@ export const STORAGE_KEYS = {
   WEEKDAY_ALERT_DISMISSED: '@TrainLCD:weekdayAlertDismissed',
   PARTIALLY_PASS_ALERT_DISMISSED: '@TrainLCD:partiallyPassAlertDismissed',
   TELEMETRY_ENABLED: '@TrainLCD:telemetryEnabled',
+  CONSOLE_LOGS_ENABLED: '@TrainLCD:consoleLogsEnabled',
   IMU_MAGNETIC_GUIDANCE: '@TrainLCD:imuMagneticGuidance',
   IMU_SHADOW_ENABLED: '@TrainLCD:imuShadowEnabled',
   DEV_OVERLAY_ENABLED: '@TrainLCD:devOverlayEnabled',

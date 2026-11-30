@@ -26,6 +26,7 @@ import {
   imuShadowEnabledAtom,
 } from '~/store/atoms/imuShadow';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
+import { consoleLogOptInAtom } from '~/store/atoms/telemetry';
 import { isLEDThemeAtom } from '~/store/atoms/theme';
 import tuningState from '~/store/atoms/tuning';
 import { isJapanese, translate } from '~/translation';
@@ -170,6 +171,7 @@ const ExperimentalSettingsScreen: React.FC = () => {
   const isLEDTheme = useAtomValue(isLEDThemeAtom);
   const colors = useAppColors();
   const [tuning, setTuning] = useAtom(tuningState);
+  const [consoleLogOptIn, setConsoleLogOptIn] = useAtom(consoleLogOptInAtom);
   const [servicePatternDetectionEnabled, setServicePatternDetectionEnabled] =
     useAtom(servicePatternDetectionEnabledAtom);
   const [magneticGuidance, setMagneticGuidance] = useAtom(
@@ -222,6 +224,17 @@ const ExperimentalSettingsScreen: React.FC = () => {
       showDialog(translate('errorTitle'), translate('failedToSavePreference'));
     }
   }, [tuning.telemetryEnabled, setTuning]);
+
+  const handleToggleConsoleLogs = () => {
+    const enabled = !consoleLogOptIn;
+    try {
+      storage.set(STORAGE_KEYS.CONSOLE_LOGS_ENABLED, String(enabled));
+      setConsoleLogOptIn(enabled);
+    } catch (error) {
+      console.error('Failed to save console log setting', error);
+      showDialog(translate('errorTitle'), translate('failedToSavePreference'));
+    }
+  };
 
   const toggleMagneticGuidance = () => {
     try {
@@ -294,6 +307,20 @@ const ExperimentalSettingsScreen: React.FC = () => {
           >
             {translate('telemetryDescription')}
           </Typography>
+          {tuning.telemetryEnabled && (
+            <View style={styles.toggleSpacer}>
+              <ToggleItem
+                title={translate('consoleLogTelemetryTitle')}
+                state={consoleLogOptIn}
+                onToggle={handleToggleConsoleLogs}
+              />
+              <Typography
+                style={[styles.description, { color: colors.secondaryText }]}
+              >
+                {translate('consoleLogTelemetryDescription')}
+              </Typography>
+            </View>
+          )}
           <View style={styles.toggleSpacer}>
             <ToggleItem
               title={translate('untouchableModeTitle')}

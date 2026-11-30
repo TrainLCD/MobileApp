@@ -38,13 +38,12 @@ isTelemetryEnabledByBuild = isDevApp && ENABLE_EXPERIMENTAL_TELEMETRY === 'true'
 コンソールログには `sendLogEvent` を使います。ログの出力時刻とレベルを保持し、
 位置情報や操作イベントと同じ `sessionId`、`appVersion`、`platform`、`channel` を付けます。
 
-### 同意文言と取得範囲のズレ
+### コンソールログの選択
 
-トグルの説明は `telemetryDescription` (`assets/translations/ja.json:351`,
-`assets/translations/en.json:350`) の「お使いの端末の地理的座標を解析用サーバに
-送信します」だけ。バッテリー・端末モデル・ログ本文・操作イベントは説明されて
-いない。同意を取る地点の文言が実際の取得範囲を下回っているので、ポリシーと
-あわせてこの文言も直す必要がある。
+試験的機能の「テレメトリ」を有効にすると、「コンソールログを送信」を選べます。
+初期値はオフです。以前からテレメトリを使っている端末でも、ログ送信を選ぶまで本文を収集しません。
+この設定は MMKV の `STORAGE_KEYS.CONSOLE_LOGS_ENABLED` に保存します。
+どちらかをオフにするとコンソールログの収集を停止し、キューの未送信分を破棄します。
 
 ## プライバシーポリシーとの矛盾
 

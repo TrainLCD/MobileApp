@@ -1,12 +1,13 @@
-import { useEffect, useRef } from 'react';
+import { useAtomValue, useStore } from 'jotai';
+import { useEffect } from 'react';
 import {
   EXPERIMENTAL_TELEMETRY_ENDPOINT_URL,
   EXPERIMENTAL_TELEMETRY_TOKEN,
 } from 'react-native-dotenv';
 import { TELEMETRY_MAX_QUEUE_SIZE } from '~/constants/telemetry';
+import { consoleTelemetryEnabledAtom } from '~/store/atoms/telemetry';
 import { sanitizeTelemetryMessage } from '~/utils/sanitizeTelemetryMessage';
 import { sendLogEvent, type TelemetryLog } from '~/utils/telemetryEvents';
-import { useTelemetryEnabled } from './useTelemetryEnabled';
 
 const originalConsole = {
   log: console.log.bind(console),
@@ -32,25 +33,22 @@ export const useConsoleTelemetry = (
   baseUrl = EXPERIMENTAL_TELEMETRY_ENDPOINT_URL,
   token = EXPERIMENTAL_TELEMETRY_TOKEN
 ): void => {
-  const isTelemetryEnabled = useTelemetryEnabled();
-  const queueRef = useRef<TelemetryLog[]>([]);
-  const isFlushingRef = useRef(false);
+  const store = useStore();
+  const enabled = useAtomValue(consoleTelemetryEnabledAtom);
 
   useEffect(() => {
-    if (!isTelemetryEnabled || !baseUrl) {
+    if (!enabled || !baseUrl) {
       return;
     }
 
+    const queue: TelemetryLog[] = [];
+    let isFlushing = false;
     const enqueue = (level: TelemetryLog['level'], args: unknown[]) => {
-      if (isFlushingRef.current) {
-        return;
-      }
       const message = sanitizeTelemetryMessage(formatArgs(args));
       if (!message) {
         return;
       }
 
-      const queue = queueRef.current;
       if (queue.length >= TELEMETRY_MAX_QUEUE_SIZE) {
         queue.shift();
       }
@@ -74,25 +72,25 @@ export const useConsoleTelemetry = (
       originalConsole.error(...args);
     };
 
-    const flush = async () => {
-      const queue = queueRef.current;
-      if (isFlushingRef.current || queue.length === 0) {
-        return;
-      }
-
-      isFlushingRef.current = true;
-      const logs = queue.splice(0, queue.length);
-
-      // 送信エラーを console に出すと再びキューに入るため、ここでは記録しない。
+    const sendQueuedLogs = async () => {
+      // 設定をオフにした際にも cleanup が走るため、未送信分を送る直前に同意を確認する。
+      if (!queue.length || !store.get(consoleTelemetryEnabledAtom)) return;
+      const logs = queue.splice(0);
       await Promise.allSettled(
         logs.map((log) => sendLogEvent(baseUrl, token, log))
       );
-
-      isFlushingRef.current = false;
     };
 
-    // 毎秒fetchするとログ量が少ない通常時に無線通信を起こしすぎるため5秒間隔に伸ばす
-    const intervalId = setInterval(flush, 5000);
+    // 送信中に発生したログはキューに残し、次の5秒間隔で送る。
+    const intervalId = setInterval(async () => {
+      if (isFlushing) return;
+      isFlushing = true;
+      try {
+        await sendQueuedLogs();
+      } finally {
+        isFlushing = false;
+      }
+    }, 5000);
 
     return () => {
       console.log = originalConsole.log;
@@ -100,7 +98,7 @@ export const useConsoleTelemetry = (
       console.warn = originalConsole.warn;
       console.error = originalConsole.error;
       clearInterval(intervalId);
-      flush();
+      void sendQueuedLogs();
     };
-  }, [isTelemetryEnabled, baseUrl, token]);
+  }, [enabled, baseUrl, token, store]);
 };

@@ -10,6 +10,7 @@ import {
 import { storage } from '~/lib/storage';
 import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
+import { consoleLogOptInAtom } from '~/store/atoms/telemetry';
 import tuningState from '~/store/atoms/tuning';
 import {
   getDialogPresentationSnapshot,
@@ -177,6 +178,36 @@ describe('ExperimentalSettingsScreen', () => {
 
     expect(store.get(tuningState).telemetryEnabled).toBe(true);
     expect(storage.getString(STORAGE_KEYS.TELEMETRY_ENABLED)).toBe('true');
+  });
+
+  it('既存のテレメトリ設定からログ送信に同意したとみなさず、保存した選択を次回も使う', () => {
+    storage.remove(STORAGE_KEYS.CONSOLE_LOGS_ENABLED);
+    storage.set(STORAGE_KEYS.TELEMETRY_ENABLED, 'true');
+    const screen = renderWithStore(true);
+    const toggle = () => screen.getByLabelText('consoleLogTelemetryTitle');
+    expect(screen.getByText('consoleLogTelemetryDescription')).toBeTruthy();
+    expect(toggle().props.accessibilityState.checked).toBe(false);
+    fireEvent.press(toggle());
+    expect(createStore().get(consoleLogOptInAtom)).toBe(true);
+    fireEvent.press(toggle());
+    expect(createStore().get(consoleLogOptInAtom)).toBe(false);
+    expect(screen.store.get(tuningState).telemetryEnabled).toBe(true);
+    fireEvent.press(screen.getByLabelText('optInTelemetryTitle'));
+    expect(screen.queryByLabelText('consoleLogTelemetryTitle')).toBeNull();
+  });
+
+  it('ログ送信の同意を保存できなければオフのままにする', () => {
+    storage.remove(STORAGE_KEYS.CONSOLE_LOGS_ENABLED);
+    const screen = renderWithStore(true);
+    jest.spyOn(storage, 'set').mockImplementationOnce(() => {
+      throw new Error('storage unavailable');
+    });
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    fireEvent.press(screen.getByLabelText('consoleLogTelemetryTitle'));
+    expect(screen.store.get(consoleLogOptInAtom)).toBe(false);
+    expect(getDialogPresentationSnapshot().request?.message).toBe(
+      'failedToSavePreference'
+    );
   });
 
   it('テレメトリをOFFにするとatomとストレージへ保存される', () => {
