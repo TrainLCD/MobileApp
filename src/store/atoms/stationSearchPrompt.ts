@@ -8,3 +8,7 @@ export const stationSearchModalVisibleAtom = atom(false);
 // 測位が取れない)と最寄り駅APIの失敗・該当なしのどれでも true になる。
 // NowHeader が「取得中のスケルトンを出し続ける」か「駅名検索を促す」かの分岐に使う。
 export const stationResolveFailedAtom = atom(false);
+
+// バス一覧は駅の確定時の座標を使う。検索候補のための測位には追従しない。
+export type BusSearchCoords = { latitude: number; longitude: number };
+export const busSearchCoordsAtom = atom<BusSearchCoords | null>(null);

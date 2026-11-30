@@ -2,8 +2,10 @@ import { useQuery } from '@tanstack/react-query';
 import { renderHook } from '@testing-library/react-native';
 import { useAtomValue } from 'jotai';
 import { TransportType } from '~/@types/graphql';
+import { queryClient } from '~/lib/gql';
+import { busSearchCoordsAtom } from '~/store/atoms/stationSearchPrompt';
 import { createLine, createStation } from '~/utils/test/factories';
-import { useNearbyBusLines } from './useNearbyBusLines';
+import { refreshNearbyBusLines, useNearbyBusLines } from './useNearbyBusLines';
 
 jest.mock('@tanstack/react-query', () => ({ useQuery: jest.fn() }));
 jest.mock('jotai', () => ({
@@ -11,10 +13,11 @@ jest.mock('jotai', () => ({
   useAtomValue: jest.fn(),
 }));
 jest.mock('~/lib/gql', () => ({
+  queryClient: { invalidateQueries: jest.fn() },
   graphqlQueryKey: (_: unknown, coords: object) => [coords],
 }));
 
-it('現在地の有無に応じてバス路線を切り替え、同じ路線は近い乗り場を残す', () => {
+it('確定済みの座標でバス路線を切り替え、同じ路線は近い乗り場を残す', () => {
   const rail = createLine(1);
   const stationBus = createLine(2, { transportType: TransportType.Bus });
   const bus = createLine(3, { transportType: TransportType.Bus });
@@ -40,7 +43,12 @@ it('現在地の有無に応じてバス路線を切り替え、同じ路線は�
   );
 
   const coords = { latitude: 35, longitude: 139 };
-  (useAtomValue as jest.Mock).mockReturnValue({ coords });
+  let deviceLocation = { coords };
+  (useAtomValue as jest.Mock).mockImplementation((atom) =>
+    atom === busSearchCoordsAtom ? coords : deviceLocation
+  );
+  rerender({});
+  deviceLocation = { coords: { latitude: 34, longitude: 135 } };
   rerender({});
   expect(useQuery).toHaveBeenLastCalledWith(
     expect.objectContaining({ queryKey: [coords], enabled: true })
@@ -52,16 +60,10 @@ it('現在地の有無に応じてバス路線を切り替え、同じ路線は�
 });
 
 it('座標が同じでも初回取得に失敗したバス停を再取得できる', async () => {
-  const refetch = jest.fn().mockResolvedValue({});
-  (useQuery as jest.Mock).mockReturnValue({
-    data: undefined,
-    isError: true,
-    refetch,
-  });
-  (useAtomValue as jest.Mock).mockReturnValue({
-    coords: { latitude: 35, longitude: 139 },
-  });
-  const { result } = renderHook(() => useNearbyBusLines(createStation(1)));
-  await result.current.refetchBusStops?.();
-  expect(refetch).toHaveBeenCalledTimes(1);
+  const coords = { latitude: 35, longitude: 139 };
+  await refreshNearbyBusLines(coords);
+  expect(queryClient.invalidateQueries).toHaveBeenCalledWith(
+    { queryKey: [coords], exact: true },
+    { cancelRefetch: false }
+  );
 });
