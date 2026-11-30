@@ -1,6 +1,10 @@
 import { act, fireEvent, render } from '@testing-library/react-native';
 import { StyleSheet } from 'react-native';
 import type { Line, Station } from '~/@types/graphql';
+import {
+  getHorizontalStationNameWidth,
+  HORIZONTAL_STATION_NAME_MAX_CHARS,
+} from './LineBoard/shared/styles/commonStyles';
 import LineBoardSanyo, {
   getPassBetween,
   SANYO_BAR_COLORS,
@@ -166,16 +170,19 @@ describe('LineBoardSanyo', () => {
   });
 
   it.each(['とうきょうスカイツリー', '東京ビッグサイト', 'センター'])(
-    '表示区間に「%s」があると短い駅名も斜め書きにする',
+    '表示区間に「%s」があると短い駅名も共通の折り返し幅で斜め書きにする',
     (name) => {
       const { getByText } = renderBoard([
         ...stations,
         makeStation(4, name, 'HS-34'),
       ]);
       for (const label of [name, '元町']) {
-        expect(
-          StyleSheet.flatten(getByText(label).props.style).transform
-        ).toEqual([{ rotate: '-55deg' }]);
+        expect(StyleSheet.flatten(getByText(label).props.style)).toMatchObject({
+          transform: [{ rotate: '-55deg' }],
+          width: getHorizontalStationNameWidth(
+            HORIZONTAL_STATION_NAME_MAX_CHARS
+          ),
+        });
       }
     }
   );
