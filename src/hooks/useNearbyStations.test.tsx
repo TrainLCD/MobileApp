@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react-native';
 import { type ReactNode, StrictMode } from 'react';
+import { TransportType } from '~/@types/graphql';
 import { TOEI_SHINJUKU_LINE_STATIONS } from '~/__fixtures__/station';
 import { gqlRequest } from '~/lib/gql';
 import { useNearbyStations } from './useNearbyStations';
@@ -18,7 +19,9 @@ const first = TOEI_SHINJUKU_LINE_STATIONS[0];
 const second = TOEI_SHINJUKU_LINE_STATIONS[1];
 const initialProps = { latitude: 35, longitude: 139, visible: true };
 const clients: QueryClient[] = [];
-const setup = (props = initialProps) => {
+const setup = (
+  props: Parameters<typeof useNearbyStations>[0] = initialProps
+) => {
   const client = new QueryClient({
     defaultOptions: {
       queries: {
@@ -188,6 +191,27 @@ it('以前の座標へ戻るとキャッシュから一覧を復元する', asyn
     expect(result.current.data?.stationsNearby).toEqual([second])
   );
   rerender(initialProps);
+  await waitFor(() =>
+    expect(result.current.data?.stationsNearby).toEqual([first])
+  );
+  expect(mockRequest).toHaveBeenCalledTimes(2);
+});
+
+it('同じ座標でも交通手段ごとに候補を取得し、元の条件のキャッシュに戻せる', async () => {
+  mockRequest.mockResolvedValueOnce({ stationsNearby: [first] });
+  mockRequest.mockResolvedValueOnce({ stationsNearby: [first, second] });
+  const { result, rerender } = setup({
+    ...initialProps,
+    transportType: TransportType.Rail,
+  });
+  await waitFor(() =>
+    expect(result.current.data?.stationsNearby).toEqual([first])
+  );
+  rerender({ ...initialProps, transportType: TransportType.RailAndBus });
+  await waitFor(() =>
+    expect(result.current.data?.stationsNearby).toEqual([first, second])
+  );
+  rerender({ ...initialProps, transportType: TransportType.Rail });
   await waitFor(() =>
     expect(result.current.data?.stationsNearby).toEqual([first])
   );

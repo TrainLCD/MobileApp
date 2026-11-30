@@ -1,5 +1,6 @@
 import { act, render } from '@testing-library/react-native';
 import type { ReactNode } from 'react';
+import { TransportType } from '~/@types/graphql';
 import { useLazyGraphQLQuery } from '~/hooks/useLazyGraphQLQuery';
 import { useNearbyStations } from '~/hooks/useNearbyStations';
 import { gqlClient } from '~/lib/gql';
@@ -10,8 +11,10 @@ import {
 import { showDialogWhilePresenting } from '~/utils/dialogPresentation';
 import { createStation } from '~/utils/test/factories';
 import { CommonCard } from './CommonCard';
+import { FilterValueChip } from './FilterValueChip';
 import { SearchBar } from './SearchBar';
 import { StationSearchModal } from './StationSearchModal';
+import { FilterAxisChip } from './TrainTypeFilterBar';
 
 jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
@@ -101,7 +104,9 @@ it('駅名を再検索した後に届いた詳細を破棄する', async () => {
     void press();
   });
   act(() => view.UNSAFE_getByType(SearchBar).props.onSearch('Maeb'));
-  expect(fetchCandidates).toHaveBeenCalledWith({ variables: { name: 'Maeb' } });
+  expect(fetchCandidates).toHaveBeenCalledWith({
+    variables: { name: 'Maeb', transportType: TransportType.Rail },
+  });
   await act(async () => {
     delayed.resolve({ data: { stations: [detail] } });
     await delayed.promise;
@@ -127,4 +132,24 @@ it('周辺駅から選ぶときは取得済みの詳細を使う', async () => {
   await act(press);
   expect(gqlClient.query).not.toHaveBeenCalled();
   expect(onSelect).toHaveBeenCalledWith(detail);
+});
+
+it('周辺駅と同じ条件で駅名を検索し、バスを切り替えると同じ駅名で再検索する', () => {
+  const { view } = setup(false);
+  act(() => view.UNSAFE_getByType(FilterAxisChip).props.onPress());
+  const chip = () => view.UNSAFE_getByType(FilterValueChip).props;
+  expect(chip().selected).toBe(false);
+  expect(useNearbyStations).toHaveBeenLastCalledWith(
+    expect.objectContaining({ transportType: TransportType.Rail })
+  );
+  act(() => view.UNSAFE_getByType(SearchBar).props.onSearch('東京'));
+  act(() => chip().onPress());
+  expect(chip().selected).toBe(true);
+  expect(fetchCandidates).toHaveBeenLastCalledWith({
+    variables: { name: '東京', transportType: TransportType.RailAndBus },
+  });
+  act(() => chip().onPress());
+  expect(fetchCandidates).toHaveBeenLastCalledWith({
+    variables: { name: '東京', transportType: TransportType.Rail },
+  });
 });

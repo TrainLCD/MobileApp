@@ -3130,6 +3130,7 @@ export type GetLineStationsQuery = {
 
 export type GetStationSearchCandidatesQueryVariables = Exact<{
   name: string;
+  transportType: TransportType | null | undefined;
 }>;
 
 export type GetStationSearchCandidatesQuery = {
