@@ -706,7 +706,10 @@ export const ImuShadowPanel = () => {
             clearTrialDisplay();
           }
           if (decision && trialLog) {
-            if (decision.guardedRestart !== lastGuidancePhase) {
+            if (
+              decision.guardedRestart !== lastGuidancePhase ||
+              decision.guardedRestart === 'stop'
+            ) {
               lastGuidancePhase = decision.guardedRestart;
               store.set(recordedRidePhaseAtom, {
                 phase: lastGuidancePhase,
