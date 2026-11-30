@@ -158,12 +158,16 @@ it.each([
       expect(store.get(stationAtom)).toBe(stops[0]);
       expect(view.toJSON()).toBeNull();
       if (heldStop) {
-        const clock = jest.spyOn(Date, 'now').mockReturnValue(100000);
-        store.set(locationAtom, { timestamp: 100000 } as LocationObject);
+        // An early signal stop cannot become a station arrival by lasting longer.
         await send('stop', 37000);
         expect(store.get(stationAtom)).toBe(stops[0]);
+        await send('running', 38000);
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(100000);
+        store.set(locationAtom, { timestamp: 100000 } as LocationObject);
+        await send('stop', 60000);
+        expect(store.get(stationAtom)).toBe(stops[0]);
         clock.mockReturnValue(110001);
-        await send('stop', 37500);
+        await send('stop', 70500);
         expect(store.get(stationForHeaderAtom)).toBe(stops[1]);
         expect(store.get(displayArrivedAtom)).toBe(true);
         await send('stop', 75000);
