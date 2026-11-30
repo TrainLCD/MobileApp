@@ -81,7 +81,7 @@ export default {
     },
     // Expo SDK 57 の各モジュール（expo / expo-modules-core ほか）は podspec で iOS 16.4 以上を要求する
     deploymentTarget: '16.4',
-    buildNumber: '3066',
+    buildNumber: '3067',
     scheme: IS_DEV ? 'CanaryTrainLCD' : 'ProdTrainLCD',
     bundleIdentifier: IS_DEV
       ? 'me.tinykitten.trainlcd.dev'
@@ -96,7 +96,7 @@ export default {
         : 'me.tinykitten.trainlcd',
     permissions: [],
     blockedPermissions: ['android.permission.ACTIVITY_RECOGNITION'],
-    versionCode: 100001073,
+    versionCode: 100001075,
   },
   owner: 'trainlcd',
   experiments: {
