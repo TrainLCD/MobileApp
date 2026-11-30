@@ -289,6 +289,8 @@
   "themeDescriptionE231": "JR東日本E231系電車をイメージしたテーマです。",
   "themeDescriptionE131": "JR東日本E131系電車をイメージしたテーマです。",
   "themeDescriptionSanyo": "山陽電気鉄道をイメージしたテーマです。",
+  "stationTransportFilter": "交通手段",
+  "includeBus": "バスを含む",
   "searchByStationName": "駅名で検索",
   "nowAtLabel": "ただいま",
   "welcomeLabel": "ようこそ",
