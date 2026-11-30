@@ -15,6 +15,7 @@ import { SettingsHeader } from '~/components/SettingsHeader';
 import { StatePanel } from '~/components/ToggleButton';
 import Typography from '~/components/Typography';
 import { useRemoteTTSOverride } from '~/hooks/useRemoteTTSOverride';
+import { useTelemetryEnabled } from '~/hooks/useTelemetryEnabled';
 import {
   REMOTE_TTS_OVERRIDE,
   type RemoteTTSOverride,
@@ -171,6 +172,7 @@ const ExperimentalSettingsScreen: React.FC = () => {
   const isLEDTheme = useAtomValue(isLEDThemeAtom);
   const colors = useAppColors();
   const [tuning, setTuning] = useAtom(tuningState);
+  const telemetryEnabled = useTelemetryEnabled();
   const [consoleLogOptIn, setConsoleLogOptIn] = useAtom(consoleLogOptInAtom);
   const [servicePatternDetectionEnabled, setServicePatternDetectionEnabled] =
     useAtom(servicePatternDetectionEnabledAtom);
@@ -307,7 +309,7 @@ const ExperimentalSettingsScreen: React.FC = () => {
           >
             {translate('telemetryDescription')}
           </Typography>
-          {tuning.telemetryEnabled && (
+          {telemetryEnabled && (
             <View style={styles.toggleSpacer}>
               <ToggleItem
                 title={translate('consoleLogTelemetryTitle')}

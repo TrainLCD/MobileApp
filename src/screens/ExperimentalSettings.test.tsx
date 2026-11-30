@@ -17,6 +17,7 @@ import {
   resetDialogPresentationForTests,
 } from '~/utils/dialogPresentation';
 import * as appVariant from '~/utils/isDevApp';
+import * as telemetryConfig from '~/utils/telemetryConfig';
 import ExperimentalSettingsScreen from './ExperimentalSettings';
 
 jest.mock('@react-navigation/native', () => ({
@@ -29,6 +30,11 @@ let mockIsClip = false;
 
 jest.mock('react-native-app-clip', () => ({
   isClip: () => mockIsClip,
+}));
+
+jest.mock('~/utils/telemetryConfig', () => ({
+  __esModule: true,
+  isTelemetryEnabledByBuild: true,
 }));
 
 jest.mock('~/components/FooterTabBar', () => () => null);
@@ -178,6 +184,14 @@ describe('ExperimentalSettingsScreen', () => {
 
     expect(store.get(tuningState).telemetryEnabled).toBe(true);
     expect(storage.getString(STORAGE_KEYS.TELEMETRY_ENABLED)).toBe('true');
+  });
+
+  it('ビルドでテレメトリが無効ならユーザー設定がオンでもログ送信の項目を表示しない', () => {
+    jest.replaceProperty(telemetryConfig, 'isTelemetryEnabledByBuild', false);
+    const screen = renderWithStore(true);
+
+    expect(screen.queryByLabelText('consoleLogTelemetryTitle')).toBeNull();
+    expect(screen.queryByText('consoleLogTelemetryDescription')).toBeNull();
   });
 
   it('既存のテレメトリ設定からログ送信に同意したとみなさず、保存した選択を次回も使う', () => {
