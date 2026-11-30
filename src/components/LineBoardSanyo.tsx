@@ -27,6 +27,7 @@ import getStationNameR from '~/utils/getStationNameR';
 import getIsPass from '../utils/isPass';
 import isTablet from '../utils/isTablet';
 import { ChevronSanyo } from './ChevronSanyo';
+import { useIncludesLongStationName } from './LineBoard/shared/hooks/useIncludesLongStationName';
 import {
   ENGLISH_STATION_NAME_LINE_HEIGHT,
   getHorizontalStationNameWidth,
@@ -70,8 +71,8 @@ const SMALL_CHEVRON_WIDTH = BAR_HEIGHT * 0.24;
 const TRANSFER_RULE_HEIGHT = Math.max(2, Math.round(BAR_HEIGHT * 0.08));
 const TRANSFER_AREA_HEIGHT = isTablet ? 120 : 64;
 const NAME_AREA_PADDING_BOTTOM = isTablet ? 12 : 6;
-// 英語の駅名はほかのテーマと同じ大きさ・同じ角度(55度)で斜めに組む
-const EN_NAME_WIDTH = getHorizontalStationNameWidth(
+// 斜め書きの駅名はほかのテーマと同じ大きさ・同じ角度(55度)で斜めに組む
+const DIAGONAL_NAME_WIDTH = getHorizontalStationNameWidth(
   HORIZONTAL_STATION_NAME_MAX_CHARS
 );
 const MAX_NAME_FONT_SIZE = isTablet ? 56 : 32;
@@ -123,12 +124,12 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     textAlign: 'center',
   },
-  nameEnWrapper: {
+  nameDiagonalWrapper: {
     flex: 1,
     alignSelf: 'stretch',
     overflow: 'visible',
   },
-  nameEn: {
+  nameDiagonal: {
     position: 'absolute',
     fontSize: HORIZONTAL_STATION_NAME_FONT_SIZE,
     lineHeight: ENGLISH_STATION_NAME_LINE_HEIGHT,
@@ -136,7 +137,7 @@ const styles = StyleSheet.create({
     transformOrigin: 'left bottom',
     fontWeight: 'bold',
     textAlign: 'left',
-    width: EN_NAME_WIDTH,
+    width: DIAGONAL_NAME_WIDTH,
     transform: [{ rotate: '-55deg' }],
   },
   barArea: {
@@ -433,7 +434,7 @@ const StationNameDiagonal: React.FC<{
   columnWidth: number;
 }> = ({ name, color, columnWidth }) => {
   return (
-    <Typography style={[styles.nameEn, { color, left: columnWidth / 2 }]}>
+    <Typography style={[styles.nameDiagonal, { color, left: columnWidth / 2 }]}>
       {name}
     </Typography>
   );
@@ -445,6 +446,7 @@ interface StationColumnProps {
   stations: Station[];
   columnWidth: number;
   nameAreaHeight: number;
+  includesLongStationName: boolean;
   // 手前の駅との間に通過駅があるか
   hasPassBefore: boolean;
 }
@@ -455,6 +457,7 @@ const StationColumn: React.FC<StationColumnProps> = ({
   stations,
   columnWidth,
   nameAreaHeight,
+  includesLongStationName,
   hasPassBefore,
 }: StationColumnProps) => {
   // 実物は補足の行が中国語の間も路線図を日本語のまま出す。英語にするのは英語の表示中だけ
@@ -475,11 +478,10 @@ const StationColumn: React.FC<StationColumnProps> = ({
   return (
     <View style={[styles.column, { width: columnWidth }]}>
       <View style={styles.nameArea}>
-        {isEn ? (
-          // 英語の駅名はほかのテーマと同じく斜めに組む
-          <View style={styles.nameEnWrapper}>
+        {isEn || includesLongStationName ? (
+          <View style={styles.nameDiagonalWrapper}>
             <StationNameDiagonal
-              name={getStationNameR(station)}
+              name={isEn ? getStationNameR(station) : (station.name ?? '')}
               color={nameColor}
               columnWidth={columnWidth}
             />
@@ -583,6 +585,8 @@ const LineBoardSanyo: React.FC<Props> = ({ stations, hasTerminus }: Props) => {
     [stations]
   );
 
+  const includesLongStationName = useIncludesLongStationName(visibleStations);
+
   // passBetween[i]: visibleStations[i] と [i + 1] の間に通過駅があるか
   const passBetween = useMemo(
     () => getPassBetween(visibleStations, allStations),
@@ -609,6 +613,7 @@ const LineBoardSanyo: React.FC<Props> = ({ stations, hasTerminus }: Props) => {
                 stations={visibleStations}
                 columnWidth={columnWidth}
                 nameAreaHeight={nameAreaHeight}
+                includesLongStationName={includesLongStationName}
                 hasPassBefore={i > 0 && passBetween[i - 1]}
               />
             ))}

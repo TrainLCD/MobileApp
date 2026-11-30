@@ -83,9 +83,9 @@ describe('LineBoardSanyo', () => {
   let allStations: Station[] = [];
 
   // 行の大きさが分かってから駅を描くため、レイアウトを発火させる
-  const renderBoard = () => {
+  const renderBoard = (visibleStations = stations) => {
     const utils = render(
-      <LineBoardSanyo stations={stations} hasTerminus={false} />
+      <LineBoardSanyo stations={visibleStations} hasTerminus={false} />
     );
     const row = utils.UNSAFE_root.findAll(
       (n) => typeof n.props.onLayout === 'function'
@@ -164,6 +164,21 @@ describe('LineBoardSanyo', () => {
     expect(getByText('元')).toBeTruthy();
     expect(getByText('町')).toBeTruthy();
   });
+
+  it.each(['とうきょうスカイツリー', '東京ビッグサイト', 'センター'])(
+    '表示区間に「%s」があると短い駅名も斜め書きにする',
+    (name) => {
+      const { getByText } = renderBoard([
+        ...stations,
+        makeStation(4, name, 'HS-34'),
+      ]);
+      for (const label of [name, '元町']) {
+        expect(
+          StyleSheet.flatten(getByText(label).props.style).transform
+        ).toEqual([{ rotate: '-55deg' }]);
+      }
+    }
+  );
 
   it('駅番号は路線記号の色に関わらず濃い灰色で、通過駅は灰色で出す', () => {
     const { getByText } = renderBoard();
