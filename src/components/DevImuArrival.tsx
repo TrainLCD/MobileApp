@@ -177,8 +177,13 @@ export const DevImuArrival = () => {
     ride.target = target;
     session.current = ride;
     const applyPhase = (phase: StopTrialPhase | null, timeMs: number) => {
-      if (session.current !== ride || phase === ride.phase) return;
-      const wasRunning = ride.phase === 'running';
+      // A confirmed stop may outlast a fresh GPS fix or the ETA guard.
+      if (
+        session.current !== ride ||
+        (phase === ride.phase && phase !== 'stop')
+      )
+        return;
+      const previousPhase = ride.phase;
       ride.phase = phase ?? 'waiting';
       if (phase === 'running') {
         ride.firstDepartureMs ??= timeMs;
@@ -193,7 +198,7 @@ export const DevImuArrival = () => {
           })
         )
           displayedLeg.current = leg;
-      } else if (phase === 'stop' && wasRunning) {
+      } else if (phase === 'stop' && previousPhase !== 'waiting') {
         if (ride.correction !== store.get(manualStationCorrectionAtom)) return;
         if (
           ride.firstDepartureMs != null &&
