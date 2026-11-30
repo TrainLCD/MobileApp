@@ -70,6 +70,7 @@ it('確定済みの座標でバス路線を切り替え、同じ路線は近い�
 });
 
 it('出発駅の検索座標が残っていても到着駅の周辺を取得する', () => {
+  (useQuery as jest.Mock).mockReturnValue({ data: undefined });
   (useAtomValue as jest.Mock).mockReturnValue({
     stationId: 1,
     coords: { latitude: 35, longitude: 139 },
