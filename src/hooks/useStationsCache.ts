@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import type { LineNested, Station } from '~/@types/graphql';
 import { gqlClient } from '~/lib/gql';
 import { GET_LINE_LIST_STATIONS_LIGHT } from '~/lib/graphql/queries';
+import { isBusLine } from '~/utils/line';
 import stationState from '../store/atoms/station';
 
 const updateStationsCache = async (
@@ -11,46 +12,40 @@ const updateStationsCache = async (
   isCurrent: () => boolean
 ) => {
   const fetchedLines = (station.lines ?? []).filter(
-    (line): line is LineNested => line?.id != null
+    (line): line is LineNested & { id: number } => line?.id != null
   );
 
-  const lineIds = fetchedLines.map((line) => line.id as number);
-  if (lineIds.length === 0) return;
-
-  let allStations: Station[];
-  try {
-    const result = await gqlClient.query<{
-      lineListStations: Station[];
-    }>({
-      query: GET_LINE_LIST_STATIONS_LIGHT,
-      variables: { lineIds },
-    });
-    allStations = result.data?.lineListStations ?? [];
-  } catch (err) {
-    console.error(err);
-    return;
-  }
+  const railIds = fetchedLines
+    .filter((line) => !isBusLine(line))
+    .map((line) => line.id);
+  const busIds = fetchedLines.filter(isBusLine).map((line) => line.id);
+  // 鉄道の方面を先に表示し、停留所の多いバス路線は1路線ずつ取得する。
+  const batches = [railIds, ...Array.from(new Set(busIds), (id) => [id])];
   const stationsByLineId = new Map<number, Station[]>();
-  for (const s of allStations) {
-    const lid = s.line?.id;
-    if (lid == null) continue;
-    const arr = stationsByLineId.get(lid);
-    if (arr) {
-      arr.push(s);
-    } else {
-      stationsByLineId.set(lid, [s]);
+  for (const lineIds of batches) {
+    if (!lineIds.length) continue;
+    if (!isCurrent()) return;
+    try {
+      const result = await gqlClient.query<{ lineListStations: Station[] }>({
+        query: GET_LINE_LIST_STATIONS_LIGHT,
+        variables: { lineIds },
+      });
+      if (!isCurrent()) return;
+      for (const station of result.data.lineListStations) {
+        const id = station.line?.id;
+        if (id == null) continue;
+        const stations = stationsByLineId.get(id);
+        if (stations) stations.push(station);
+        else stationsByLineId.set(id, [station]);
+      }
+      const stationsCache = fetchedLines.map(
+        (line) => stationsByLineId.get(line.id) ?? []
+      );
+      setStationState((prev) => ({ ...prev, stationsCache }));
+    } catch (err) {
+      console.error(err);
     }
   }
-
-  const stationsCache: Station[][] = fetchedLines.map(
-    (line) => stationsByLineId.get(line.id as number) ?? []
-  );
-
-  if (!isCurrent()) return;
-  setStationState((prev) => ({
-    ...prev,
-    stationsCache,
-  }));
 };
 
 export const useStationsCache = (station: Station | null): void => {

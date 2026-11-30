@@ -191,7 +191,7 @@ export const NowHeader = ({
       setStationAtom((prev) => ({
         ...prev,
         station,
-        stationsCache: [],
+        stationsCache: prev.station === station ? prev.stationsCache : [],
       }));
       setNavigationAtom((prev) => ({
         ...prev,
