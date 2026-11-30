@@ -77,9 +77,11 @@ it.each([
   { recording: false, hasRoute: false },
   { recording: true, hasRoute: false },
   { recording: false, hasRoute: true, gap: true },
+  { recording: false, hasRoute: true, heldStop: true },
+  { recording: true, hasRoute: true, heldStop: true },
 ])(
   'uses guarded motion in station guidance (recording=$recording, ETA route=$hasRoute)',
-  async ({ recording, hasRoute, gap }) => {
+  async ({ recording, hasRoute, gap, heldStop }) => {
     const stops = [101, 102, 103].map(
       (id) => ({ id, line: { transportType: TransportType.Rail } }) as Station
     );
@@ -155,6 +157,19 @@ it.each([
       await send('stop', 5000);
       expect(store.get(stationAtom)).toBe(stops[0]);
       expect(view.toJSON()).toBeNull();
+      if (heldStop) {
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(100000);
+        store.set(locationAtom, { timestamp: 100000 } as LocationObject);
+        await send('stop', 37000);
+        expect(store.get(stationAtom)).toBe(stops[0]);
+        clock.mockReturnValue(110001);
+        await send('stop', 37500);
+        expect(store.get(stationForHeaderAtom)).toBe(stops[1]);
+        expect(store.get(displayArrivedAtom)).toBe(true);
+        await send('stop', 75000);
+        expect(store.get(stationAtom)).toBe(stops[1]);
+        return;
+      }
       await send('running', 6000);
       if (gap) {
         act(() => store.set(arrivedAtom, false));
