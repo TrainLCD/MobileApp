@@ -82,6 +82,7 @@ export const DevImuArrival = () => {
     timeMs: number | null;
     phase: StopTrialPhase;
     firstDepartureMs: number | null;
+    pendingStopArrival: boolean;
     distanceInterrupted: boolean;
   } | null>(null);
   useEffect(() => {
@@ -172,14 +173,21 @@ export const DevImuArrival = () => {
             timeMs: null,
             phase: 'waiting' as StopTrialPhase,
             firstDepartureMs: null,
+            pendingStopArrival: false,
             distanceInterrupted: false,
           };
     ride.target = target;
     session.current = ride;
     const applyPhase = (phase: StopTrialPhase | null, timeMs: number) => {
-      if (session.current !== ride || phase === ride.phase) return;
-      const wasRunning = ride.phase === 'running';
+      // Retry an eligible stop while waiting for a fresh GPS fix to expire.
+      if (
+        session.current !== ride ||
+        (phase === ride.phase && phase !== 'stop')
+      )
+        return;
+      const previousPhase = ride.phase;
       ride.phase = phase ?? 'waiting';
+      if (phase !== 'stop') ride.pendingStopArrival = false;
       if (phase === 'running') {
         ride.firstDepartureMs ??= timeMs;
         ride.correction = store.get(manualStationCorrectionAtom);
@@ -193,15 +201,20 @@ export const DevImuArrival = () => {
           })
         )
           displayedLeg.current = leg;
-      } else if (phase === 'stop' && wasRunning) {
+      } else if (phase === 'stop' && previousPhase !== 'waiting') {
         if (ride.correction !== store.get(manualStationCorrectionAtom)) return;
+        if (previousPhase === 'running') {
+          // Time spent stopped must not qualify an early signal stop as an arrival.
+          ride.pendingStopArrival =
+            ride.firstDepartureMs != null &&
+            leg.etaSeconds != null &&
+            hasReachedImuArrivalTime(
+              leg.etaSeconds,
+              (timeMs - ride.firstDepartureMs) / 1000
+            );
+        }
         if (
-          ride.firstDepartureMs != null &&
-          leg.etaSeconds != null &&
-          hasReachedImuArrivalTime(
-            leg.etaSeconds,
-            (timeMs - ride.firstDepartureMs) / 1000
-          ) &&
+          ride.pendingStopArrival &&
           store.set(applyImuArrivalAtom, context)
         ) {
           // Keep the 24-second sensor history and restart guard across the station change.
@@ -210,6 +223,7 @@ export const DevImuArrival = () => {
             station: target,
             target: null,
             firstDepartureMs: null,
+            pendingStopArrival: false,
             distanceInterrupted: false,
           };
         }
@@ -223,6 +237,10 @@ export const DevImuArrival = () => {
     if (recording) {
       const applyRecordedPhase = () => {
         const change = store.get(recordedRidePhaseAtom);
+        // Resubscribing reads the last published decision again.
+        if (change && ride.timeMs != null && change.timeMs <= ride.timeMs)
+          return;
+        if (change) ride.timeMs = change.timeMs;
         applyPhase(change?.phase ?? null, change?.timeMs ?? 0);
       };
       applyRecordedPhase();
@@ -307,6 +325,7 @@ export const DevImuArrival = () => {
             ride.distanceInterrupted = true;
             ride.trial = new Trial();
             ride.phase = 'waiting';
+            ride.pendingStopArrival = false;
             ride.firstDepartureMs = null;
           }
           ride.timeMs = sample.timeMs;
