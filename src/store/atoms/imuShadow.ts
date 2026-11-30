@@ -16,7 +16,8 @@ export const imuMagneticGuidanceAtom = atomWithLazy(
 export const imuRecordingActiveAtom = atom(false);
 
 // The foreground recorder owns the sensor during a recording.
-// Publish only phase changes so ride guidance can use that same sensor stream.
+// It publishes phase changes and each subsequent stop decision so ride guidance
+// can retry a pending arrival when a new stop decision arrives.
 export const recordedRidePhaseAtom = atom<{
   phase: StopTrialPhase;
   timeMs: number;
