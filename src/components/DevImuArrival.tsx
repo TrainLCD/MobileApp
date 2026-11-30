@@ -237,6 +237,10 @@ export const DevImuArrival = () => {
     if (recording) {
       const applyRecordedPhase = () => {
         const change = store.get(recordedRidePhaseAtom);
+        // Resubscribing reads the last published decision again.
+        if (change && ride.timeMs != null && change.timeMs <= ride.timeMs)
+          return;
+        if (change) ride.timeMs = change.timeMs;
         applyPhase(change?.phase ?? null, change?.timeMs ?? 0);
       };
       applyRecordedPhase();

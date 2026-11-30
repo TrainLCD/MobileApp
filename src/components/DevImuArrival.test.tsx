@@ -167,6 +167,13 @@ it.each([
         await send('stop', 60000);
         expect(store.get(stationAtom)).toBe(stops[0]);
         clock.mockReturnValue(110001);
+        await act(async () => store.set(stationsAtom, [...stops]));
+        expect(store.get(stationAtom)).toBe(stops[0]);
+        if (recording) {
+          await send('stop', 60000);
+          await send('stop', 59900);
+          expect(store.get(stationAtom)).toBe(stops[0]);
+        }
         await send('stop', 70500);
         expect(store.get(stationForHeaderAtom)).toBe(stops[1]);
         expect(store.get(displayArrivedAtom)).toBe(true);
