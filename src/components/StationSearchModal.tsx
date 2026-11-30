@@ -384,13 +384,9 @@ export const StationSearchModal = ({ visible, onClose, onSelect }: Props) => {
   const dynamicMinHeight = useMemo(() => {
     // ローディング中・エラー時はSkeleton2つ分の高さを最低限確保
     const count = Math.max(isLoading ? 2 : 0, stations?.length ?? 0);
-    const content =
-      estimatedHeaderHeight + count * 80 + Math.max(0, count - 1) * 8 + 72;
-    return Math.min(
-      Math.max(content, estimatedHeaderHeight + 240),
-      windowHeight * 0.75
-    );
-  }, [stations?.length, windowHeight, isLoading, estimatedHeaderHeight]);
+    const content = headerHeight + count * 80 + Math.max(0, count - 1) * 8 + 72;
+    return Math.min(Math.max(content, headerHeight + 240), windowHeight * 0.75);
+  }, [stations?.length, windowHeight, isLoading, headerHeight]);
 
   return (
     <CustomModal

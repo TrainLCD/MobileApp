@@ -1,5 +1,6 @@
-import { act, render } from '@testing-library/react-native';
+import { act, fireEvent, render } from '@testing-library/react-native';
 import type { ReactNode } from 'react';
+import * as ReactNative from 'react-native';
 import { TransportType } from '~/@types/graphql';
 import { useLazyGraphQLQuery } from '~/hooks/useLazyGraphQLQuery';
 import { useNearbyStations } from '~/hooks/useNearbyStations';
@@ -11,6 +12,7 @@ import {
 import { showDialogWhilePresenting } from '~/utils/dialogPresentation';
 import { createStation } from '~/utils/test/factories';
 import { CommonCard } from './CommonCard';
+import { CustomModal } from './CustomModal';
 import { FilterValueChip } from './FilterValueChip';
 import { SearchBar } from './SearchBar';
 import { StationSearchModal } from './StationSearchModal';
@@ -152,4 +154,29 @@ it('周辺駅と同じ条件で駅名を検索し、バスを切り替えると�
   expect(fetchCandidates).toHaveBeenLastCalledWith({
     variables: { name: '東京', transportType: TransportType.Rail },
   });
+});
+
+it('ヘッダーの実測高に合わせてモーダルの高さを更新する', () => {
+  const dimensions = jest.spyOn(ReactNative, 'useWindowDimensions');
+  dimensions.mockReturnValue({
+    width: 400,
+    height: 800,
+    scale: 1,
+    fontScale: 1,
+  });
+  try {
+    const { view } = setup();
+    const height = () =>
+      ReactNative.StyleSheet.flatten(
+        view.UNSAFE_getByType(CustomModal).props.contentContainerStyle
+      ).height;
+    const header = view.UNSAFE_getByType(SearchBar).parent;
+    if (!header) throw new Error('Missing search header');
+    fireEvent(header, 'layout', { nativeEvent: { layout: { height: 360 } } });
+    expect(height()).toBe(600);
+    fireEvent(header, 'layout', { nativeEvent: { layout: { height: 184 } } });
+    expect(height()).toBe(424);
+  } finally {
+    dimensions.mockRestore();
+  }
 });
