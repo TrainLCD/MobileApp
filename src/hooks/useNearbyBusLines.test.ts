@@ -2,18 +2,26 @@ import { useQuery } from '@tanstack/react-query';
 import { renderHook } from '@testing-library/react-native';
 import { useAtomValue } from 'jotai';
 import { TransportType } from '~/@types/graphql';
-import { queryClient } from '~/lib/gql';
-import { busSearchCoordsAtom } from '~/store/atoms/stationSearchPrompt';
+import { gqlRequest, queryClient } from '~/lib/gql';
+import { busSearchTargetAtom } from '~/store/atoms/stationSearchPrompt';
 import { createLine, createStation } from '~/utils/test/factories';
 import { refreshNearbyBusLines, useNearbyBusLines } from './useNearbyBusLines';
 
-jest.mock('@tanstack/react-query', () => ({ useQuery: jest.fn() }));
+jest.mock('@tanstack/react-query', () => ({
+  ...jest.requireActual('@tanstack/react-query'),
+  useQuery: jest.fn(),
+}));
 jest.mock('jotai', () => ({
   ...jest.requireActual('jotai'),
   useAtomValue: jest.fn(),
 }));
 jest.mock('~/lib/gql', () => ({
-  queryClient: { invalidateQueries: jest.fn() },
+  queryClient: new (jest.requireActual('@tanstack/react-query').QueryClient)({
+    defaultOptions: {
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  }),
+  gqlRequest: jest.fn(),
   graphqlQueryKey: (_: unknown, coords: object) => [coords],
 }));
 
@@ -45,7 +53,9 @@ it('確定済みの座標でバス路線を切り替え、同じ路線は近い�
   const coords = { latitude: 35, longitude: 139 };
   let deviceLocation = { coords };
   (useAtomValue as jest.Mock).mockImplementation((atom) =>
-    atom === busSearchCoordsAtom ? coords : deviceLocation
+    atom === busSearchTargetAtom
+      ? { stationId: station.id, coords }
+      : deviceLocation
   );
   rerender({});
   deviceLocation = { coords: { latitude: 34, longitude: 135 } };
@@ -59,11 +69,33 @@ it('確定済みの座標でバス路線を切り替え、同じ路線は近い�
   ]);
 });
 
-it('座標が同じでも初回取得に失敗したバス停を再取得できる', async () => {
-  const coords = { latitude: 35, longitude: 139 };
-  await refreshNearbyBusLines(coords);
-  expect(queryClient.invalidateQueries).toHaveBeenCalledWith(
-    { queryKey: [coords], exact: true },
-    { cancelRefetch: false }
+it('出発駅の検索座標が残っていても到着駅の周辺を取得する', () => {
+  (useAtomValue as jest.Mock).mockReturnValue({
+    stationId: 1,
+    coords: { latitude: 35, longitude: 139 },
+  });
+  const coords = { latitude: 34, longitude: 135 };
+  renderHook(() => useNearbyBusLines(createStation(2, coords)));
+  expect(useQuery).toHaveBeenLastCalledWith(
+    expect.objectContaining({ queryKey: [coords], enabled: true })
   );
+});
+
+it('未購読の座標でもバス取得の完了を待ち、同じ座標で再試行できる', async () => {
+  const coords = { latitude: 35, longitude: 139 };
+  const pending = Promise.withResolvers<{ nearbyBusStops: [] }>();
+  const request = jest.mocked(gqlRequest);
+  request
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockReturnValueOnce(pending.promise);
+  await refreshNearbyBusLines(coords);
+  const completed = jest.fn();
+  const refresh = refreshNearbyBusLines(coords).then(completed);
+  await Promise.resolve();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(completed).not.toHaveBeenCalled();
+  pending.resolve({ nearbyBusStops: [] });
+  await refresh;
+  expect(queryClient.getQueryData([coords])).toEqual({ nearbyBusStops: [] });
+  queryClient.clear();
 });

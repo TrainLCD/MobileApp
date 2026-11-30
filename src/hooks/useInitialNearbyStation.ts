@@ -12,7 +12,7 @@ import navigationState from '../store/atoms/navigation';
 import stationState, { stationAtom } from '../store/atoms/station';
 import {
   type BusSearchCoords,
-  busSearchCoordsAtom,
+  busSearchTargetAtom,
   stationResolveFailedAtom,
 } from '../store/atoms/stationSearchPrompt';
 import { translate } from '../translation';
@@ -30,7 +30,7 @@ export type UseInitialNearbyStationResult = {
 
 export const useInitialNearbyStation = (): UseInitialNearbyStationResult => {
   const stationFromAtom = useAtomValue(stationAtom);
-  const setBusSearchCoords = useSetAtom(busSearchCoordsAtom);
+  const setBusSearchTarget = useSetAtom(busSearchTargetAtom);
   const setStationState = useSetAtom(stationState);
   const setNavigationState = useSetAtom(navigationState);
   const setStationResolveFailed = useSetAtom(stationResolveFailedAtom);
@@ -57,12 +57,12 @@ export const useInitialNearbyStation = (): UseInitialNearbyStationResult => {
   // 位置情報から最寄り駅を取得し atom を更新する共通処理
   const fetchNearbyAndUpdate = useCallback(
     async (coords?: BusSearchCoords, refresh = false) => {
-      const previousTarget = store.get(busSearchCoordsAtom);
+      const previousTarget = store.get(busSearchTargetAtom);
       let requestCoords = coords;
       if (!requestCoords) {
         const currentLocation = await fetchCurrentLocation(!refresh);
         if (!currentLocation) return;
-        if (store.get(busSearchCoordsAtom) !== previousTarget) return;
+        if (store.get(busSearchTargetAtom) !== previousTarget) return;
         setOneShotLocation(currentLocation);
         requestCoords = {
           latitude: currentLocation.coords.latitude,
@@ -77,11 +77,15 @@ export const useInitialNearbyStation = (): UseInitialNearbyStationResult => {
       });
 
       // 測位や通信を待つ間に確定された駅を優先する。
-      if (store.get(busSearchCoordsAtom) !== previousTarget) return;
+      if (store.get(busSearchTargetAtom) !== previousTarget) return;
       const stationFromAPI = data.data?.stationsNearby[0] ?? null;
       // API失敗と該当駅なしは、どちらも現在駅が確定しないまま残る
       setStationResolveFailed(stationFromAPI == null);
-      setBusSearchCoords(stationFromAPI ? requestCoords : null);
+      setBusSearchTarget(
+        stationFromAPI
+          ? { stationId: stationFromAPI.id, coords: requestCoords }
+          : null
+      );
       setStationState((prev) => ({
         ...prev,
         station: stationFromAPI,
@@ -93,7 +97,7 @@ export const useInitialNearbyStation = (): UseInitialNearbyStationResult => {
       return stationFromAPI ? requestCoords : undefined;
     },
     [
-      setBusSearchCoords,
+      setBusSearchTarget,
       fetchByCoords,
       fetchCurrentLocation,
       setNavigationState,

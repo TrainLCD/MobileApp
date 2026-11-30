@@ -1,4 +1,5 @@
 import { atom } from 'jotai';
+import type { Station } from '~/@types/graphql';
 
 // 現在駅を手動で選ぶ「駅名で検索」モーダルの開閉。モーダルの実体は NowHeader が持つが、
 // 現在駅が無いときの案内カードや検索ボタンなど、ヘッダー以外からも開けるようにここで共有する。
@@ -11,4 +12,7 @@ export const stationResolveFailedAtom = atom(false);
 
 // バス一覧は駅の確定時の座標を使う。検索候補のための測位には追従しない。
 export type BusSearchCoords = { latitude: number; longitude: number };
-export const busSearchCoordsAtom = atom<BusSearchCoords | null>(null);
+export const busSearchTargetAtom = atom<{
+  stationId: Station['id'];
+  coords: BusSearchCoords | null;
+} | null>(null);

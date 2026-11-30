@@ -21,7 +21,7 @@ import { locationAtom } from '~/store/atoms/location';
 import navigationState from '~/store/atoms/navigation';
 import stationState from '~/store/atoms/station';
 import {
-  busSearchCoordsAtom,
+  busSearchTargetAtom,
   stationResolveFailedAtom,
   stationSearchModalVisibleAtom,
 } from '~/store/atoms/stationSearchPrompt';
@@ -126,7 +126,7 @@ export const NowHeader = ({
 
   const setStationAtom = useSetAtom(stationState);
   const setNavigationAtom = useSetAtom(navigationState);
-  const setBusSearchCoords = useSetAtom(busSearchCoordsAtom);
+  const setBusSearchTarget = useSetAtom(busSearchTargetAtom);
   const setLocationAtom = useSetAtom(locationAtom);
 
   const isLEDTheme = useAtomValue(isLEDThemeAtom);
@@ -202,9 +202,13 @@ export const NowHeader = ({
         fetchedTrainTypes: [],
       }));
       const { latitude, longitude } = station;
-      setBusSearchCoords(
-        latitude != null && longitude != null ? { latitude, longitude } : null
-      );
+      setBusSearchTarget({
+        stationId: station.id,
+        coords:
+          latitude != null && longitude != null
+            ? { latitude, longitude }
+            : null,
+      });
       setLocationAtom({
         coords: {
           latitude: station.latitude as number,
@@ -223,7 +227,7 @@ export const NowHeader = ({
       setStationAtom,
       setNavigationAtom,
       setLocationAtom,
-      setBusSearchCoords,
+      setBusSearchTarget,
       setIsSearchModalVisible,
     ]
   );
