@@ -1,6 +1,13 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useAtomValue } from 'jotai';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   ActivityIndicator,
   Keyboard,
@@ -23,6 +30,7 @@ import {
   type TrainTypeFilterState,
   toggleTrainTypeFilterValue,
 } from '~/utils/trainTypeFilter';
+import { FilterValueChip } from './FilterValueChip';
 import { SearchBar } from './SearchBar';
 import Typography from './Typography';
 
@@ -118,19 +126,6 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 8,
   },
-  valueChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    minHeight: 36,
-    paddingHorizontal: 12,
-    borderRadius: 8,
-    borderWidth: 1,
-  },
-  valueChipText: {
-    fontSize: 14,
-    fontWeight: 'bold',
-  },
   sortErrorText: {
     marginTop: 8,
     fontSize: 12,
@@ -151,6 +146,123 @@ type Props = {
   filter: TrainTypeFilterState;
   onChange: (next: TrainTypeFilterState) => void;
   sort?: TrainTypeSortControl;
+};
+
+const useFilterPalette = () => {
+  const colors = useAppColors();
+  const isLEDTheme = useAtomValue(isLEDThemeAtom);
+  // 電光掲示板風テーマは黒地に白抜きの独自配色を持つので、選択状態の塗りも反転させる
+  return useMemo(
+    () => ({
+      surface: isLEDTheme ? LED_THEME_BG_COLOR : colors.surface,
+      chipBorder: isLEDTheme ? '#fff' : colors.accent,
+      chipFill: isLEDTheme ? '#fff' : colors.accent,
+      chipTextOn: isLEDTheme ? LED_THEME_BG_COLOR : '#fff',
+      chipTextOff: isLEDTheme ? '#fff' : colors.accent,
+      badgeFill: isLEDTheme ? LED_THEME_BG_COLOR : '#fff',
+      badgeText: isLEDTheme ? '#fff' : colors.accent,
+      clearBorder: isLEDTheme ? '#fff' : colors.strongBorder,
+      clearText: isLEDTheme ? '#fff' : colors.secondaryText,
+      panelBackground: isLEDTheme ? LED_SURFACE_COLOR : colors.cardExpanded,
+      panelBorder: isLEDTheme ? '#fff' : colors.border,
+      panelHeadText: isLEDTheme ? '#fff' : colors.secondaryText,
+    }),
+    [colors, isLEDTheme]
+  );
+};
+
+export const FilterAxisChip = ({
+  label,
+  selectedCount,
+  open,
+  onPress,
+  testID,
+}: {
+  label: string;
+  selectedCount: number;
+  open: boolean;
+  onPress: () => void;
+  testID?: string;
+}) => {
+  const palette = useFilterPalette();
+  const on = selectedCount > 0;
+  return (
+    <TouchableOpacity
+      activeOpacity={1}
+      accessibilityRole="button"
+      accessibilityState={{ expanded: open, selected: on }}
+      testID={testID}
+      onPress={onPress}
+      style={[
+        styles.chip,
+        {
+          borderColor: palette.chipBorder,
+          backgroundColor: on ? palette.chipFill : palette.surface,
+        },
+      ]}
+    >
+      <Typography
+        numberOfLines={1}
+        style={[
+          styles.chipText,
+          { color: on ? palette.chipTextOn : palette.chipTextOff },
+        ]}
+      >
+        {label}
+      </Typography>
+      {on ? (
+        <View style={[styles.badge, { backgroundColor: palette.badgeFill }]}>
+          <Typography style={[styles.badgeText, { color: palette.badgeText }]}>
+            {selectedCount}
+          </Typography>
+        </View>
+      ) : null}
+      <Ionicons
+        name={open ? 'chevron-up' : 'chevron-down'}
+        size={12}
+        color={on ? palette.chipTextOn : palette.chipTextOff}
+      />
+    </TouchableOpacity>
+  );
+};
+
+export const FilterOptionsPanel = ({
+  heading,
+  onReset,
+  children,
+}: {
+  heading: string;
+  onReset: () => void;
+  children: ReactNode;
+}) => {
+  const palette = useFilterPalette();
+  return (
+    <View
+      style={[
+        styles.panel,
+        {
+          backgroundColor: palette.panelBackground,
+          borderTopColor: palette.panelBorder,
+        },
+      ]}
+    >
+      <View style={styles.panelHead}>
+        <Typography
+          style={[styles.panelHeadText, { color: palette.panelHeadText }]}
+        >
+          {heading}
+        </Typography>
+        <TouchableOpacity accessibilityRole="button" onPress={onReset}>
+          <Typography
+            style={[styles.panelResetText, { color: palette.chipTextOff }]}
+          >
+            {translate('trainTypeFilterResetAxis')}
+          </Typography>
+        </TouchableOpacity>
+      </View>
+      <View style={styles.panelChips}>{children}</View>
+    </View>
+  );
 };
 
 export const TrainTypeFilterBar = ({
@@ -185,27 +297,7 @@ export const TrainTypeFilterBar = ({
     prevQuery.current = filter.query;
   }, [filter.query]);
 
-  // 電光掲示板風テーマは黒地に白抜きの独自配色を持つので、選択状態の塗りも反転させる
-  const palette = useMemo(
-    () => ({
-      surface: isLEDTheme ? LED_THEME_BG_COLOR : colors.surface,
-      chipBorder: isLEDTheme ? '#fff' : colors.accent,
-      chipFill: isLEDTheme ? '#fff' : colors.accent,
-      chipTextOn: isLEDTheme ? LED_THEME_BG_COLOR : '#fff',
-      chipTextOff: isLEDTheme ? '#fff' : colors.accent,
-      badgeFill: isLEDTheme ? LED_THEME_BG_COLOR : '#fff',
-      badgeText: isLEDTheme ? '#fff' : colors.accent,
-      clearBorder: isLEDTheme ? '#fff' : colors.strongBorder,
-      clearText: isLEDTheme ? '#fff' : colors.secondaryText,
-      panelBackground: isLEDTheme ? LED_SURFACE_COLOR : colors.cardExpanded,
-      panelBorder: isLEDTheme ? '#fff' : colors.border,
-      panelHeadText: isLEDTheme ? '#fff' : colors.secondaryText,
-      valueBorder: isLEDTheme ? '#fff' : colors.border,
-      valueFillOff: isLEDTheme ? LED_THEME_BG_COLOR : colors.card,
-      valueTextOff: isLEDTheme ? '#fff' : colors.text,
-    }),
-    [colors, isLEDTheme]
-  );
+  const palette = useFilterPalette();
 
   const filterActive = isTrainTypeFilterActive(filter);
 
@@ -332,47 +424,15 @@ export const TrainTypeFilterBar = ({
     selectedCount: number
   ) => {
     const open = openAxis === axis;
-    const on = selectedCount > 0;
 
     return (
-      <TouchableOpacity
-        activeOpacity={1}
-        accessibilityRole="button"
-        accessibilityState={{ expanded: open, selected: on }}
+      <FilterAxisChip
+        label={label}
+        selectedCount={selectedCount}
+        open={open}
         testID={`trainTypeFilterAxis-${axis}`}
         onPress={() => handleToggleAxis(axis)}
-        style={[
-          styles.chip,
-          {
-            borderColor: palette.chipBorder,
-            backgroundColor: on ? palette.chipFill : palette.surface,
-          },
-        ]}
-      >
-        <Typography
-          numberOfLines={1}
-          style={[
-            styles.chipText,
-            { color: on ? palette.chipTextOn : palette.chipTextOff },
-          ]}
-        >
-          {label}
-        </Typography>
-        {on ? (
-          <View style={[styles.badge, { backgroundColor: palette.badgeFill }]}>
-            <Typography
-              style={[styles.badgeText, { color: palette.badgeText }]}
-            >
-              {selectedCount}
-            </Typography>
-          </View>
-        ) : null}
-        <Ionicons
-          name={open ? 'chevron-up' : 'chevron-down'}
-          size={12}
-          color={on ? palette.chipTextOn : palette.chipTextOff}
-        />
-      </TouchableOpacity>
+      />
     );
   };
 
@@ -382,34 +442,13 @@ export const TrainTypeFilterBar = ({
     onPress: (value: T) => void,
     testIDPrefix = 'trainTypeFilterValue'
   ) => (
-    <TouchableOpacity
+    <FilterValueChip
       key={String(option.value)}
-      activeOpacity={1}
-      accessibilityRole="button"
-      accessibilityState={{ selected }}
+      label={option.label}
+      selected={selected}
       testID={`${testIDPrefix}-${option.value}`}
       onPress={() => onPress(option.value)}
-      style={[
-        styles.valueChip,
-        {
-          borderColor: selected ? palette.chipFill : palette.valueBorder,
-          backgroundColor: selected ? palette.chipFill : palette.valueFillOff,
-        },
-      ]}
-    >
-      <Typography
-        numberOfLines={1}
-        style={[
-          styles.valueChipText,
-          { color: selected ? palette.chipTextOn : palette.valueTextOff },
-        ]}
-      >
-        {option.label}
-      </Typography>
-      {selected ? (
-        <Ionicons name="checkmark" size={14} color={palette.chipTextOn} />
-      ) : null}
-    </TouchableOpacity>
+    />
   );
 
   const renderSortPanel = (control: TrainTypeSortControl) => (
@@ -454,57 +493,30 @@ export const TrainTypeFilterBar = ({
     const isTypeAxis = openAxis === 'typeNames';
 
     return (
-      <View
-        style={[
-          styles.panel,
-          {
-            backgroundColor: palette.panelBackground,
-            borderTopColor: palette.panelBorder,
-          },
-        ]}
+      <FilterOptionsPanel
+        heading={translate(
+          isTypeAxis
+            ? 'trainTypeFilterTypeHeading'
+            : 'trainTypeFilterLineHeading'
+        )}
+        onReset={() => handleResetAxis(openAxis)}
       >
-        <View style={styles.panelHead}>
-          <Typography
-            style={[styles.panelHeadText, { color: palette.panelHeadText }]}
-          >
-            {translate(
-              isTypeAxis
-                ? 'trainTypeFilterTypeHeading'
-                : 'trainTypeFilterLineHeading'
-            )}
-          </Typography>
-          <TouchableOpacity
-            accessibilityRole="button"
-            onPress={() => handleResetAxis(openAxis)}
-          >
-            <Typography
-              style={[
-                styles.panelResetText,
-                { color: isLEDTheme ? '#fff' : colors.accent },
-              ]}
-            >
-              {translate('trainTypeFilterResetAxis')}
-            </Typography>
-          </TouchableOpacity>
-        </View>
-        <View style={styles.panelChips}>
-          {isTypeAxis
-            ? options.typeNames.map((option) =>
-                renderValueChip(
-                  option,
-                  filter.typeNames.includes(option.value),
-                  handleToggleTypeName
-                )
+        {isTypeAxis
+          ? options.typeNames.map((option) =>
+              renderValueChip(
+                option,
+                filter.typeNames.includes(option.value),
+                handleToggleTypeName
               )
-            : options.lines.map((option) =>
-                renderValueChip(
-                  option,
-                  filter.lineIds.includes(option.value),
-                  handleToggleLineId
-                )
-              )}
-        </View>
-      </View>
+            )
+          : options.lines.map((option) =>
+              renderValueChip(
+                option,
+                filter.lineIds.includes(option.value),
+                handleToggleLineId
+              )
+            )}
+      </FilterOptionsPanel>
     );
   };
 
