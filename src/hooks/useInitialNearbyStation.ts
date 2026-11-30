@@ -3,13 +3,18 @@ import * as Location from 'expo-location';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { Station } from '~/@types/graphql';
+import { store } from '~/store';
 import { setOneShotLocation } from '~/utils/handleTrackingLocation';
 import { LOCATION_TASK_NAME, STORAGE_KEYS } from '../constants';
 import { storage } from '../lib/storage';
 import { locationAtom } from '../store/atoms/location';
 import navigationState from '../store/atoms/navigation';
 import stationState, { stationAtom } from '../store/atoms/station';
-import { stationResolveFailedAtom } from '../store/atoms/stationSearchPrompt';
+import {
+  type BusSearchCoords,
+  busSearchTargetAtom,
+  stationResolveFailedAtom,
+} from '../store/atoms/stationSearchPrompt';
 import { translate } from '../translation';
 import { showDialogWhilePresenting } from '../utils/dialogPresentation';
 import { useFetchCurrentLocationOnce } from './useFetchCurrentLocationOnce';
@@ -20,11 +25,12 @@ const INITIAL_LOCATION_FALLBACK_DELAY_MS = 800;
 export type UseInitialNearbyStationResult = {
   station: Station | null;
   nearbyStationLoading: boolean;
-  refetch: () => Promise<void>;
+  refetch: () => Promise<BusSearchCoords | undefined>;
 };
 
 export const useInitialNearbyStation = (): UseInitialNearbyStationResult => {
   const stationFromAtom = useAtomValue(stationAtom);
+  const setBusSearchTarget = useSetAtom(busSearchTargetAtom);
   const setStationState = useSetAtom(stationState);
   const setNavigationState = useSetAtom(navigationState);
   const setStationResolveFailed = useSetAtom(stationResolveFailedAtom);
@@ -50,11 +56,13 @@ export const useInitialNearbyStation = (): UseInitialNearbyStationResult => {
 
   // 位置情報から最寄り駅を取得し atom を更新する共通処理
   const fetchNearbyAndUpdate = useCallback(
-    async (coords?: { latitude: number; longitude: number }) => {
+    async (coords?: BusSearchCoords, refresh = false) => {
+      const previousTarget = store.get(busSearchTargetAtom);
       let requestCoords = coords;
       if (!requestCoords) {
-        const currentLocation = await fetchCurrentLocation(true);
+        const currentLocation = await fetchCurrentLocation(!refresh);
         if (!currentLocation) return;
+        if (store.get(busSearchTargetAtom) !== previousTarget) return;
         setOneShotLocation(currentLocation);
         requestCoords = {
           latitude: currentLocation.coords.latitude,
@@ -68,9 +76,16 @@ export const useInitialNearbyStation = (): UseInitialNearbyStationResult => {
         limit: 1,
       });
 
+      // 測位や通信を待つ間に確定された駅を優先する。
+      if (store.get(busSearchTargetAtom) !== previousTarget) return;
       const stationFromAPI = data.data?.stationsNearby[0] ?? null;
       // API失敗と該当駅なしは、どちらも現在駅が確定しないまま残る
       setStationResolveFailed(stationFromAPI == null);
+      setBusSearchTarget(
+        stationFromAPI
+          ? { stationId: stationFromAPI.id, coords: requestCoords }
+          : null
+      );
       setStationState((prev) => ({
         ...prev,
         station: stationFromAPI,
@@ -79,8 +94,10 @@ export const useInitialNearbyStation = (): UseInitialNearbyStationResult => {
         ...prev,
         stationForHeader: stationFromAPI,
       }));
+      return stationFromAPI ? requestCoords : undefined;
     },
     [
+      setBusSearchTarget,
       fetchByCoords,
       fetchCurrentLocation,
       setNavigationState,
@@ -182,20 +199,14 @@ export const useInitialNearbyStation = (): UseInitialNearbyStationResult => {
     fetchInFlightRef.current = true;
     try {
       // refetch は常に新鮮な位置情報を取得する
-      const currentLocation = await fetchCurrentLocation();
-      if (!currentLocation) return;
-      setOneShotLocation(currentLocation);
-      await fetchNearbyAndUpdate({
-        latitude: currentLocation.coords.latitude,
-        longitude: currentLocation.coords.longitude,
-      });
+      return await fetchNearbyAndUpdate(undefined, true);
     } catch (error) {
       console.error(error);
       setStationResolveFailed(true);
     } finally {
       fetchInFlightRef.current = false;
     }
-  }, [fetchCurrentLocation, fetchNearbyAndUpdate, setStationResolveFailed]);
+  }, [fetchNearbyAndUpdate, setStationResolveFailed]);
 
   return { station, nearbyStationLoading, refetch };
 };

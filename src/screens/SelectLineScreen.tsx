@@ -29,7 +29,10 @@ import WalkthroughOverlay from '~/components/WalkthroughOverlay';
 import { useDeviceOrientation } from '~/hooks/useDeviceOrientation';
 import { useInitialNearbyStation } from '~/hooks/useInitialNearbyStation';
 import { useLineSelection } from '~/hooks/useLineSelection';
-import { useNearbyBusLines } from '~/hooks/useNearbyBusLines';
+import {
+  refreshNearbyBusLines,
+  useNearbyBusLines,
+} from '~/hooks/useNearbyBusLines';
 import { usePresetCarouselData } from '~/hooks/usePresetCarouselData';
 import { usePresetsWidgetSync } from '~/hooks/usePresetsWidgetSync';
 import { useSelectLineWalkthrough } from '~/hooks/useSelectLineWalkthrough';
@@ -114,8 +117,7 @@ const SelectLineScreen = () => {
 
   // --- カスタムフック ---
   const { station, nearbyStationLoading, refetch } = useInitialNearbyStation();
-  const { stationWithNearbyBuses, refetchBusStops } =
-    useNearbyBusLines(station);
+  const { stationWithNearbyBuses } = useNearbyBusLines(station);
   useStationsCache(stationWithNearbyBuses);
   const { carouselData, routes, isRoutesDBInitialized } =
     usePresetCarouselData();
@@ -271,11 +273,12 @@ const SelectLineScreen = () => {
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      await Promise.all([refetch(), refetchBusStops?.()]);
+      const coords = await refetch();
+      if (coords) await refreshNearbyBusLines(coords);
     } finally {
       setRefreshing(false);
     }
-  }, [refetch, refetchBusStops]);
+  }, [refetch]);
 
   // --- レンダーコールバック ---
   const renderLineCard = useCallback(
