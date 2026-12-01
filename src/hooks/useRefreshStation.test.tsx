@@ -13,6 +13,8 @@ import * as useWrongDirectionDetectorModule from '~/hooks/useWrongDirectionDetec
 import * as remoteConfigModule from '~/lib/remoteConfig';
 import { store } from '~/store';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
+import { holdingImuProgressAtom } from '~/store/atoms/imuArrival';
+import { locationAtom } from '~/store/atoms/location';
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
 import { stationsAtom } from '~/store/atoms/station';
 import * as etaPhaseNowModule from '~/utils/etaPhaseNow';
@@ -110,6 +112,7 @@ describe('useRefreshStation', () => {
           longitude: 135.0,
         },
       }) // locationAtom
+      .mockReturnValueOnce(false)
       .mockReturnValue({ targetStationIds: [] }); // notifyState
 
     jest
@@ -165,6 +168,7 @@ describe('useRefreshStation', () => {
           longitude: 135.0,
         },
       }) // locationAtom
+      .mockReturnValueOnce(false)
       .mockReturnValue({ targetStationIds: [] }); // notifyState
 
     const setStation = jest.fn();
@@ -232,6 +236,7 @@ describe('useRefreshStation', () => {
           longitude: 135.0,
         },
       }) // locationAtom
+      .mockReturnValueOnce(false)
       .mockReturnValue({ targetStationIds: [] }); // notifyState
 
     const setStation = jest.fn();
@@ -295,6 +300,7 @@ describe('useRefreshStation', () => {
       .mockReturnValueOnce({
         coords: { latitude: 35.0, longitude: 135.0 },
       }) // locationAtom
+      .mockReturnValueOnce(false)
       .mockReturnValue({ targetStationIds: [2] }); // notifyState(接近駅id=2が通知対象)
 
     mockUseSetAtom.mockReturnValue(jest.fn());
@@ -350,6 +356,7 @@ describe('useRefreshStation', () => {
           accuracy: 800,
         },
       }) // locationAtom
+      .mockReturnValueOnce(false)
       .mockReturnValue({ targetStationIds: [] }); // notifyState
 
     const setStation = jest.fn();
@@ -403,6 +410,50 @@ describe('useRefreshStation', () => {
     expect(nextState.arrived).toBe(false);
   });
 
+  it.each([true, false])(
+    '保留解除後の測位で到着通知を再判定する（到着圏内 %s）',
+    (withinRadius) => {
+      let holding = true;
+      let fix = { coords: { latitude: 35, longitude: 135 } };
+      const notify = { targetStationIds: [mockStation.id] };
+      mockUseAtomValue.mockImplementation((atom) => {
+        if (atom === holdingImuProgressAtom) return holding;
+        if (atom === locationAtom) return fix;
+        return notify;
+      });
+      mockUseSetAtom.mockReturnValue(jest.fn());
+      jest
+        .spyOn(useApproachingStationModule, 'useApproachingStation')
+        .mockReturnValue(undefined);
+      jest
+        .spyOn(useNearestStationModule, 'useNearestStation')
+        .mockReturnValue(mockStation);
+      jest
+        .spyOn(useNextStationModule, 'useNextStation')
+        .mockReturnValue(mockStation);
+      jest
+        .spyOn(useCanGoForwardModule, 'useCanGoForward')
+        .mockReturnValue(true);
+      jest
+        .spyOn(useThresholdModule, 'useThreshold')
+        .mockReturnValue({ arrivedThreshold: 100, approachingThreshold: 300 });
+      jest
+        .spyOn(useWrongDirectionDetectorModule, 'useWrongDirectionDetector')
+        .mockReturnValue({
+          isWrongDirection: false,
+          isLoopLineWrongDirection: false,
+        });
+      const { rerender } = renderHook(useRefreshStation, {
+        wrapper: ({ children }) => <Provider>{children}</Provider>,
+      });
+      expect(mockSendNotification).not.toHaveBeenCalled();
+      holding = false;
+      if (!withinRadius) fix = { coords: { latitude: 35.005, longitude: 135 } };
+      rerender({});
+      expect(mockSendNotification).toHaveBeenCalledTimes(withinRadius ? 1 : 0);
+    }
+  );
+
   it('手動補正時の古い測位は再適用せず、新しい測位から更新を再開する', () => {
     const localStore = createStore();
     const stations = [mockStation];
@@ -420,7 +471,9 @@ describe('useRefreshStation', () => {
     mockUseAtomValue.mockImplementation((atom) =>
       atom === require('~/store/atoms/location').locationAtom
         ? currentLocation
-        : { targetStationIds: [] }
+        : atom === holdingImuProgressAtom
+          ? false
+          : { targetStationIds: [] }
     );
     const setStation = jest.fn();
     const setNavigation = jest.fn();
@@ -473,6 +526,7 @@ describe('useRefreshStation', () => {
         .mockReturnValueOnce({
           coords: { latitude, longitude: 135.0 },
         }) // locationAtom
+        .mockReturnValueOnce(false)
         .mockReturnValue({ targetStationIds: [] }); // notifyState
 
       const setStation = jest.fn();

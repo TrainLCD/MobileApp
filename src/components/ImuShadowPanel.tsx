@@ -28,15 +28,24 @@ import {
   readMotionSample,
   subscribeImuTrialField,
 } from '~/lib/imuShadowSensor';
-import type { StopTrialObservation, StopTrialPhase } from '~/lib/imuStopTrial';
+import type {
+  ImuStopTrial,
+  StopTrialObservation,
+  StopTrialPhase,
+} from '~/lib/imuStopTrial';
 import { getTrackDistance } from '~/lib/trackDistances';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import {
+  backgroundTrialHandoffAtom,
   imuMagneticGuidanceAtom,
   imuRecordingActiveAtom,
   recordedRidePhaseAtom,
 } from '~/store/atoms/imuShadow';
-import { locationAtom, rawLocationAtom } from '~/store/atoms/location';
+import {
+  backgroundLocationTrackingAtom,
+  locationAtom,
+  rawLocationAtom,
+} from '~/store/atoms/location';
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import {
@@ -141,6 +150,7 @@ export const ImuShadowPanel = () => {
   const originAliasIdsRef = useRef(new Set<number>());
   const [autoAttempted, setAutoAttempted] = useState(false);
   const recordingRef = useRef<Recording | null>(null);
+  const trialRef = useRef<ImuStopTrial | null>(null);
   const estimatorRef = useRef<ImuShadowEstimator | null>(null);
   const subscriptionRef = useRef<Subscription | null>(null);
   const fieldSubscription = useRef<Subscription | null>(null);
@@ -235,9 +245,17 @@ export const ImuShadowPanel = () => {
     }
     const leg = recording?.legs.at(-1)?.leg;
     if (recording?.mode === 'imu') {
-      if (leg) store.set(clearImuDepartureAtom, leg);
+      const handoff =
+        reason === 'foreground-ended' &&
+        store.get(backgroundLocationTrackingAtom)
+          ? trialRef.current
+          : null;
+      if (!handoff && leg) store.set(clearImuDepartureAtom, leg);
+      store.set(backgroundTrialHandoffAtom, handoff);
       store.set(recordedRidePhaseAtom, null);
       store.set(imuRecordingActiveAtom, false);
+      store.set(backgroundTrialHandoffAtom, null);
+      trialRef.current = null;
     }
     recordingRef.current = null;
     estimatorRef.current = null;
@@ -587,7 +605,10 @@ export const ImuShadowPanel = () => {
         throw new Error('route-unavailable');
       }
       recordingRef.current = recording;
-      if (mode === 'imu') store.set(imuRecordingActiveAtom, true);
+      if (mode === 'imu') {
+        trialRef.current = trial;
+        store.set(imuRecordingActiveAtom, true);
+      }
       rememberImuShadowRecording(recording);
       void recordBattery(recording);
       let lastBatteryAt = recording.startedAtMs;

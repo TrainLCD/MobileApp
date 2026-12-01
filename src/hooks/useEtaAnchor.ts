@@ -1,6 +1,6 @@
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { useCallback, useEffect, useRef } from 'react';
-import { holdingImuArrivalAtom } from '~/store/atoms/imuArrival';
+import { holdingImuProgressAtom } from '~/store/atoms/imuArrival';
 import { etaAnchorAtom } from '../store/atoms/etaFallback';
 import { locationAtom } from '../store/atoms/location';
 import {
@@ -45,7 +45,7 @@ export const useEtaAnchor = (): void => {
   // DWELLINGに張り付き、Aで直したはずの凍結が最初の駅だけで再発しうる。
   const getObservedAtMs = useCallback(
     (): number | null =>
-      store.get(holdingImuArrivalAtom)
+      store.get(holdingImuProgressAtom)
         ? null
         : (store.get(locationAtom)?.timestamp ?? null),
     [store]

@@ -1,5 +1,6 @@
 import { useIsFocused } from '@react-navigation/native';
 import { requireOptionalNativeModule } from 'expo';
+import getDistance from 'geolib/es/getDistance';
 import { type ExtractAtomValue, useAtomValue, useStore } from 'jotai';
 import { useEffect, useMemo, useRef } from 'react';
 import { AppState, Platform } from 'react-native';
@@ -25,11 +26,15 @@ import { getTrackDistance } from '~/lib/trackDistances';
 import type { LineDirection } from '~/models/Bound';
 import { applyImuArrivalAtom } from '~/store/atoms/imuArrival';
 import {
+  backgroundTrialHandoffAtom,
   imuMagneticGuidanceAtom,
   imuRecordingActiveAtom,
   recordedRidePhaseAtom,
 } from '~/store/atoms/imuShadow';
-import { backgroundLocationTrackingAtom } from '~/store/atoms/location';
+import {
+  backgroundLocationTrackingAtom,
+  locationAtom,
+} from '~/store/atoms/location';
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import {
@@ -68,10 +73,11 @@ export const DevImuArrival = () => {
   const active = useIsAppActive();
   const focused = useIsFocused();
   const tracking = useAtomValue(backgroundLocationTrackingAtom);
-  const rideMode =
-    focused && !simulation ? (recording ? 'recording' : 'guidance') : null;
+  const onRideScreen = focused && !simulation;
   const displayedLeg = useRef<Leg | null>(null);
   const session = useRef<{
+    recording: boolean;
+    awaitingHandoffSample: boolean;
     trial: ImuStopTrial | null;
     station: Station;
     target: Station | null;
@@ -83,19 +89,20 @@ export const DevImuArrival = () => {
     phase: StopTrialPhase;
     firstDepartureMs: number | null;
     pendingStopArrival: boolean;
+    heldAtTarget: boolean;
     distanceInterrupted: boolean;
   } | null>(null);
   useEffect(() => {
-    if (!rideMode) return;
+    if (!onRideScreen) return;
     return () => {
       if (displayedLeg.current)
         store.set(clearImuDepartureAtom, displayedLeg.current);
       displayedLeg.current = null;
       session.current = null;
     };
-  }, [rideMode, store]);
+  }, [onRideScreen, store]);
   const enabled =
-    !!rideMode &&
+    onRideScreen &&
     origin?.line?.transportType === TransportType.Rail &&
     target?.line?.transportType === TransportType.Rail &&
     (active || (tracking && supportsBackground));
@@ -155,6 +162,7 @@ export const DevImuArrival = () => {
     const correction = store.get(manualStationCorrectionAtom);
     const ride =
       saved &&
+      saved.recording === recording &&
       sameRouteStation(saved.station, origin) &&
       (saved.target == null || sameRouteStation(saved.target, target)) &&
       sameRouteStops(saved.stations, stations) &&
@@ -163,6 +171,8 @@ export const DevImuArrival = () => {
       saved.correction === correction
         ? saved
         : {
+            recording,
+            awaitingHandoffSample: false,
             trial: null,
             station: origin,
             target,
@@ -173,11 +183,30 @@ export const DevImuArrival = () => {
             timeMs: null,
             phase: 'waiting' as StopTrialPhase,
             firstDepartureMs: null,
+            heldAtTarget: false,
             pendingStopArrival: false,
             distanceInterrupted: false,
           };
-    ride.target = target;
+    if (saved && saved.recording !== recording && displayedLeg.current) {
+      store.set(clearImuDepartureAtom, displayedLeg.current);
+      displayedLeg.current = null;
+    }
     session.current = ride;
+    const showDeparture = () => {
+      if (
+        store.set(showImuDepartureAtom, {
+          leg,
+          originGroupId: origin.groupId,
+          stations,
+          direction,
+          bound,
+        })
+      )
+        displayedLeg.current = leg;
+    };
+    // A restart can confirm a previously held stop and start the following leg in one observation.
+    if (ride.target == null && ride.phase === 'running') showDeparture();
+    ride.target = target;
     const applyPhase = (phase: StopTrialPhase | null, timeMs: number) => {
       // Retry an eligible stop while waiting for a fresh GPS fix to expire.
       if (
@@ -187,23 +216,44 @@ export const DevImuArrival = () => {
         return;
       const previousPhase = ride.phase;
       ride.phase = phase ?? 'waiting';
-      if (phase !== 'stop') ride.pendingStopArrival = false;
       if (phase === 'running') {
+        if (
+          previousPhase === 'stop' &&
+          ride.pendingStopArrival &&
+          ride.heldAtTarget &&
+          ride.correction === store.get(manualStationCorrectionAtom) &&
+          store.set(applyImuArrivalAtom, context)
+        ) {
+          session.current = {
+            ...ride,
+            station: target,
+            target: null,
+            firstDepartureMs: timeMs,
+            heldAtTarget: false,
+            pendingStopArrival: false,
+            distanceInterrupted: false,
+          };
+          return;
+        }
+        ride.pendingStopArrival = false;
         ride.firstDepartureMs ??= timeMs;
         ride.correction = store.get(manualStationCorrectionAtom);
-        if (
-          store.set(showImuDepartureAtom, {
-            leg,
-            originGroupId: origin.groupId,
-            stations,
-            direction,
-            bound,
-          })
-        )
-          displayedLeg.current = leg;
+        showDeparture();
       } else if (phase === 'stop' && previousPhase !== 'waiting') {
         if (ride.correction !== store.get(manualStationCorrectionAtom)) return;
         if (previousPhase === 'running') {
+          const coords = store.get(locationAtom)?.coords;
+          ride.heldAtTarget =
+            !!coords &&
+            coords.accuracy != null &&
+            Number.isFinite(coords.accuracy) &&
+            coords.accuracy > 0 &&
+            target.latitude != null &&
+            target.longitude != null &&
+            getDistance(coords, {
+              latitude: target.latitude,
+              longitude: target.longitude,
+            }) <= coords.accuracy;
           // Time spent stopped must not qualify an early signal stop as an arrival.
           ride.pendingStopArrival =
             ride.firstDepartureMs != null &&
@@ -223,11 +273,13 @@ export const DevImuArrival = () => {
             station: target,
             target: null,
             firstDepartureMs: null,
+            heldAtTarget: false,
             pendingStopArrival: false,
             distanceInterrupted: false,
           };
         }
-      } else if (phase == null) {
+      } else if (phase == null || phase === 'waiting') {
+        ride.pendingStopArrival = false;
         ride.firstDepartureMs = null;
         if (displayedLeg.current)
           store.set(clearImuDepartureAtom, displayedLeg.current);
@@ -237,6 +289,21 @@ export const DevImuArrival = () => {
     if (recording) {
       const applyRecordedPhase = () => {
         const change = store.get(recordedRidePhaseAtom);
+        const handoff = store.get(backgroundTrialHandoffAtom);
+        if (
+          !change &&
+          handoff &&
+          tracking &&
+          supportsBackground &&
+          session.current === ride
+        ) {
+          ride.recording = false;
+          ride.awaitingHandoffSample = true;
+          ride.trial = handoff;
+          ride.timeMs = handoff.lastMotionTimeMs;
+          ride.distanceInterrupted = true;
+          return;
+        }
         // Resubscribing reads the last published decision again.
         if (change && ride.timeMs != null && change.timeMs <= ride.timeMs)
           return;
@@ -320,14 +387,24 @@ export const DevImuArrival = () => {
             ride.timeMs != null &&
             sample.timeMs - ride.timeMs > MAX_GAP_SECONDS * 1000
           ) {
-            // Lost distance cannot be recovered mid-leg. The stop trial can start over.
+            // Distance integration needs uninterrupted motion.
             estimator = null;
             ride.distanceInterrupted = true;
-            ride.trial = new Trial();
-            ride.phase = 'waiting';
-            ride.pendingStopArrival = false;
-            ride.firstDepartureMs = null;
+            // The stop classifier rejects feature windows spanning the gap itself.
+            // Keep its confirmed departure so the next stop needs no second acceleration.
+            if (
+              ride.phase !== 'running' ||
+              !(
+                ride.awaitingHandoffSample || AppState.currentState !== 'active'
+              )
+            ) {
+              ride.trial = new Trial();
+              ride.phase = 'waiting';
+              ride.pendingStopArrival = false;
+              ride.firstDepartureMs = null;
+            }
           }
+          ride.awaitingHandoffSample = false;
           ride.timeMs = sample.timeMs;
           const decision = ride.trial?.step(sample, magneticGuidance);
           if (decision) applyPhase(decision.guardedRestart, decision.timeMs);
@@ -369,6 +446,7 @@ export const DevImuArrival = () => {
     stations,
     store,
     supportsBackground,
+    tracking,
   ]);
   return null;
 };

@@ -1,7 +1,7 @@
 import { atom } from 'jotai';
 import { atomWithLazy } from 'jotai/vanilla/utils';
 import { STORAGE_KEYS } from '~/constants/storage';
-import type { StopTrialPhase } from '~/lib/imuStopTrial';
+import type { ImuStopTrial, StopTrialPhase } from '~/lib/imuStopTrial';
 import { storage } from '~/lib/storage';
 
 // Restore the opt-in before the ride screen chooses which IMU mode to use.
@@ -12,6 +12,9 @@ export const imuShadowEnabledAtom = atomWithLazy(
 export const imuMagneticGuidanceAtom = atomWithLazy(
   () => storage.getString(STORAGE_KEYS.IMU_MAGNETIC_GUIDANCE) === 'true'
 );
+
+// Exposed only while the recorder synchronously publishes its final phase reset.
+export const backgroundTrialHandoffAtom = atom<ImuStopTrial | null>(null);
 
 export const imuRecordingActiveAtom = atom(false);
 

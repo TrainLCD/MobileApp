@@ -8,6 +8,7 @@ import type { RouteStop } from '~/lib/imuShadow';
 import { ImuStopTrial, type StopTrialPhase } from '~/lib/imuStopTrial';
 import { rememberTrackDistances } from '~/lib/trackDistances';
 import {
+  backgroundTrialHandoffAtom,
   imuRecordingActiveAtom,
   recordedRidePhaseAtom,
 } from '~/store/atoms/imuShadow';
@@ -223,6 +224,128 @@ it.each([
       view.unmount();
       mockRoute.stops = previousStops;
       AppState.currentState = previous;
+    }
+  }
+);
+it.each([
+  { atTarget: true, accuracy: 2417 },
+  { atTarget: true, accuracy: 30 },
+  { atTarget: false, accuracy: 30 },
+])(
+  'tracks consecutive stops after a screen-lock sensor gap (atTarget=$atTarget, accuracy=$accuracy)',
+  async ({ atTarget, accuracy }) => {
+    const stops = [
+      [2801010, 35.72, 139.715],
+      [2801011, 35.708, 139.71],
+      [2801012, 35.698, 139.707],
+    ].map(
+      ([id, latitude, longitude]) =>
+        ({
+          id,
+          latitude,
+          longitude,
+          line: { transportType: TransportType.Rail },
+        }) as Station
+    );
+    const [origin, intermediate, destination] = stops;
+    mockNextByOrigin = new Map([
+      [2801010, intermediate],
+      [2801011, destination],
+    ]);
+    const previousStops = mockRoute.stops;
+    mockRoute.stops = stops.map((s, i) => ({
+      stationId: s.id,
+      stopsHere: true,
+      cumulativeMinutes: i * 2,
+      departureCumulativeMinutes: i * 2,
+    }));
+    const store = createStore();
+    store.set(stationsAtom, stops);
+    store.set(stationAtom, origin);
+    store.set(selectedBoundAtom, destination);
+    store.set(selectedDirectionAtom, 'INBOUND');
+    store.set(imuRecordingActiveAtom, true);
+    store.set(backgroundLocationTrackingAtom, true);
+    const trial = new ImuStopTrial();
+    jest.spyOn(trial, 'lastMotionTimeMs', 'get').mockReturnValue(21000);
+    let phase: StopTrialPhase = 'running';
+    const step = jest.spyOn(trial, 'step').mockImplementation((sample) => ({
+      timeMs: sample.timeMs,
+      guardedRestart: phase,
+      baseline: phase,
+      magnetic: phase,
+      stopProbability: null,
+      magneticSd: null,
+      vetoEvidence: false,
+    }));
+    const previousState = AppState.currentState;
+    AppState.currentState = 'active';
+    const view = render(
+      <Provider store={store}>
+        <DevImuArrival />
+      </Provider>
+    );
+    // The foreground listener ends at 21 s. Background delivery resumes after a gap.
+    let lastMs = 22000;
+    const send = async (next: StopTrialPhase, until: number) => {
+      await act(async () => {
+        for (let t = lastMs + 100; t <= until; t += 100) {
+          if (t === until) phase = next;
+          const timestamp = t / 1000;
+          mockListener?.({
+            acceleration: { x: 0, y: 0, z: 0, timestamp },
+            accelerationIncludingGravity: { x: 0, y: 0, z: 9.81, timestamp },
+            rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp },
+          } as DeviceMotionMeasurement);
+        }
+        lastMs = until;
+      });
+    };
+    try {
+      await act(async () =>
+        store.set(recordedRidePhaseAtom, { phase: 'running', timeMs: 6000 })
+      );
+      await act(async () => {
+        AppState.currentState = 'background';
+        DeviceEventEmitter.emit('change', 'background');
+        store.set(backgroundTrialHandoffAtom, trial);
+        store.set(recordedRidePhaseAtom, null);
+        store.set(imuRecordingActiveAtom, false);
+        store.set(backgroundTrialHandoffAtom, null);
+      });
+      expect(store.get(displayArrivedAtom)).toBe(false);
+      const fix = {
+        timestamp: Date.now(),
+        coords: {
+          latitude: atTarget ? intermediate.latitude : origin.latitude,
+          longitude: atTarget ? intermediate.longitude : origin.longitude,
+          accuracy,
+        },
+      } as LocationObject;
+      store.set(locationAtom, fix);
+      await send('stop', 100000);
+      expect(step).toHaveBeenCalled();
+      expect(store.get(stationAtom)).toBe(
+        accuracy === 2417 ? intermediate : origin
+      );
+      // The next decision is a restart, even if the previous fix held the stop.
+      store.set(locationAtom, {
+        ...fix,
+        coords: { ...fix.coords, accuracy: 2417 },
+      });
+      phase = 'running';
+      await send('running', 100100);
+      expect(store.get(stationAtom)).toBe(atTarget ? intermediate : origin);
+      if (atTarget) {
+        expect(store.get(displayArrivedAtom)).toBe(false);
+        await send('stop', 190000);
+        expect(store.get(stationAtom)).toBe(destination);
+        expect(store.get(stationForHeaderAtom)).toBe(destination);
+      }
+    } finally {
+      view.unmount();
+      mockRoute.stops = previousStops;
+      AppState.currentState = previousState;
     }
   }
 );

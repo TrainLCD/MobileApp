@@ -34,9 +34,25 @@ export const selectedDirectionAtom = atom<LineDirection | null>(null);
 export const selectedBoundAtom = atom<Station | null>(null);
 export const wantedDestinationAtom = atom<Station | null>(null);
 
-// Only the ride display uses the IMU hint. GPS, ETA anchors and shadow
-// recordings continue to observe arrivedAtom independently.
+export type ImuLegContext = {
+  origin: Station;
+  target: Station;
+  stations: Station[];
+  bound: Station;
+  direction: LineDirection;
+};
+export const lastImuArrivalAtom = atom<
+  | (ImuLegContext & {
+      arrivedAtMs: number;
+      correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
+    })
+  | null
+>(null);
+
+// Keep the confirmed departure separate from the GPS arrival state.
+// Its leg identifies fixes that cannot distinguish departure from arrival.
 const displayDepartureAtom = atom<{
+  target: Station;
   leg: Leg;
   origin: Station;
   bound: Station;
@@ -60,10 +76,9 @@ export const sameRouteStops = (a: Station[], b: Station[]) =>
   (a.length === b.length &&
     a.every((station, i) => sameRouteStation(station, b[i])));
 
-export const displayArrivedAtom = atom((get) => {
-  if (!get(arrivedAtom)) return false;
+export const activeImuDepartureAtom = atom((get) => {
   const departure = get(displayDepartureAtom);
-  return (
+  if (
     !departure ||
     !sameRouteStation(get(stationAtom), departure.origin) ||
     !sameRouteStation(get(selectedBoundAtom), departure.bound) ||
@@ -71,8 +86,14 @@ export const displayArrivedAtom = atom((get) => {
     !sameRouteStops(get(stationsAtom), departure.stations) ||
     get(manualStationCorrectionAtom) !== departure.correction ||
     get(autoModeEnabledAtom)
-  );
+  )
+    return null;
+  return departure;
 });
+
+export const displayArrivedAtom = atom(
+  (get) => get(arrivedAtom) && !get(activeImuDepartureAtom)
+);
 
 export const showImuDepartureAtom = atom(
   null,
@@ -115,8 +136,11 @@ export const showImuDepartureAtom = atom(
         (originGroupId == null || origin.groupId !== originGroupId))
     )
       return false;
+    // The previous arrival must stay released even after GPS clears this departure.
+    set(lastImuArrivalAtom, null);
     set(displayDepartureAtom, {
       leg,
+      target,
       origin,
       bound,
       stations: currentStations,
