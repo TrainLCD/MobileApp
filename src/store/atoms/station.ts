@@ -34,6 +34,21 @@ export const selectedDirectionAtom = atom<LineDirection | null>(null);
 export const selectedBoundAtom = atom<Station | null>(null);
 export const wantedDestinationAtom = atom<Station | null>(null);
 
+export type ImuLegContext = {
+  origin: Station;
+  target: Station;
+  stations: Station[];
+  bound: Station;
+  direction: LineDirection;
+};
+export const lastImuArrivalAtom = atom<
+  | (ImuLegContext & {
+      arrivedAtMs: number;
+      correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
+    })
+  | null
+>(null);
+
 // Keep the confirmed departure separate from the GPS arrival state.
 // Its leg identifies fixes that cannot distinguish departure from arrival.
 const displayDepartureAtom = atom<{
@@ -121,6 +136,8 @@ export const showImuDepartureAtom = atom(
         (originGroupId == null || origin.groupId !== originGroupId))
     )
       return false;
+    // The previous arrival must stay released even after GPS clears this departure.
+    set(lastImuArrivalAtom, null);
     set(displayDepartureAtom, {
       leg,
       target,

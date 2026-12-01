@@ -1,9 +1,7 @@
 import type { LocationObject } from 'expo-location';
 import getDistance from 'geolib/es/getDistance';
-import { atom, type ExtractAtomValue, type Getter } from 'jotai';
-import type { Station } from '~/@types/graphql';
+import { atom, type Getter } from 'jotai';
 import { LOCATION_TIME_INTERVAL } from '~/constants/location';
-import type { LineDirection } from '~/models/Bound';
 import { locationAtom } from './location';
 import { manualStationCorrectionAtom } from './manualStationCorrection';
 import { autoModeEnabledAtom, stationForHeaderAtom } from './navigation';
@@ -11,31 +9,18 @@ import {
   activeImuDepartureAtom,
   approachingAtom,
   arrivedAtom,
+  type ImuLegContext,
+  lastImuArrivalAtom,
   selectedBoundAtom,
   selectedDirectionAtom,
   stationAtom,
   stationsAtom,
 } from './station';
 
-type LegContext = {
-  origin: Station;
-  target: Station;
-  stations: Station[];
-  bound: Station;
-  direction: LineDirection;
-};
-const lastArrivalAtom = atom<
-  | (LegContext & {
-      arrivedAtMs: number;
-      correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
-    })
-  | null
->(null);
-
 // Fresh underground fixes can cover both ends of the active leg.
 const coversBothStops = (
   fix: LocationObject | null,
-  { origin, target }: Pick<LegContext, 'origin' | 'target'>
+  { origin, target }: Pick<ImuLegContext, 'origin' | 'target'>
 ) => {
   const accuracy = fix?.coords?.accuracy;
   if (!fix || accuracy == null || !Number.isFinite(accuracy) || accuracy <= 0)
@@ -51,7 +36,7 @@ const coversBothStops = (
 // Delayed fixes observed before arrival can still be delivered during the same ride.
 export const holdingImuArrivalAtom = atom((get) => {
   const fix = get(locationAtom);
-  const last = get(lastArrivalAtom);
+  const last = get(lastImuArrivalAtom);
   return (
     !!last &&
     ((fix?.timestamp ?? Number.NEGATIVE_INFINITY) <= last.arrivedAtMs ||
@@ -71,7 +56,7 @@ export const holdingImuProgressAtom = atom((get) => {
   return !!departure && coversBothStops(get(locationAtom), departure);
 });
 
-const mayUseImu = (get: Getter, ctx: LegContext, atMs: number) => {
+const mayUseImu = (get: Getter, ctx: ImuLegContext, atMs: number) => {
   const fix = get(locationAtom);
   const correction = get(manualStationCorrectionAtom);
   return !(
@@ -89,17 +74,20 @@ const mayUseImu = (get: Getter, ctx: LegContext, atMs: number) => {
   );
 };
 
-export const applyImuArrivalAtom = atom(null, (get, set, ctx: LegContext) => {
-  const arrivedAtMs = Date.now();
-  if (!mayUseImu(get, ctx, arrivedAtMs)) return false;
-  set(lastArrivalAtom, {
-    ...ctx,
-    arrivedAtMs,
-    correction: get(manualStationCorrectionAtom),
-  });
-  set(stationAtom, ctx.target);
-  set(approachingAtom, false);
-  set(arrivedAtom, true);
-  set(stationForHeaderAtom, ctx.target);
-  return true;
-});
+export const applyImuArrivalAtom = atom(
+  null,
+  (get, set, ctx: ImuLegContext) => {
+    const arrivedAtMs = Date.now();
+    if (!mayUseImu(get, ctx, arrivedAtMs)) return false;
+    set(lastImuArrivalAtom, {
+      ...ctx,
+      arrivedAtMs,
+      correction: get(manualStationCorrectionAtom),
+    });
+    set(stationAtom, ctx.target);
+    set(approachingAtom, false);
+    set(arrivedAtom, true);
+    set(stationForHeaderAtom, ctx.target);
+    return true;
+  }
+);

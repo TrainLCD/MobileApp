@@ -45,6 +45,7 @@ export const useRefreshStation = (): void => {
   const longitude = location?.coords.longitude;
   const accuracy = location?.coords.accuracy;
 
+  const holdingImuProgress = useAtomValue(holdingImuProgressAtom);
   const nextStation = useNextStation();
   const nextStationId = nextStation?.id ?? null;
   // 接近判定は最後に到着した駅起点の次駅ではなく、現在地起点で実際に接近して
@@ -76,7 +77,8 @@ export const useRefreshStation = (): void => {
   const effectiveArrivedThreshold = arrivedThreshold + accuracyBonus;
   const effectiveApproachingThreshold = approachingThreshold + accuracyBonus;
 
-  const isArrived = useMemo((): boolean => {
+  const arrival = useMemo(() => {
+    if (holdingImuProgress) return false;
     if (latitude == null || longitude == null || !nearestStation) {
       return true;
     }
@@ -101,21 +103,24 @@ export const useRefreshStation = (): void => {
     // 実走させたところ到着判定がむしろ悪化したため撤去した(R1は最大500mまで到着圏を
     // 広げるので、ETAが実際の運行とずれた区間では駅から遠い地点で到着が確定する)。
     // ETAは測位の棄却(#6939)にのみ使い、到着判定を広げる用途には使わない。
-    const arrived = isPointWithinRadius(
+    return isPointWithinRadius(
       { latitude, longitude },
       {
         latitude: nearestStation.latitude as number,
         longitude: nearestStation.longitude as number,
       },
       effectiveArrivedThreshold
-    );
-
-    if (arrived) {
-      lastArrivedTimeRef.current = Date.now();
-      lastArrivedStationIdRef.current = nearestStation.id ?? null;
-    }
-    return arrived;
-  }, [effectiveArrivedThreshold, latitude, longitude, nearestStation]);
+    )
+      ? { observedAtMs: Date.now() }
+      : false;
+  }, [
+    effectiveArrivedThreshold,
+    latitude,
+    longitude,
+    nearestStation,
+    holdingImuProgress,
+  ]);
+  const isArrived = Boolean(arrival);
 
   const isApproaching = useMemo((): boolean => {
     if (
@@ -162,7 +167,11 @@ export const useRefreshStation = (): void => {
   );
 
   useEffect(() => {
-    if (!canGoForward || store.get(holdingImuProgressAtom)) {
+    if (
+      !canGoForward ||
+      holdingImuProgress ||
+      store.get(holdingImuProgressAtom)
+    ) {
       return;
     }
 
@@ -195,6 +204,7 @@ export const useRefreshStation = (): void => {
     }
   }, [
     canGoForward,
+    holdingImuProgress,
     store,
     isApproaching,
     isArrived,
@@ -238,7 +248,11 @@ export const useRefreshStation = (): void => {
   ]);
 
   useEffect(() => {
-    if (!nearestStation || store.get(holdingImuProgressAtom)) {
+    if (
+      !nearestStation ||
+      holdingImuProgress ||
+      store.get(holdingImuProgressAtom)
+    ) {
       return;
     }
 
@@ -249,6 +263,11 @@ export const useRefreshStation = (): void => {
       correction.stations === store.get(stationsAtom)
     ) {
       return;
+    }
+
+    if (typeof arrival === 'object') {
+      lastArrivedTimeRef.current = arrival.observedAtMs;
+      lastArrivedStationIdRef.current = nearestStation.id ?? null;
     }
 
     // 値が変わらない場合はprevをそのまま返し、新オブジェクト生成による
@@ -291,6 +310,8 @@ export const useRefreshStation = (): void => {
     isArrived,
     nearestStation,
     passedStation,
+    arrival,
+    holdingImuProgress,
     location,
     store,
     setNavigation,

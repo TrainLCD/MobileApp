@@ -11,6 +11,7 @@ import { manualStationCorrectionAtom } from './manualStationCorrection';
 import { autoModeEnabledAtom, stationForHeaderAtom } from './navigation';
 import {
   arrivedAtom,
+  clearImuDepartureAtom,
   selectedBoundAtom,
   selectedDirectionAtom,
   showImuDepartureAtom,
@@ -111,5 +112,34 @@ it('retains departure and arrival while fresh fixes cover both stops', () => {
     coords: { ...fix.coords, accuracy: 30 },
     timestamp: fix.timestamp + 20000,
   });
+  expect(store.get(holdingImuProgressAtom)).toBe(false);
+});
+
+it('releases the previous arrival permanently when the next departure is confirmed', () => {
+  const { store, ctx } = setup();
+  const line = { transportType: TransportType.Rail };
+  Object.assign(ctx.origin, { latitude: 35, longitude: 139, line });
+  Object.assign(ctx.target, { latitude: 35.01, longitude: 139, line });
+  const third = { ...ctx.target, id: 3, latitude: 35.1 };
+  ctx.stations.push(third);
+  ctx.bound = third;
+  store.set(selectedBoundAtom, third);
+  const fix = {
+    timestamp: Date.now(),
+    coords: { latitude: 35.005, longitude: 139, accuracy: 1000 },
+  } as LocationObject;
+  store.set(locationAtom, fix);
+  expect(store.set(applyImuArrivalAtom, ctx)).toBe(true);
+  expect(store.get(holdingImuProgressAtom)).toBe(true);
+  const leg = {
+    fromId: 2,
+    toId: 3,
+    distanceM: 10000,
+    etaSeconds: 600,
+    missingPairs: [],
+  };
+  expect(store.set(showImuDepartureAtom, { ...ctx, leg })).toBe(true);
+  expect(store.get(holdingImuProgressAtom)).toBe(false);
+  store.set(clearImuDepartureAtom, leg);
   expect(store.get(holdingImuProgressAtom)).toBe(false);
 });
