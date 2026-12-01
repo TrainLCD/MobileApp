@@ -227,9 +227,13 @@ it.each([
     }
   }
 );
-it.each([true, false])(
-  'recovers a held Nishi-waseda stop on restart when supported by the stop fix (%s)',
-  async (atTarget) => {
+it.each([
+  { atTarget: true, accuracy: 2417 },
+  { atTarget: true, accuracy: 30 },
+  { atTarget: false, accuracy: 30 },
+])(
+  'tracks consecutive stops after a screen-lock sensor gap (atTarget=$atTarget, accuracy=$accuracy)',
+  async ({ atTarget, accuracy }) => {
     const stops = [
       [2801010, 35.72, 139.715],
       [2801011, 35.708, 139.71],
@@ -281,7 +285,8 @@ it.each([true, false])(
         <DevImuArrival />
       </Provider>
     );
-    let lastMs = 21000;
+    // The foreground listener ends at 21 s. Background delivery resumes after a gap.
+    let lastMs = 22000;
     const send = async (next: StopTrialPhase, until: number) => {
       await act(async () => {
         for (let t = lastMs + 100; t <= until; t += 100) {
@@ -314,14 +319,16 @@ it.each([true, false])(
         coords: {
           latitude: atTarget ? intermediate.latitude : origin.latitude,
           longitude: atTarget ? intermediate.longitude : origin.longitude,
-          accuracy: 30,
+          accuracy,
         },
       } as LocationObject;
       store.set(locationAtom, fix);
       await send('stop', 100000);
       expect(step).toHaveBeenCalled();
-      expect(store.get(stationAtom)).toBe(origin);
-      // No further stop decision between the last blocking fix and the restart.
+      expect(store.get(stationAtom)).toBe(
+        accuracy === 2417 ? intermediate : origin
+      );
+      // The next decision is a restart, even if the previous fix held the stop.
       store.set(locationAtom, {
         ...fix,
         coords: { ...fix.coords, accuracy: 2417 },

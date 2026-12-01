@@ -77,6 +77,7 @@ export const DevImuArrival = () => {
   const displayedLeg = useRef<Leg | null>(null);
   const session = useRef<{
     recording: boolean;
+    awaitingHandoffSample: boolean;
     trial: ImuStopTrial | null;
     station: Station;
     target: Station | null;
@@ -171,6 +172,7 @@ export const DevImuArrival = () => {
         ? saved
         : {
             recording,
+            awaitingHandoffSample: false,
             trial: null,
             station: origin,
             target,
@@ -296,6 +298,7 @@ export const DevImuArrival = () => {
           session.current === ride
         ) {
           ride.recording = false;
+          ride.awaitingHandoffSample = true;
           ride.trial = handoff;
           ride.timeMs = handoff.lastMotionTimeMs;
           ride.distanceInterrupted = true;
@@ -384,14 +387,24 @@ export const DevImuArrival = () => {
             ride.timeMs != null &&
             sample.timeMs - ride.timeMs > MAX_GAP_SECONDS * 1000
           ) {
-            // Lost distance cannot be recovered mid-leg. The stop trial can start over.
+            // Distance integration needs uninterrupted motion.
             estimator = null;
             ride.distanceInterrupted = true;
-            ride.trial = new Trial();
-            ride.phase = 'waiting';
-            ride.pendingStopArrival = false;
-            ride.firstDepartureMs = null;
+            // The stop classifier rejects feature windows spanning the gap itself.
+            // Keep its confirmed departure so the next stop needs no second acceleration.
+            if (
+              ride.phase !== 'running' ||
+              !(
+                ride.awaitingHandoffSample || AppState.currentState !== 'active'
+              )
+            ) {
+              ride.trial = new Trial();
+              ride.phase = 'waiting';
+              ride.pendingStopArrival = false;
+              ride.firstDepartureMs = null;
+            }
           }
+          ride.awaitingHandoffSample = false;
           ride.timeMs = sample.timeMs;
           const decision = ride.trial?.step(sample, magneticGuidance);
           if (decision) applyPhase(decision.guardedRestart, decision.timeMs);
