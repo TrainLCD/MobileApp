@@ -17,7 +17,8 @@ data class WidgetState(
     val nextStationName: String = "",
     val updatedAt: Long = 0L,
     val stationNumber: String = "",
-    val nextStationNumber: String = ""
+    val nextStationNumber: String = "",
+    val approaching: Boolean = false
 )
 
 /**
@@ -27,6 +28,7 @@ data class WidgetState(
  */
 object WidgetStateStore {
     private const val PREFS_NAME = "me.tinykitten.trainlcd.widget"
+    private const val KEY_APPROACHING = "approaching"
     private const val KEY_UPDATED_AT = "updatedAt"
     private const val KEY_LOADED = "loaded"
     private const val KEY_LINE_NAME = "lineName"
@@ -57,10 +59,12 @@ object WidgetStateStore {
         stationName: String = "",
         nextStationName: String = "",
         stationNumber: String = "",
-        nextStationNumber: String = ""
+        nextStationNumber: String = "",
+        approaching: Boolean = false
     ): Boolean {
         val prefs = prefs(context)
         val unchanged = prefs.getBoolean(KEY_LOADED, false) &&
+            prefs.getBoolean(KEY_APPROACHING, false) == approaching &&
             prefs.getString(KEY_LINE_NAME, "") == lineName &&
             prefs.getString(KEY_LINE_COLOR, "") == lineColor &&
             prefs.getString(KEY_LINE_SYMBOL, "") == lineSymbol &&
@@ -77,6 +81,7 @@ object WidgetStateStore {
             // 再描画時刻ではなく、表示内容を保存した時刻を保持する。
             .putLong(KEY_UPDATED_AT, System.currentTimeMillis())
             .putBoolean(KEY_LOADED, true)
+            .putBoolean(KEY_APPROACHING, approaching)
             .putString(KEY_LINE_NAME, lineName)
             .putString(KEY_LINE_COLOR, lineColor)
             .putString(KEY_LINE_SYMBOL, lineSymbol)
@@ -103,6 +108,7 @@ object WidgetStateStore {
         val prefs = prefs(context)
         return WidgetState(
             loaded = prefs.getBoolean(KEY_LOADED, false),
+            approaching = prefs.getBoolean(KEY_APPROACHING, false),
             lineName = prefs.getString(KEY_LINE_NAME, "").orEmpty(),
             lineColor = prefs.getString(KEY_LINE_COLOR, "").orEmpty(),
             lineSymbol = prefs.getString(KEY_LINE_SYMBOL, "").orEmpty(),

@@ -38,8 +38,11 @@ import {
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import {
+  activeImuDepartureAtom,
   arrivedAtom,
   clearImuDepartureAtom,
+  type ImuLegContext,
+  markImuEtaApproachAtom,
   sameRouteStation,
   sameRouteStops,
   selectedBoundAtom,
@@ -48,6 +51,15 @@ import {
   stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
+import { approachLeadMinutes } from '~/utils/etaFallback';
+import { isCanaryApp } from '~/utils/isDevApp';
+import { monotonicNow } from '~/utils/monotonicNow';
+
+const observeDeparture = (sensorMs: number) => ({
+  sensorMs,
+  observedAtMs: Date.now(),
+  clockMs: monotonicNow(),
+});
 
 export const DevImuArrival = () => {
   const nativeMotion = useMemo(
@@ -72,8 +84,33 @@ export const DevImuArrival = () => {
   const magneticGuidance = useAtomValue(imuMagneticGuidanceAtom);
   const active = useIsAppActive();
   const focused = useIsFocused();
+  const correction = useAtomValue(manualStationCorrectionAtom);
   const tracking = useAtomValue(backgroundLocationTrackingAtom);
   const onRideScreen = focused && !simulation;
+  const departure = useAtomValue(activeImuDepartureAtom);
+  useEffect(() => {
+    const etaSeconds = departure?.leg.etaSeconds;
+    if (
+      departure?.etaDeparture == null ||
+      departure.etaApproaching ||
+      etaSeconds == null
+    )
+      return;
+    const leadMs = approachLeadMinutes(etaSeconds / 60) * 60_000;
+    const delay =
+      departure.etaDeparture.clockMs +
+      etaSeconds * 1000 -
+      leadMs -
+      monotonicNow();
+    const approach = () => store.set(markImuEtaApproachAtom, departure);
+    if (delay <= 0) {
+      approach();
+      return;
+    }
+    const timer = setTimeout(approach, delay);
+    return () => clearTimeout(timer);
+  }, [departure, store]);
+
   const displayedLeg = useRef<Leg | null>(null);
   const session = useRef<{
     recording: boolean;
@@ -87,7 +124,7 @@ export const DevImuArrival = () => {
     correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
     timeMs: number | null;
     phase: StopTrialPhase;
-    firstDepartureMs: number | null;
+    firstDeparture: ReturnType<typeof observeDeparture> | null;
     pendingStopArrival: boolean;
     heldAtTarget: boolean;
     distanceInterrupted: boolean;
@@ -132,6 +169,7 @@ export const DevImuArrival = () => {
     )
       return;
     let leg: Leg | undefined;
+    let etaRoute: ImuLegContext['etaRoute'];
     if (route?.stops) {
       const startIndex = findImuOriginIndex(
         route.stops,
@@ -139,7 +177,10 @@ export const DevImuArrival = () => {
         origin.groupId
       );
       if (startIndex == null) return;
-      leg = buildLeg(route.stops, startIndex, getTrackDistance)?.leg;
+      const segment = buildLeg(route.stops, startIndex, getTrackDistance);
+      if (!segment) return;
+      leg = segment.leg;
+      etaRoute = { stops: route.stops, targetIndex: segment.nextIndex };
     } else if (
       origin.id !== target.id &&
       stations.filter((s) => s.id === origin.id).length === 1 &&
@@ -157,9 +198,8 @@ export const DevImuArrival = () => {
     if (!leg || (leg.toId !== target.id && !leg.toAliases?.includes(target.id)))
       return;
 
-    const context = { origin, target, stations, direction, bound };
+    const context = { origin, target, stations, direction, bound, etaRoute };
     const saved = session.current;
-    const correction = store.get(manualStationCorrectionAtom);
     const ride =
       saved &&
       saved.recording === recording &&
@@ -182,12 +222,12 @@ export const DevImuArrival = () => {
             correction,
             timeMs: null,
             phase: 'waiting' as StopTrialPhase,
-            firstDepartureMs: null,
+            firstDeparture: null,
             heldAtTarget: false,
             pendingStopArrival: false,
             distanceInterrupted: false,
           };
-    if (saved && saved.recording !== recording && displayedLeg.current) {
+    if (saved && saved !== ride && displayedLeg.current) {
       store.set(clearImuDepartureAtom, displayedLeg.current);
       displayedLeg.current = null;
     }
@@ -197,6 +237,11 @@ export const DevImuArrival = () => {
         store.set(showImuDepartureAtom, {
           leg,
           originGroupId: origin.groupId,
+          etaRoute,
+          etaDeparture:
+            isCanaryApp && leg.etaSeconds != null
+              ? (ride.firstDeparture ?? undefined)
+              : undefined,
           stations,
           direction,
           bound,
@@ -205,7 +250,14 @@ export const DevImuArrival = () => {
         displayedLeg.current = leg;
     };
     // A restart can confirm a previously held stop and start the following leg in one observation.
-    if (ride.target == null && ride.phase === 'running') showDeparture();
+    if (
+      ride.firstDeparture != null &&
+      (ride.target == null ||
+        (isCanaryApp &&
+          leg.etaSeconds != null &&
+          displayedLeg.current?.etaSeconds !== leg.etaSeconds))
+    )
+      showDeparture();
     ride.target = target;
     const applyPhase = (phase: StopTrialPhase | null, timeMs: number) => {
       // Retry an eligible stop while waiting for a fresh GPS fix to expire.
@@ -228,7 +280,7 @@ export const DevImuArrival = () => {
             ...ride,
             station: target,
             target: null,
-            firstDepartureMs: timeMs,
+            firstDeparture: observeDeparture(timeMs),
             heldAtTarget: false,
             pendingStopArrival: false,
             distanceInterrupted: false,
@@ -236,7 +288,7 @@ export const DevImuArrival = () => {
           return;
         }
         ride.pendingStopArrival = false;
-        ride.firstDepartureMs ??= timeMs;
+        ride.firstDeparture ??= observeDeparture(timeMs);
         ride.correction = store.get(manualStationCorrectionAtom);
         showDeparture();
       } else if (phase === 'stop' && previousPhase !== 'waiting') {
@@ -256,11 +308,11 @@ export const DevImuArrival = () => {
             }) <= coords.accuracy;
           // Time spent stopped must not qualify an early signal stop as an arrival.
           ride.pendingStopArrival =
-            ride.firstDepartureMs != null &&
+            ride.firstDeparture != null &&
             leg.etaSeconds != null &&
             hasReachedImuArrivalTime(
               leg.etaSeconds,
-              (timeMs - ride.firstDepartureMs) / 1000
+              (timeMs - ride.firstDeparture.sensorMs) / 1000
             );
         }
         if (
@@ -272,7 +324,7 @@ export const DevImuArrival = () => {
             ...ride,
             station: target,
             target: null,
-            firstDepartureMs: null,
+            firstDeparture: null,
             heldAtTarget: false,
             pendingStopArrival: false,
             distanceInterrupted: false,
@@ -280,7 +332,7 @@ export const DevImuArrival = () => {
         }
       } else if (phase == null || phase === 'waiting') {
         ride.pendingStopArrival = false;
-        ride.firstDepartureMs = null;
+        ride.firstDeparture = null;
         if (displayedLeg.current)
           store.set(clearImuDepartureAtom, displayedLeg.current);
         displayedLeg.current = null;
@@ -310,7 +362,8 @@ export const DevImuArrival = () => {
         if (change) ride.timeMs = change.timeMs;
         applyPhase(change?.phase ?? null, change?.timeMs ?? 0);
       };
-      applyRecordedPhase();
+      if (!saved || ride === saved || saved.recording !== recording)
+        applyRecordedPhase();
       return store.sub(recordedRidePhaseAtom, applyRecordedPhase);
     }
 
@@ -401,7 +454,7 @@ export const DevImuArrival = () => {
               ride.trial = new Trial();
               ride.phase = 'waiting';
               ride.pendingStopArrival = false;
-              ride.firstDepartureMs = null;
+              ride.firstDeparture = null;
             }
           }
           ride.awaitingHandoffSample = false;
@@ -446,6 +499,7 @@ export const DevImuArrival = () => {
     stations,
     store,
     supportsBackground,
+    correction,
     tracking,
   ]);
   return null;

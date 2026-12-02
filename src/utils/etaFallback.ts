@@ -58,8 +58,11 @@ export const APPROACH_LEAD_MIN_MIN = 0.5;
 /** 接近リードの上限(分)。長い駅間でも接近開始が早すぎないよう頭打ちにする。 */
 export const APPROACH_LEAD_MAX_MIN = 1.5;
 
-const clamp = (value: number, min: number, max: number): number =>
-  Math.min(Math.max(value, min), max);
+export const approachLeadMinutes = (travelMinutes: number): number =>
+  Math.min(
+    Math.max(travelMinutes * APPROACH_LEAD_RATIO, APPROACH_LEAD_MIN_MIN),
+    APPROACH_LEAD_MAX_MIN
+  );
 
 /**
  * ETAデータとGPSで最後に確定した駅イベント(アンカー)からの経過時間で、
@@ -128,11 +131,7 @@ export const estimateEtaPhase = (
     );
     // 接近リードは駅間走行時間に比例させ 0.5〜1.5 分に clamp。
     // 走行時間が短い場合 lead が区間長を超えてよい(発車直後から「まもなく」)。
-    const lead = clamp(
-      (arr - prevDep) * APPROACH_LEAD_RATIO,
-      APPROACH_LEAD_MIN_MIN,
-      APPROACH_LEAD_MAX_MIN
-    );
+    const lead = approachLeadMinutes(arr - prevDep);
 
     if (m < arr - lead) {
       return { kind: 'RUNNING', targetStationId: stop.stationId };

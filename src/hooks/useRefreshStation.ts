@@ -4,10 +4,19 @@ import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { Station } from '~/@types/graphql';
 import { ARRIVED_GRACE_PERIOD_MS } from '~/constants';
-import { holdingImuProgressAtom } from '~/store/atoms/imuArrival';
+import { LOCATION_TIME_INTERVAL } from '~/constants/location';
+import {
+  heldEtaArrivalStationAtom,
+  holdingImuProgressAtom,
+} from '~/store/atoms/imuArrival';
 import { locationAtom } from '~/store/atoms/location';
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
-import { stationsAtom } from '~/store/atoms/station';
+import {
+  activeImuDepartureAtom,
+  etaApproachStationAtom,
+  markImuEtaApproachAtom,
+  stationsAtom,
+} from '~/store/atoms/station';
 import navigationState from '../store/atoms/navigation';
 import notifyState from '../store/atoms/notify';
 import stationState from '../store/atoms/station';
@@ -58,6 +67,8 @@ export const useRefreshStation = (): void => {
   const { targetStationIds, wrongDirectionNotifyEnabled } =
     useAtomValue(notifyState);
 
+  const etaApproachStation = useAtomValue(etaApproachStationAtom);
+  const imuArrivalStation = useAtomValue(heldEtaArrivalStationAtom);
   const nearestStation = useNearestStation();
   // 到着圏を取りこぼしたまま通り過ぎた通過駅。現在駅が後方に取り残されたときの自己修復に使う
   const passedStation = usePassedStation();
@@ -167,43 +178,39 @@ export const useRefreshStation = (): void => {
   );
 
   useEffect(() => {
-    if (
-      !canGoForward ||
-      holdingImuProgress ||
-      store.get(holdingImuProgressAtom)
-    ) {
-      return;
-    }
-
-    // 接近通知はヘッダーの「まもなく」と同じく現在地基準の接近駅(次に到着する停車駅)を
-    // 基準にする。通知される駅名・発火対象がヘッダー表示と一致し、発車直後の駅や通過駅で
-    // 誤って鳴らない。到着判定の取りこぼし時も接近駅側へ自己修復する。
-    if (
+    const gpsAvailable =
+      canGoForward && !holdingImuProgress && !store.get(holdingImuProgressAtom);
+    const approach =
+      etaApproachStation ??
+      (gpsAvailable &&
       isApproaching &&
-      approachingStation?.id != null &&
-      targetStationIds.includes(approachingStation.id) &&
-      approachingStation.id !== approachingNotifiedIdRef.current
-    ) {
-      void sendApproachingNotification(approachingStation, 'APPROACHING').catch(
-        () => {}
-      );
-      approachingNotifiedIdRef.current = approachingStation.id;
-    }
-
-    // 到着通知は実際に到着した最寄り駅を基準にする
+      !store.get(activeImuDepartureAtom)?.etaDeparture
+        ? approachingStation
+        : null);
+    const arrivalStation =
+      imuArrivalStation ?? (gpsAvailable && isArrived ? nearestStation : null);
     if (
-      isArrived &&
-      nearestStation?.id != null &&
-      targetStationIds.includes(nearestStation.id) &&
-      nearestStation.id !== arrivedNotifiedIdRef.current
+      approach?.id != null &&
+      targetStationIds.includes(approach.id) &&
+      approach.id !== approachingNotifiedIdRef.current
     ) {
-      void sendApproachingNotification(nearestStation, 'ARRIVED').catch(
+      void sendApproachingNotification(approach, 'APPROACHING').catch(() => {});
+      approachingNotifiedIdRef.current = approach.id;
+    }
+    if (
+      arrivalStation?.id != null &&
+      targetStationIds.includes(arrivalStation.id) &&
+      arrivalStation.id !== arrivedNotifiedIdRef.current
+    ) {
+      void sendApproachingNotification(arrivalStation, 'ARRIVED').catch(
         () => {}
       );
-      arrivedNotifiedIdRef.current = nearestStation.id;
+      arrivedNotifiedIdRef.current = arrivalStation.id;
     }
   }, [
     canGoForward,
+    etaApproachStation,
+    imuArrivalStation,
     holdingImuProgress,
     store,
     isApproaching,
@@ -265,6 +272,25 @@ export const useRefreshStation = (): void => {
       return;
     }
 
+    const departure = store.get(activeImuDepartureAtom);
+    if (
+      departure?.etaDeparture &&
+      !departure.etaApproaching &&
+      location &&
+      location === store.get(locationAtom) &&
+      location.timestamp > departure.etaDeparture.observedAtMs &&
+      Date.now() - location.timestamp <= LOCATION_TIME_INTERVAL &&
+      isApproaching &&
+      !isArrived &&
+      !getIsPass(nearestStation) &&
+      approachingStation?.id != null &&
+      (approachingStation.id === departure.target.id ||
+        (departure.target.groupId != null &&
+          approachingStation.groupId === departure.target.groupId))
+    ) {
+      store.set(markImuEtaApproachAtom, departure);
+    }
+
     if (typeof arrival === 'object') {
       lastArrivedTimeRef.current = arrival.observedAtMs;
       lastArrivedStationIdRef.current = nearestStation.id ?? null;
@@ -310,6 +336,7 @@ export const useRefreshStation = (): void => {
     isArrived,
     nearestStation,
     passedStation,
+    approachingStation,
     arrival,
     holdingImuProgress,
     location,

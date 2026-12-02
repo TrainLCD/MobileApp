@@ -3,8 +3,8 @@ import { useEffect, useMemo } from 'react';
 import { getLocalizedLineName } from '~/utils/line';
 import { getWidgetStationNumber } from '~/utils/widgetStationNumber';
 import {
-  approachingAtom,
-  arrivedAtom,
+  displayApproachingAtom,
+  displayArrivedAtom,
   selectedBoundAtom,
   stationsAtom,
 } from '../store/atoms/station';
@@ -34,8 +34,8 @@ export const useUpdateWidget = (): void => {
   const selectedBound = useAtomValue(selectedBoundAtom);
   const stations = useAtomValue(stationsAtom);
   const currentLine = useCurrentLine();
-  const arrived = useAtomValue(arrivedAtom);
-  const approaching = useAtomValue(approachingAtom);
+  const arrived = useAtomValue(displayArrivedAtom);
+  const approaching = useAtomValue(displayApproachingAtom);
   const previousStation = useCurrentStation(true);
   const currentStation = useCurrentStation(false, true);
   const displayNextStation = useDisplayNextStation();
@@ -74,12 +74,15 @@ export const useUpdateWidget = (): void => {
       lineColor: currentLine?.color ?? '',
       lineSymbol: currentNumbering?.lineSymbol ?? '',
       boundStationName,
+      approaching: approaching && !arrived,
       stationName,
       nextStationName,
       stationNumber,
       nextStationNumber,
     }),
     [
+      arrived,
+      approaching,
       boundStationName,
       currentLine,
       currentNumbering?.lineSymbol,

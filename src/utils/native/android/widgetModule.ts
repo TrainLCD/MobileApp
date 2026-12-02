@@ -11,6 +11,7 @@ export type WidgetState = {
   lineColor: string;
   lineSymbol: string;
   boundStationName: string;
+  approaching?: boolean;
   stationName?: string;
   nextStationName?: string;
   stationNumber?: string;
