@@ -37,6 +37,8 @@ class WidgetModule(reactContext: ReactApplicationContext) :
             lineColor = state.optString("lineColor"),
             lineSymbol = state.optString("lineSymbol"),
             boundStationName = state.optString("boundStationName"),
+            approaching = state.hasKey("approaching") &&
+                state.getType("approaching") == ReadableType.Boolean && state.getBoolean("approaching"),
             stationName = state.optString("stationName"),
             nextStationName = state.optString("nextStationName"),
             stationNumber = state.optString("stationNumber"),

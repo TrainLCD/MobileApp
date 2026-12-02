@@ -4,8 +4,8 @@ import { parenthesisRegexp } from '../constants';
 import { directionToDirectionName } from '../models/Bound';
 import { pictureInPictureAtom } from '../store/atoms/pictureInPicture';
 import {
-  approachingAtom,
-  arrivedAtom,
+  displayApproachingAtom,
+  displayArrivedAtom,
   selectedBoundAtom,
   selectedDirectionAtom,
   stationsAtom,
@@ -30,8 +30,8 @@ import { useStationNumberIndexFunc } from './useStationNumberIndexFunc';
 export const useAndroidPictureInPicture = (): void => {
   const { enabled } = useAtomValue(pictureInPictureAtom);
   const setPictureInPictureState = useSetAtom(pictureInPictureAtom);
-  const arrivedFromState = useAtomValue(arrivedAtom);
-  const approachingFromState = useAtomValue(approachingAtom);
+  const arrivedFromState = useAtomValue(displayArrivedAtom);
+  const approachingFromState = useAtomValue(displayApproachingAtom);
   const selectedBound = useAtomValue(selectedBoundAtom);
   const selectedDirection = useAtomValue(selectedDirectionAtom);
   const stations = useAtomValue(stationsAtom);

@@ -136,7 +136,7 @@ class RideWidgetProvider : AppWidgetProvider() {
 
             val stations = if (state.loaded) listOf(
                 widgetStationDescription(state.stationName, state.stationNumber),
-                widgetStationDescription(state.nextStationName, state.nextStationNumber)
+                widgetStationDescription(nextStationLabel(context, state), state.nextStationNumber)
             ) else emptyList()
             views.setContentDescription(
                 R.id.widget_root,
@@ -231,6 +231,11 @@ class RideWidgetProvider : AppWidgetProvider() {
             return inlineViews(context, lineName, lineColor)
         }
 
+        private fun nextStationLabel(context: Context, state: WidgetState): String =
+            if (state.loaded && state.approaching && state.nextStationName.isNotEmpty())
+                context.getString(R.string.live_update_approaching, state.nextStationName)
+            else state.nextStationName
+
         /** 保存済みの駅名・駅番号を配置し、次駅そのものがない場合は欄ごと隠します。 */
         private fun stationViews(
             context: Context,
@@ -261,7 +266,7 @@ class RideWidgetProvider : AppWidgetProvider() {
                 setViewVisibility(R.id.widget_stations, if (hasStations) View.VISIBLE else View.GONE)
                 setViewVisibility(R.id.widget_bound_for, if (boundFor.isNotEmpty()) View.VISIBLE else View.GONE)
                 setTextViewText(R.id.widget_current_station, state.stationName)
-                setTextViewText(R.id.widget_next_station, state.nextStationName)
+                setTextViewText(R.id.widget_next_station, nextStationLabel(context, state))
                 setTextViewText(R.id.widget_current_station_number, state.stationNumber)
                 setTextViewText(R.id.widget_next_station_number, state.nextStationNumber)
                 val showsNumberSlot = (state.stationName.isNotEmpty() && state.stationNumber.isNotBlank()) ||

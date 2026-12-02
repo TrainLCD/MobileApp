@@ -11,7 +11,7 @@ import { isJapanese } from '~/translation';
 import { getLocalizedLineName, isBusLine } from '~/utils/line';
 import { parenthesisRegexp } from '../constants';
 import {
-  arrivedAtom,
+  displayArrivedAtom,
   selectedDirectionAtom,
   stationsAtom,
 } from '../store/atoms/station';
@@ -25,7 +25,7 @@ import { useNumbering } from './useNumbering';
 import { useStoppingState } from './useStoppingState';
 
 export const useAppleWatch = (): void => {
-  const arrived = useAtomValue(arrivedAtom);
+  const arrived = useAtomValue(displayArrivedAtom);
   const stations = useAtomValue(stationsAtom);
   const selectedDirection = useAtomValue(selectedDirectionAtom);
   const station = useCurrentStation();

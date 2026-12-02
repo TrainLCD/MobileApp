@@ -18,7 +18,7 @@ import { APP_THEME } from '~/models/Theme';
 import { selectedLineAtom } from '~/store/atoms/line';
 import { leftStationsAtom } from '~/store/atoms/navigation';
 import {
-  approachingAtom,
+  displayApproachingAtom,
   displayArrivedAtom,
   stationsAtom,
 } from '~/store/atoms/station';
@@ -487,7 +487,7 @@ const LineBoardWest: React.FC<Props> = ({
 }: Props) => {
   const selectedLine = useAtomValue(selectedLineAtom);
   const arrived = useAtomValue(displayArrivedAtom);
-  const approaching = useAtomValue(approachingAtom);
+  const approaching = useAtomValue(displayApproachingAtom);
   const barWidth = useBarWidth();
   const dim = useLandscapeWindowDimensions();
 
