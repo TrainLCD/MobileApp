@@ -8,6 +8,7 @@ import {
   type BusRouteGroup,
   getBusRouteLabel,
 } from '~/utils/groupBusLinesByRoute';
+import { getTrainTypeTextColor } from '~/utils/trainTypeTextColor';
 import { CardChevron } from './CardChevron';
 import { CommonCard, LineBounds } from './CommonCard';
 import Typography from './Typography';
@@ -71,56 +72,60 @@ const RouteCard = memo(
         expandableContent={
           multiple ? (
             <View style={styles.routes}>
-              {group.lines.map((line) => (
-                <TouchableOpacity
-                  key={line.id}
-                  testID={generateLineTestId(line)}
-                  accessibilityRole="button"
-                  accessibilityState={{ disabled: !!disabled }}
-                  disabled={disabled || !expanded}
-                  onPress={() => onLineSelected(line)}
-                  style={[
-                    styles.route,
-                    {
-                      backgroundColor: colors.isDark ? '#111214' : '#FFFFFF',
-                      opacity: disabled ? 0.5 : 1,
-                    },
-                  ]}
-                >
-                  <View
+              {group.lines.map((line) => {
+                const backgroundColor = line.color || colors.accent;
+                return (
+                  <TouchableOpacity
+                    key={line.id}
+                    testID={generateLineTestId(line)}
+                    accessibilityRole="button"
+                    accessibilityState={{ disabled: !!disabled }}
+                    disabled={disabled || !expanded}
+                    onPress={() => onLineSelected(line)}
                     style={[
-                      styles.badge,
-                      { backgroundColor: line.color || colors.accent },
+                      styles.route,
+                      {
+                        backgroundColor: colors.isDark ? '#111214' : '#FFFFFF',
+                        opacity: disabled ? 0.5 : 1,
+                      },
                     ]}
                   >
-                    <Typography style={styles.badgeText}>
-                      {getBusRouteLabel(line).code}
-                    </Typography>
-                  </View>
-                  <View style={styles.routeLabels}>
-                    <Typography style={styles.routeName}>
-                      {isJapanese
-                        ? getBusRouteLabel(line).name
-                        : line.nameRoman?.trim() || getBusRouteLabel(line).name}
-                    </Typography>
-                    {!!routeDescription(line) && (
+                    <View style={[styles.badge, { backgroundColor }]}>
                       <Typography
                         style={[
-                          styles.routeDescription,
-                          { color: colors.mutedText },
+                          styles.badgeText,
+                          { color: getTrainTypeTextColor(backgroundColor) },
                         ]}
                       >
-                        {routeDescription(line)}
+                        {getBusRouteLabel(line).code}
                       </Typography>
-                    )}
-                    <LineBounds
-                      stations={stationsByLineId?.get(line.id ?? -1)}
-                      color={colors.mutedText}
-                    />
-                  </View>
-                  <CardChevron stroke={colors.text} />
-                </TouchableOpacity>
-              ))}
+                    </View>
+                    <View style={styles.routeLabels}>
+                      <Typography style={styles.routeName}>
+                        {isJapanese
+                          ? getBusRouteLabel(line).name
+                          : line.nameRoman?.trim() ||
+                            getBusRouteLabel(line).name}
+                      </Typography>
+                      {!!routeDescription(line) && (
+                        <Typography
+                          style={[
+                            styles.routeDescription,
+                            { color: colors.mutedText },
+                          ]}
+                        >
+                          {routeDescription(line)}
+                        </Typography>
+                      )}
+                      <LineBounds
+                        stations={stationsByLineId?.get(line.id ?? -1)}
+                        color={colors.mutedText}
+                      />
+                    </View>
+                    <CardChevron stroke={colors.text} />
+                  </TouchableOpacity>
+                );
+              })}
             </View>
           ) : undefined
         }
@@ -153,7 +158,7 @@ const styles = StyleSheet.create({
   multiColumnList: { marginHorizontal: -8 },
   multiColumnCell: { paddingHorizontal: 8 },
   badge: { padding: 6, borderRadius: 7, flexShrink: 1 },
-  badgeText: { fontSize: 14, fontWeight: 'bold', color: '#fff' },
+  badgeText: { fontSize: 14, fontWeight: 'bold' },
   routes: { gap: 6 },
   route: {
     flexDirection: 'row',

@@ -136,6 +136,21 @@ it.each([
   );
 });
 
+it('白い路線色では見出しと副題、展開した系統番号を濃色で表示する', () => {
+  const lines = [first, second].map((line) => ({ ...line, color: '#FFFFFF' }));
+  const ui = render(
+    <BusRouteList
+      groups={groupBusLinesByRoute(lines)}
+      onLineSelected={jest.fn()}
+    />
+  );
+  const title = ui.getByText('新前橋駅西口線');
+  expect(title).toHaveStyle({ color: '#333' });
+  expect(ui.getByText('2系統')).toHaveStyle({ color: '#333' });
+  fireEvent.press(title);
+  expect(ui.getByText('47A')).toHaveStyle({ color: '#333' });
+});
+
 it('降車などの文字列に番のりばを付けず、単独系統を直接選択する', () => {
   const bus = {
     ...first,
