@@ -20,6 +20,7 @@ import { useAppColors } from '~/providers/AppColorsProvider';
 import isTablet from '~/utils/isTablet';
 import { getLocalizedLineName, isBusLine } from '~/utils/line';
 import { RFValue } from '~/utils/rfValue';
+import { getTrainTypeTextColor } from '~/utils/trainTypeTextColor';
 import { MARK_SHAPE, NUMBERING_ICON_SIZE } from '../constants';
 import { useBounds, useGetLineMark } from '../hooks';
 import { isLEDThemeAtom } from '../store/atoms/theme';
@@ -442,22 +443,31 @@ export const CommonCard: React.FC<Props> = ({
     };
   }, [titleOrLineName, shrinkBoundAffix, isBus, title]);
 
+  const backgroundColor = neutral
+    ? colors.cardExpanded
+    : (line.color ?? '#333');
+  const textColor = neutral
+    ? colors.text
+    : getTrainTypeTextColor(backgroundColor);
+  const textColorStyle = { color: textColor };
+  const subtitleColor = neutral ? colors.secondaryText : textColor;
+
   const additionalRootStyle = useMemo(
     () => ({
-      backgroundColor: neutral ? colors.cardExpanded : (line.color ?? '#333'),
+      backgroundColor,
       opacity: disabled ? 0.5 : 1,
     }),
-    [disabled, line.color, neutral, colors.cardExpanded]
+    [disabled, backgroundColor]
   );
 
   const cardRadius = isLEDTheme ? 0 : neutral ? 12 : 8;
   const wrapperRadiusStyle = useMemo(
     () => ({
       borderRadius: cardRadius,
-      backgroundColor: neutral ? colors.cardExpanded : (line.color ?? '#333'),
+      backgroundColor,
       overflow: 'hidden' as const,
     }),
-    [cardRadius, line.color, neutral, colors.cardExpanded]
+    [cardRadius, backgroundColor]
   );
   const headerRadiusStyle = useMemo(() => {
     if (!hasAccordion) {
@@ -479,11 +489,11 @@ export const CommonCard: React.FC<Props> = ({
   }, [cardRadius, expanded, hasAccordion]);
   const colorBarRadiusStyle = useMemo(
     () => ({
-      backgroundColor: neutral ? colors.cardExpanded : (line.color ?? '#333'),
+      backgroundColor,
       borderTopLeftRadius: cardRadius,
       borderBottomLeftRadius: cardRadius,
     }),
-    [cardRadius, line.color, neutral, colors.cardExpanded]
+    [cardRadius, backgroundColor]
   );
   const rootShadowStyle = hasAccordion ? undefined : styles.cardShadow;
   // 背景から浮かせるための縁取り。ダークモードでは白縁だと悪目立ちするため配色に追従させる
@@ -564,19 +574,15 @@ export const CommonCard: React.FC<Props> = ({
           <Typography
             style={[
               styles.title,
-              neutral ? { color: colors.text, fontSize: 19 } : undefined,
+              textColorStyle,
+              neutral ? { fontSize: 19 } : undefined,
             ]}
             // バス系統名は長くなりがちなので 3 行まで許容する
             numberOfLines={isBus ? 3 : 1}
             adjustsFontSizeToFit
           >
             {titlePrefix ? (
-              <Typography
-                style={[
-                  styles.titleAffix,
-                  neutral ? { color: colors.text } : undefined,
-                ]}
-              >
+              <Typography style={[styles.titleAffix, textColorStyle]}>
                 {titlePrefix}
               </Typography>
             ) : null}
@@ -586,10 +592,7 @@ export const CommonCard: React.FC<Props> = ({
                 return (
                   <Typography
                     key={`${index}-${part.text}`}
-                    style={[
-                      styles.titleParens,
-                      neutral ? { color: colors.text } : undefined,
-                    ]}
+                    style={[styles.titleParens, textColorStyle]}
                   >
                     {index > 0 && !/\s$/.test(prevText) ? ' ' : ''}
                     {hideParens ? part.text.slice(1, -1) : part.text}
@@ -600,10 +603,7 @@ export const CommonCard: React.FC<Props> = ({
                 return (
                   <Typography
                     key={`${index}-${part.text}`}
-                    style={[
-                      styles.titleAffix,
-                      neutral ? { color: colors.text } : undefined,
-                    ]}
+                    style={[styles.titleAffix, textColorStyle]}
                   >
                     {part.text}
                   </Typography>
@@ -612,19 +612,14 @@ export const CommonCard: React.FC<Props> = ({
               return part.text;
             })}
             {titleSuffix ? (
-              <Typography
-                style={[
-                  styles.titleAffix,
-                  neutral ? { color: colors.text } : undefined,
-                ]}
-              >
+              <Typography style={[styles.titleAffix, textColorStyle]}>
                 {titleSuffix}
               </Typography>
             ) : null}
           </Typography>
           {subtitle && (
             <Subtitle
-              color={neutral ? colors.secondaryText : undefined}
+              color={subtitleColor}
               inboundText={subtitle}
               outboundText=""
               numberOfLines={subtitleNumberOfLines}
@@ -634,7 +629,7 @@ export const CommonCard: React.FC<Props> = ({
           {!subtitle && (
             <LineBounds
               stations={stations}
-              color={neutral ? colors.secondaryText : undefined}
+              color={subtitleColor}
               numberOfLines={subtitleNumberOfLines}
               loading={loading}
             />
@@ -643,17 +638,15 @@ export const CommonCard: React.FC<Props> = ({
         <View style={styles.chevron}>
           {!hideChevron && hasAccordion && (
             <Animated.View style={chevronRotationStyle}>
-              <CardChevron stroke={neutral ? colors.text : undefined} />
+              <CardChevron stroke={textColor} />
             </Animated.View>
           )}
-          {!hideChevron && !hasAccordion && (
-            <CardChevron stroke={neutral ? colors.text : undefined} />
-          )}
+          {!hideChevron && !hasAccordion && <CardChevron stroke={textColor} />}
           {hideChevron && !checked && (
             <Svg width={24} height={24} viewBox="0 0 24 24">
               <Path
                 d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8z"
-                fill="#fff"
+                fill={textColor}
                 opacity={0.5}
               />
             </Svg>
@@ -662,7 +655,7 @@ export const CommonCard: React.FC<Props> = ({
             <Svg width={24} height={24} viewBox="0 0 24 24">
               <Path
                 d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"
-                fill="#fff"
+                fill={textColor}
               />
             </Svg>
           )}
