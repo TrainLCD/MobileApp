@@ -17,10 +17,10 @@ import SkeletonPlaceholder from 'react-native-skeleton-placeholder';
 import { Path, Svg } from 'react-native-svg';
 import type { Line, Station } from '~/@types/graphql';
 import { useAppColors } from '~/providers/AppColorsProvider';
+import { getRouteCardTextColor } from '~/utils/getRouteCardTextColor';
 import isTablet from '~/utils/isTablet';
 import { getLocalizedLineName, isBusLine } from '~/utils/line';
 import { RFValue } from '~/utils/rfValue';
-import { getTrainTypeTextColor } from '~/utils/trainTypeTextColor';
 import { MARK_SHAPE, NUMBERING_ICON_SIZE } from '../constants';
 import { useBounds, useGetLineMark } from '../hooks';
 import { isLEDThemeAtom } from '../store/atoms/theme';
@@ -448,7 +448,7 @@ export const CommonCard: React.FC<Props> = ({
     : (line.color ?? '#333');
   const textColor = neutral
     ? colors.text
-    : getTrainTypeTextColor(backgroundColor);
+    : getRouteCardTextColor(backgroundColor);
   const textColorStyle = { color: textColor };
   const subtitleColor = neutral ? colors.secondaryText : textColor;
 
