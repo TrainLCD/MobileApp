@@ -5,8 +5,8 @@ import { getLocalizedLineName, isBusLine } from '~/utils/line';
 import { parenthesisRegexp } from '../constants';
 import { directionToDirectionName } from '../models/Bound';
 import {
-  approachingAtom,
-  arrivedAtom,
+  displayApproachingAtom,
+  displayArrivedAtom,
   selectedBoundAtom,
   selectedDirectionAtom,
   stationsAtom,
@@ -58,8 +58,8 @@ export const pickLiveActivityNextStation = (
 
 export const useUpdateLiveActivities = (): void => {
   const [started, setStarted] = useState(false);
-  const arrivedFromState = useAtomValue(arrivedAtom);
-  const approachingFromState = useAtomValue(approachingAtom);
+  const arrivedFromState = useAtomValue(displayArrivedAtom);
+  const approachingFromState = useAtomValue(displayApproachingAtom);
   const selectedBound = useAtomValue(selectedBoundAtom);
   const selectedDirection = useAtomValue(selectedDirectionAtom);
   const stations = useAtomValue(stationsAtom);

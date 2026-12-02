@@ -41,9 +41,12 @@ export type ImuLegContext = {
   bound: Station;
   direction: LineDirection;
 };
+export type ImuEtaDeparture = { observedAtMs: number; clockMs: number };
+
 export const lastImuArrivalAtom = atom<
   | (ImuLegContext & {
       arrivedAtMs: number;
+      usedLegEta: boolean;
       correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
     })
   | null
@@ -52,6 +55,8 @@ export const lastImuArrivalAtom = atom<
 // Keep the confirmed departure separate from the GPS arrival state.
 // Its leg identifies fixes that cannot distinguish departure from arrival.
 const displayDepartureAtom = atom<{
+  etaDeparture?: ImuEtaDeparture;
+  etaApproaching: boolean;
   target: Station;
   leg: Leg;
   origin: Station;
@@ -91,6 +96,34 @@ export const activeImuDepartureAtom = atom((get) => {
   return departure;
 });
 
+export const imuEtaTargetAtom = atom((get) => {
+  const departure = get(activeImuDepartureAtom);
+  return departure?.etaDeparture ? departure.target : null;
+});
+
+// Ignore a callback queued for a previous stop, direction or visit.
+export const markImuEtaApproachAtom = atom(
+  null,
+  (
+    get,
+    set,
+    departure: NonNullable<ExtractAtomValue<typeof activeImuDepartureAtom>>
+  ) => {
+    if (
+      departure === get(activeImuDepartureAtom) &&
+      departure.etaDeparture &&
+      !departure.etaApproaching
+    )
+      set(displayDepartureAtom, { ...departure, etaApproaching: true });
+  }
+);
+export const displayApproachingAtom = atom((get) => {
+  const departure = get(activeImuDepartureAtom);
+  return departure?.etaDeparture
+    ? departure.etaApproaching
+    : get(approachingAtom);
+});
+
 export const displayArrivedAtom = atom(
   (get) => get(arrivedAtom) && !get(activeImuDepartureAtom)
 );
@@ -103,12 +136,14 @@ export const showImuDepartureAtom = atom(
     {
       leg,
       originGroupId,
+      etaDeparture,
       stations,
       bound,
       direction,
     }: {
       leg: Leg;
       originGroupId?: number | null;
+      etaDeparture?: ImuEtaDeparture;
       stations: Station[];
       bound: Station | null;
       direction: LineDirection | null;
@@ -122,7 +157,7 @@ export const showImuDepartureAtom = atom(
         (s) => s.id != null && leg.toAliases?.includes(s.id)
       );
     if (
-      !get(arrivedAtom) ||
+      (!get(arrivedAtom) && etaDeparture == null) ||
       !origin ||
       !bound ||
       !direction ||
@@ -136,10 +171,23 @@ export const showImuDepartureAtom = atom(
         (originGroupId == null || origin.groupId !== originGroupId))
     )
       return false;
-    // The previous arrival must stay released even after GPS clears this departure.
+    // Sensor subscriptions can restart on the same leg. Keep its first departure
+    // even when a second publisher or a refreshed ETA supplies a new Leg object.
+    const active = get(activeImuDepartureAtom);
+    const previous =
+      active?.etaDeparture && sameRouteStation(active.target, target)
+        ? active
+        : null;
+    if (
+      previous &&
+      (!etaDeparture || previous.leg.etaSeconds === leg.etaSeconds)
+    )
+      return false;
     set(lastImuArrivalAtom, null);
     set(displayDepartureAtom, {
       leg,
+      etaDeparture: previous?.etaDeparture ?? etaDeparture,
+      etaApproaching: previous?.etaApproaching ?? false,
       target,
       origin,
       bound,
@@ -184,9 +232,11 @@ const stationState = atom(
     const prev = readStationState(get);
     const next = typeof update === 'function' ? update(prev) : update;
     // Once positioning takes over, a later stop at the same station is a new visit.
+    const departure = get(displayDepartureAtom);
     if (
-      get(displayDepartureAtom) &&
-      (prev.arrived !== next.arrived ||
+      departure &&
+      ((prev.arrived !== next.arrived &&
+        (next.arrived || departure.etaDeparture == null)) ||
         !sameRouteStation(prev.station, next.station) ||
         !sameRouteStation(prev.selectedBound, next.selectedBound) ||
         prev.selectedDirection !== next.selectedDirection ||

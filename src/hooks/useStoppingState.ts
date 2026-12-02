@@ -1,14 +1,17 @@
 import { useAtomValue } from 'jotai';
 import { useMemo } from 'react';
 import type { HeaderStoppingState } from '../models/HeaderTransitionState';
-import { approachingAtom, arrivedAtom } from '../store/atoms/station';
+import {
+  displayApproachingAtom,
+  displayArrivedAtom,
+} from '../store/atoms/station';
 import getIsPass from '../utils/isPass';
 import { useCurrentStation } from './useCurrentStation';
 import { useDisplayNextStation } from './useDisplayNextStation';
 
 export const useStoppingState = (): HeaderStoppingState => {
-  const arrived = useAtomValue(arrivedAtom);
-  const approaching = useAtomValue(approachingAtom);
+  const arrived = useAtomValue(displayArrivedAtom);
+  const approaching = useAtomValue(displayApproachingAtom);
   const currentStation = useCurrentStation();
   // まもなく表示時は現在地基準で接近している駅を次駅として状態判定する
   const nextStation = useDisplayNextStation();

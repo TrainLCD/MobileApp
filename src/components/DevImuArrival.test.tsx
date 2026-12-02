@@ -7,6 +7,7 @@ import { LineType, type Station, TransportType } from '~/@types/graphql';
 import type { RouteStop } from '~/lib/imuShadow';
 import { ImuStopTrial, type StopTrialPhase } from '~/lib/imuStopTrial';
 import { rememberTrackDistances } from '~/lib/trackDistances';
+import { holdingImuProgressAtom } from '~/store/atoms/imuArrival';
 import {
   backgroundTrialHandoffAtom,
   imuRecordingActiveAtom,
@@ -16,15 +17,19 @@ import {
   backgroundLocationTrackingAtom,
   locationAtom,
 } from '~/store/atoms/location';
+import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
 import { stationForHeaderAtom } from '~/store/atoms/navigation';
-import {
+import stationState, {
   arrivedAtom,
+  displayApproachingAtom,
   displayArrivedAtom,
+  imuEtaTargetAtom,
   selectedBoundAtom,
   selectedDirectionAtom,
   stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
+import * as appVariant from '~/utils/isDevApp';
 import { DevImuArrival } from './DevImuArrival';
 
 let mockTarget = { id: 2, line: { lineType: LineType.Subway } } as Station;
@@ -514,3 +519,187 @@ it.each([
     }
   }
 );
+
+describe('Canary ETA for a single rail leg', () => {
+  const stops = [11, 22, 33].map(
+    (id, index) =>
+      ({
+        id,
+        latitude: 35 + index * 0.015,
+        longitude: 139,
+        line: { transportType: TransportType.Rail },
+      }) as Station
+  );
+  const [origin, target, terminus] = stops;
+  let previousState: typeof AppState.currentState;
+  let previousStops: RouteStop[];
+  let view: ReturnType<typeof render>;
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.replaceProperty(appVariant, 'isCanaryApp', true);
+    previousState = AppState.currentState;
+    AppState.currentState = 'active';
+    previousStops = mockRoute.stops;
+    mockNextByOrigin = new Map([
+      [11, target],
+      [22, terminus],
+    ]);
+    mockRoute.stops = stops.map((s, i) => ({
+      stationId: s.id,
+      stopsHere: true,
+      cumulativeMinutes: i * 2,
+      departureCumulativeMinutes: i * 2,
+    }));
+  });
+  afterEach(() => {
+    view?.unmount();
+    mockRoute.stops = previousStops;
+    AppState.currentState = previousState;
+    jest.restoreAllMocks();
+    jest.useRealTimers();
+  });
+  const advance = (ms: number) => act(() => jest.advanceTimersByTime(ms));
+  const start = () => {
+    const store = createStore();
+    store.set(stationsAtom, stops);
+    store.set(stationAtom, origin);
+    store.set(selectedBoundAtom, terminus);
+    store.set(selectedDirectionAtom, 'INBOUND');
+    store.set(imuRecordingActiveAtom, true);
+    view = render(
+      <Provider store={store}>
+        <DevImuArrival />
+      </Provider>
+    );
+    const send = (phase: StopTrialPhase, timeMs: number) =>
+      act(() => store.set(recordedRidePhaseAtom, { phase, timeMs }));
+    const fix = (accuracy: number, near = origin) =>
+      act(() =>
+        store.set(locationAtom, {
+          timestamp: Date.now(),
+          coords: {
+            latitude: near.latitude,
+            longitude: near.longitude,
+            accuracy,
+          },
+        } as LocationObject)
+      );
+    return { store, send, fix };
+  };
+
+  it('announces only the next stop and requires new evidence to arrive and depart again', () => {
+    const { store, send, fix } = start();
+    advance(240_000);
+    expect(store.get(displayApproachingAtom)).toBe(false);
+    send('running', 1000);
+    expect(store.get(displayArrivedAtom)).toBe(false);
+    advance(71_999);
+    expect(store.get(displayApproachingAtom)).toBe(false);
+    advance(1);
+    expect(store.get(imuEtaTargetAtom)).toBe(target);
+    expect(store.get(displayApproachingAtom)).toBe(true);
+    advance(240_000);
+    expect(store.get(stationAtom)).toBe(origin);
+    // A recent precise fix near the origin defers the stop.
+    fix(30);
+    send('stop', 313001);
+    expect(store.get(holdingImuProgressAtom)).toBe(false);
+    expect(store.get(stationAtom)).toBe(origin);
+    advance(1);
+    fix(366);
+    expect(store.get(holdingImuProgressAtom)).toBe(true);
+    send('stop', 314001);
+    expect(store.get(stationAtom)).toBe(target);
+    expect(store.get(displayArrivedAtom)).toBe(true);
+    expect(store.get(displayApproachingAtom)).toBe(false);
+    advance(360_000);
+    expect(store.get(stationAtom)).toBe(target);
+    expect(store.get(imuEtaTargetAtom)).toBeNull();
+    send('running', 675001);
+    expect(store.get(imuEtaTargetAtom)).toBe(terminus);
+    expect(store.get(displayApproachingAtom)).toBe(false);
+    advance(72_000);
+    expect(store.get(displayApproachingAtom)).toBe(true);
+  });
+
+  it('reconsiders a coarse platform fix when only the target lies within its accuracy radius', () => {
+    const { store, send, fix } = start();
+    send('running', 1000);
+    advance(72_000);
+    fix(3000, target);
+    expect(store.get(holdingImuProgressAtom)).toBe(true);
+    fix(366, target);
+    expect(store.get(holdingImuProgressAtom)).toBe(false);
+    send('stop', 74000);
+    expect(store.get(stationAtom)).toBe(origin); // GPS owns the arrival decision.
+  });
+
+  it('uses the observed departure when station timings arrive later', () => {
+    mockHasRoute = false;
+    const { store, send } = start();
+    send('running', 1000);
+    advance(45_000);
+    mockHasRoute = true;
+    act(() => store.set(stationsAtom, [...stops]));
+    expect(store.get(imuEtaTargetAtom)).toBe(target);
+    advance(26_999);
+    expect(store.get(displayApproachingAtom)).toBe(false);
+    advance(1);
+    expect(store.get(displayApproachingAtom)).toBe(true);
+  });
+
+  it.each(['manual correction', 'GPS arrival'] as const)(
+    'retires the ETA on %s',
+    (change) => {
+      const { store, send } = start();
+      // A GPS departure may precede the motion classifier.
+      act(() =>
+        store.set(stationState, (prev) => ({ ...prev, arrived: false }))
+      );
+      send('running', 1000);
+      expect(store.get(imuEtaTargetAtom)).toBe(target);
+      advance(60_000);
+      if (change === 'GPS arrival') {
+        act(() =>
+          store.set(stationState, (prev) => ({
+            ...prev,
+            station: target,
+            arrived: true,
+          }))
+        );
+      } else {
+        act(() =>
+          store.set(manualStationCorrectionAtom, {
+            station: origin,
+            stations: stops,
+            location: null,
+          })
+        );
+      }
+      advance(240_000);
+      expect(store.get(imuEtaTargetAtom)).toBeNull();
+      expect(store.get(displayApproachingAtom)).toBe(false);
+      expect(store.get(stationAtom)).toBe(
+        change === 'GPS arrival' ? target : origin
+      );
+    }
+  );
+
+  it.each(['other build', 'missing times'] as const)(
+    'preserves ordinary departure guidance for %s',
+    (scenario) => {
+      jest.replaceProperty(
+        appVariant,
+        'isCanaryApp',
+        scenario !== 'other build'
+      );
+      mockHasRoute = scenario !== 'missing times';
+      const { store, send } = start();
+      send('running', 1000);
+      expect(store.get(displayArrivedAtom)).toBe(false);
+      advance(240_000);
+      expect(store.get(imuEtaTargetAtom)).toBeNull();
+      expect(store.get(displayApproachingAtom)).toBe(false);
+    }
+  );
+});

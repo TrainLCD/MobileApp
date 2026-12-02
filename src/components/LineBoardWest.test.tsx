@@ -110,14 +110,14 @@ describe('LineBoardWest', () => {
     const { leftStationsAtom } = require('~/store/atoms/navigation');
     const {
       displayArrivedAtom,
-      approachingAtom,
+      displayApproachingAtom,
       stationsAtom,
     } = require('~/store/atoms/station');
     const { selectedLineAtom } = require('~/store/atoms/line');
     useAtomValue.mockImplementation((a: unknown) => {
       if (a === leftStationsAtom) return leftStations;
       if (a === displayArrivedAtom) return arrived;
-      if (a === approachingAtom) return approaching;
+      if (a === displayApproachingAtom) return approaching;
       if (a === stationsAtom) return stations;
       if (a === selectedLineAtom) return selectedLine;
       return { selectedLine };

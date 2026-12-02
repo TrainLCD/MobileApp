@@ -9,7 +9,7 @@ import navigationState, {
   stationForHeaderAtom,
 } from '../store/atoms/navigation';
 import {
-  approachingAtom,
+  displayApproachingAtom,
   displayArrivedAtom,
   selectedBoundAtom,
 } from '../store/atoms/station';
@@ -116,7 +116,7 @@ const getFallbackStateWithoutJapanese = (
 
 export const useTransitionHeaderState = (): void => {
   const arrived = useAtomValue(displayArrivedAtom);
-  const approaching = useAtomValue(approachingAtom);
+  const approaching = useAtomValue(displayApproachingAtom);
   const selectedBound = useAtomValue(selectedBoundAtom);
   const isLEDTheme = useAtomValue(isLEDThemeAtom);
   const headerState = useAtomValue(headerStateAtom);

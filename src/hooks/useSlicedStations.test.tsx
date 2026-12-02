@@ -5,7 +5,7 @@ import { Text } from 'react-native';
 import type { Station } from '~/@types/graphql';
 import { createStation } from '~/utils/test/factories';
 import {
-  arrivedAtom,
+  displayArrivedAtom,
   selectedDirectionAtom,
   stationsAtom,
 } from '../store/atoms/station';
@@ -69,7 +69,7 @@ describe('useSlicedStations', () => {
       if (atom === stationsAtom) {
         return mockStations;
       }
-      if (atom === arrivedAtom) {
+      if (atom === displayArrivedAtom) {
         return arrived;
       }
       if (atom === selectedDirectionAtom) {
