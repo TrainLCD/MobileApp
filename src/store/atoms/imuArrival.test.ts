@@ -143,3 +143,90 @@ it('releases the previous arrival permanently when the next departure is confirm
   store.set(clearImuDepartureAtom, leg);
   expect(store.get(holdingImuProgressAtom)).toBe(false);
 });
+
+describe('recovery from coarse fixes during an ETA leg', () => {
+  const location = (
+    latitude: number,
+    accuracy: number | null,
+    timestamp: number
+  ) =>
+    ({
+      timestamp,
+      coords: { latitude, longitude: 139, accuracy },
+    }) as LocationObject;
+  const depart = (withEta: boolean, visits = [1, 2, 3]) => {
+    const { store, ctx } = setup();
+    const line = { transportType: TransportType.Rail };
+    Object.assign(ctx.origin, { latitude: 35, longitude: 139, line });
+    Object.assign(ctx.target, { latitude: 35.02, longitude: 139, line });
+    const later = { ...ctx.target, id: 3, groupId: 3, latitude: 35.04 };
+    ctx.stations.push(later);
+    ctx.bound = later;
+    store.set(selectedBoundAtom, later);
+    const etaRoute = {
+      stops: visits.map((id) => ({
+        stationId: Math.abs(id),
+        stationGroupId: Math.abs(id) === 30 ? 3 : Math.abs(id),
+        stopsHere: id > 0,
+      })),
+      targetIndex: visits.indexOf(2),
+    };
+    store.set(arrivedAtom, true);
+    const context = { ...ctx, etaRoute };
+    const now = Date.now();
+    store.set(showImuDepartureAtom, {
+      ...context,
+      etaDeparture: withEta ? { observedAtMs: now, clockMs: 0 } : undefined,
+      leg: {
+        fromId: 1,
+        toId: 2,
+        etaSeconds: 60,
+        distanceM: 2200,
+        missingPairs: [],
+      },
+    });
+    return { store, context, now };
+  };
+
+  it('releases an overdue leg on a newer fix identifying a later scheduled stop', () => {
+    const { store, now } = depart(true);
+    for (const [lat, elapsed, held] of [
+      [35.04, 59999, true],
+      [35, 60001, true],
+      [35.04, 60001, false],
+    ] as const) {
+      store.set(locationAtom, location(lat, 366, now + elapsed));
+      expect(store.get(holdingImuProgressAtom)).toBe(held);
+    }
+  });
+
+  it.each([
+    { visits: [1, 2, -3], held: true },
+    { visits: [1, 2, 3, 4, 30], held: true },
+    { visits: [1, -30, 2, 3], held: true },
+    { visits: [1, 2, 30, 3], held: false },
+  ])(
+    'requires one later scheduled visit to release a coarse fix ($visits)',
+    ({ visits, held }) => {
+      const { store, now } = depart(true, visits);
+      store.set(locationAtom, location(35.04, 366, now + 60_000));
+      expect(store.get(holdingImuProgressAtom)).toBe(held);
+    }
+  );
+
+  it.each([
+    { withEta: true, lat: 35, accuracy: 366, held: true },
+    { withEta: true, lat: 35.02, accuracy: null, held: true },
+    { withEta: true, lat: 35.02, accuracy: 366, held: false },
+    { withEta: true, lat: 35.04, accuracy: 366, held: false },
+    { withEta: false, lat: 35, accuracy: 366, held: false },
+  ])(
+    'checks the new fix after an IMU arrival (ETA=$withEta, lat=$lat, accuracy=$accuracy)',
+    ({ withEta, lat, accuracy, held }) => {
+      const { store, context, now } = depart(withEta);
+      expect(store.set(applyImuArrivalAtom, context)).toBe(true);
+      store.set(locationAtom, location(lat, accuracy, now + 1000));
+      expect(store.get(holdingImuArrivalAtom)).toBe(held);
+    }
+  );
+});

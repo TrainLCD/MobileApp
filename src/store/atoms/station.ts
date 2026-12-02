@@ -1,7 +1,7 @@
 import { atom, type ExtractAtomValue, type Getter } from 'jotai';
 import type { SetStateAction } from 'react';
 import { type Station, TransportType } from '~/@types/graphql';
-import type { Leg } from '~/lib/imuShadow';
+import type { Leg, RouteStop } from '~/lib/imuShadow';
 import type { HeaderTransitionState } from '~/models/HeaderTransitionState';
 import type { LineDirection } from '../../models/Bound';
 import { manualStationCorrectionAtom } from './manualStationCorrection';
@@ -35,6 +35,7 @@ export const selectedBoundAtom = atom<Station | null>(null);
 export const wantedDestinationAtom = atom<Station | null>(null);
 
 export type ImuLegContext = {
+  etaRoute?: { stops: readonly RouteStop[]; targetIndex: number };
   origin: Station;
   target: Station;
   stations: Station[];
@@ -54,17 +55,15 @@ export const lastImuArrivalAtom = atom<
 
 // Keep the confirmed departure separate from the GPS arrival state.
 // Its leg identifies fixes that cannot distinguish departure from arrival.
-const displayDepartureAtom = atom<{
-  etaDeparture?: ImuEtaDeparture;
-  etaApproaching: boolean;
-  target: Station;
-  leg: Leg;
-  origin: Station;
-  bound: Station;
-  stations: Station[];
-  direction: LineDirection;
-  correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
-} | null>(null);
+const displayDepartureAtom = atom<
+  | (ImuLegContext & {
+      etaDeparture?: ImuEtaDeparture;
+      etaApproaching: boolean;
+      leg: Leg;
+      correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
+    })
+  | null
+>(null);
 
 // A refetch can replace all station objects while preserving the same service.
 export const sameRouteStation = (a: Station | null, b: Station | null) =>
@@ -117,6 +116,10 @@ export const markImuEtaApproachAtom = atom(
       set(displayDepartureAtom, { ...departure, etaApproaching: true });
   }
 );
+export const etaApproachStationAtom = atom((get) => {
+  const departure = get(activeImuDepartureAtom);
+  return departure?.etaApproaching ? departure.target : null;
+});
 export const displayApproachingAtom = atom((get) => {
   const departure = get(activeImuDepartureAtom);
   return departure?.etaDeparture
@@ -137,6 +140,7 @@ export const showImuDepartureAtom = atom(
       leg,
       originGroupId,
       etaDeparture,
+      etaRoute,
       stations,
       bound,
       direction,
@@ -144,6 +148,7 @@ export const showImuDepartureAtom = atom(
       leg: Leg;
       originGroupId?: number | null;
       etaDeparture?: ImuEtaDeparture;
+      etaRoute?: ImuLegContext['etaRoute'];
       stations: Station[];
       bound: Station | null;
       direction: LineDirection | null;
@@ -187,6 +192,7 @@ export const showImuDepartureAtom = atom(
     set(displayDepartureAtom, {
       leg,
       etaDeparture: previous?.etaDeparture ?? etaDeparture,
+      etaRoute,
       etaApproaching: previous?.etaApproaching ?? false,
       target,
       origin,

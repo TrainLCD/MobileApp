@@ -1,7 +1,13 @@
 /** biome-ignore-all lint/suspicious/noExplicitAny: テストコードまで型安全にするのはつらい */
 import { renderHook } from '@testing-library/react-native';
+import type { LocationObject } from 'expo-location';
 import { createStore, Provider, useAtomValue, useSetAtom } from 'jotai';
-import { OperationStatus, type Station, StopCondition } from '~/@types/graphql';
+import {
+  OperationStatus,
+  type Station,
+  StopCondition,
+  TransportType,
+} from '~/@types/graphql';
 import * as useApproachingStationModule from '~/hooks/useApproachingStation';
 import * as useCanGoForwardModule from '~/hooks/useCanGoForward';
 import * as useNearestStationModule from '~/hooks/useNearestStation';
@@ -13,10 +19,23 @@ import * as useWrongDirectionDetectorModule from '~/hooks/useWrongDirectionDetec
 import * as remoteConfigModule from '~/lib/remoteConfig';
 import { store } from '~/store';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
-import { holdingImuProgressAtom } from '~/store/atoms/imuArrival';
+import {
+  heldEtaArrivalStationAtom,
+  holdingImuProgressAtom,
+} from '~/store/atoms/imuArrival';
 import { locationAtom } from '~/store/atoms/location';
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
-import { stationsAtom } from '~/store/atoms/station';
+import notifyState from '~/store/atoms/notify';
+import {
+  arrivedAtom,
+  displayApproachingAtom,
+  etaApproachStationAtom,
+  selectedBoundAtom,
+  selectedDirectionAtom,
+  showImuDepartureAtom,
+  stationAtom,
+  stationsAtom,
+} from '~/store/atoms/station';
 import * as etaPhaseNowModule from '~/utils/etaPhaseNow';
 import sendNotificationAsync from '~/utils/native/ios/sensitiveNotificationMoudle';
 
@@ -85,6 +104,12 @@ const mockStation: Station = {
 describe('useRefreshStation', () => {
   beforeEach(() => {
     jest.useFakeTimers();
+    jest
+      .spyOn(useWrongDirectionDetectorModule, 'useWrongDirectionDetector')
+      .mockReturnValue({
+        isWrongDirection: false,
+        isLoopLineWrongDirection: false,
+      });
     jest.spyOn(global.Date, 'now').mockImplementation(() => 100000);
     // 接近駅は現在地基準で算出されるが、本テストでは最寄り駅と同一座標の
     // mockStation を返すことで従来(次駅基準)と同じ接近判定挙動を再現する。
@@ -113,7 +138,8 @@ describe('useRefreshStation', () => {
         },
       }) // locationAtom
       .mockReturnValueOnce(false)
-      .mockReturnValue({ targetStationIds: [] }); // notifyState
+      .mockReturnValueOnce({ targetStationIds: [] })
+      .mockReturnValue(null);
 
     jest
       .spyOn(useNearestStationModule, 'useNearestStation')
@@ -169,7 +195,8 @@ describe('useRefreshStation', () => {
         },
       }) // locationAtom
       .mockReturnValueOnce(false)
-      .mockReturnValue({ targetStationIds: [] }); // notifyState
+      .mockReturnValueOnce({ targetStationIds: [] })
+      .mockReturnValue(null);
 
     const setStation = jest.fn();
     mockUseSetAtom.mockReturnValueOnce(setStation).mockReturnValue(jest.fn());
@@ -237,7 +264,8 @@ describe('useRefreshStation', () => {
         },
       }) // locationAtom
       .mockReturnValueOnce(false)
-      .mockReturnValue({ targetStationIds: [] }); // notifyState
+      .mockReturnValueOnce({ targetStationIds: [] })
+      .mockReturnValue(null);
 
     const setStation = jest.fn();
     mockUseSetAtom.mockReturnValueOnce(setStation).mockReturnValue(jest.fn());
@@ -301,7 +329,8 @@ describe('useRefreshStation', () => {
         coords: { latitude: 35.0, longitude: 135.0 },
       }) // locationAtom
       .mockReturnValueOnce(false)
-      .mockReturnValue({ targetStationIds: [2] }); // notifyState(接近駅id=2が通知対象)
+      .mockReturnValueOnce({ targetStationIds: [2] })
+      .mockReturnValue(null);
 
     mockUseSetAtom.mockReturnValue(jest.fn());
 
@@ -357,7 +386,8 @@ describe('useRefreshStation', () => {
         },
       }) // locationAtom
       .mockReturnValueOnce(false)
-      .mockReturnValue({ targetStationIds: [] }); // notifyState
+      .mockReturnValueOnce({ targetStationIds: [] })
+      .mockReturnValue(null);
 
     const setStation = jest.fn();
     mockUseSetAtom.mockReturnValueOnce(setStation).mockReturnValue(jest.fn());
@@ -419,7 +449,7 @@ describe('useRefreshStation', () => {
       mockUseAtomValue.mockImplementation((atom) => {
         if (atom === holdingImuProgressAtom) return holding;
         if (atom === locationAtom) return fix;
-        return notify;
+        return atom === notifyState ? notify : null;
       });
       mockUseSetAtom.mockReturnValue(jest.fn());
       jest
@@ -453,6 +483,117 @@ describe('useRefreshStation', () => {
       expect(mockSendNotification).toHaveBeenCalledTimes(withinRadius ? 1 : 0);
     }
   );
+
+  it.each(['target', 'different station', 'stale fix'])(
+    'only an accepted target approach advances the ETA display (%s)',
+    (observation) => {
+      const local = createStore();
+      const line = { transportType: TransportType.Rail };
+      const origin = {
+        ...mockStation,
+        id: 20,
+        groupId: 20,
+        latitude: 35.01,
+        line,
+      } as Station;
+      const target = { ...mockStation, line } as Station;
+      const stations = [origin, target];
+      local.set(stationsAtom, stations);
+      local.set(stationAtom, origin);
+      local.set(selectedBoundAtom, target);
+      local.set(selectedDirectionAtom, 'INBOUND');
+      local.set(arrivedAtom, true);
+      local.set(showImuDepartureAtom, {
+        leg: {
+          fromId: 20,
+          toId: 1,
+          etaSeconds: 120,
+          distanceM: 1200,
+          missingPairs: [],
+        },
+        stations,
+        bound: target,
+        direction: 'INBOUND',
+        etaDeparture: { observedAtMs: 1000, clockMs: 0 },
+      });
+      local.set(locationAtom, {
+        timestamp: observation === 'stale fix' ? 5000 : Date.now(),
+        coords: { latitude: 35.002, longitude: 135, accuracy: 30 },
+      } as LocationObject);
+      mockUseAtomValue.mockImplementation((a) =>
+        a === notifyState ? { targetStationIds: [1, 3] } : local.get(a)
+      );
+      mockUseSetAtom.mockReturnValue(jest.fn());
+      jest
+        .spyOn(useNearestStationModule, 'useNearestStation')
+        .mockReturnValue(target);
+      jest
+        .spyOn(useApproachingStationModule, 'useApproachingStation')
+        .mockReturnValue(
+          observation === 'different station'
+            ? { ...target, id: 3, groupId: 3 }
+            : target
+        );
+      jest
+        .spyOn(useNextStationModule, 'useNextStation')
+        .mockReturnValue(target);
+      jest
+        .spyOn(useCanGoForwardModule, 'useCanGoForward')
+        .mockReturnValue(true);
+      jest
+        .spyOn(useThresholdModule, 'useThreshold')
+        .mockReturnValue({ arrivedThreshold: 100, approachingThreshold: 300 });
+      const { rerender } = renderHook(useRefreshStation, {
+        wrapper: ({ children }) => (
+          <Provider store={local}>{children}</Provider>
+        ),
+      });
+      rerender({});
+      expect(mockSendNotification).toHaveBeenCalledTimes(
+        observation === 'target' ? 1 : 0
+      );
+      expect(local.get(displayApproachingAtom)).toBe(observation === 'target');
+    }
+  );
+
+  it('delivers each ETA approach and IMU arrival once during a GPS outage, including at the terminus', () => {
+    let arrived = false;
+    const notify = { targetStationIds: [mockStation.id] };
+    mockUseAtomValue.mockImplementation((a) => {
+      if (a === notifyState) return notify;
+      if (a === holdingImuProgressAtom) return true;
+      if (a === etaApproachStationAtom) return arrived ? null : mockStation;
+      if (a === heldEtaArrivalStationAtom) return arrived ? mockStation : null;
+      return null;
+    });
+    mockUseSetAtom.mockReturnValue(jest.fn());
+    jest
+      .spyOn(useNearestStationModule, 'useNearestStation')
+      .mockReturnValue(undefined);
+    jest
+      .spyOn(useNextStationModule, 'useNextStation')
+      .mockReturnValue(mockStation);
+    jest
+      .spyOn(useCanGoForwardModule, 'useCanGoForward')
+      .mockImplementation(() => !arrived);
+    jest
+      .spyOn(useThresholdModule, 'useThreshold')
+      .mockReturnValue({ arrivedThreshold: 100, approachingThreshold: 300 });
+    const { rerender } = renderHook(useRefreshStation, {
+      wrapper: ({ children }) => <Provider>{children}</Provider>,
+    });
+    expect(mockSendNotification).toHaveBeenCalledTimes(1);
+    arrived = true;
+    rerender({});
+    rerender({});
+    expect(mockSendNotification).toHaveBeenCalledTimes(2);
+    expect(mockSendNotification.mock.calls[0][0].body).toMatch(
+      /まもなく|Arriving/
+    );
+    expect(mockSendNotification.mock.calls[1][0].body).toMatch(
+      /ただいま|Now stopping/
+    );
+  });
 
   it('手動補正時の古い測位は再適用せず、新しい測位から更新を再開する', () => {
     const localStore = createStore();
@@ -527,7 +668,8 @@ describe('useRefreshStation', () => {
           coords: { latitude, longitude: 135.0 },
         }) // locationAtom
         .mockReturnValueOnce(false)
-        .mockReturnValue({ targetStationIds: [] }); // notifyState
+        .mockReturnValueOnce({ targetStationIds: [] })
+        .mockReturnValue(null);
 
       const setStation = jest.fn();
       const setNavigation = jest.fn();

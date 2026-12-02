@@ -41,6 +41,7 @@ import {
   activeImuDepartureAtom,
   arrivedAtom,
   clearImuDepartureAtom,
+  type ImuLegContext,
   markImuEtaApproachAtom,
   sameRouteStation,
   sameRouteStops,
@@ -168,6 +169,7 @@ export const DevImuArrival = () => {
     )
       return;
     let leg: Leg | undefined;
+    let etaRoute: ImuLegContext['etaRoute'];
     if (route?.stops) {
       const startIndex = findImuOriginIndex(
         route.stops,
@@ -175,7 +177,10 @@ export const DevImuArrival = () => {
         origin.groupId
       );
       if (startIndex == null) return;
-      leg = buildLeg(route.stops, startIndex, getTrackDistance)?.leg;
+      const segment = buildLeg(route.stops, startIndex, getTrackDistance);
+      if (!segment) return;
+      leg = segment.leg;
+      etaRoute = { stops: route.stops, targetIndex: segment.nextIndex };
     } else if (
       origin.id !== target.id &&
       stations.filter((s) => s.id === origin.id).length === 1 &&
@@ -193,7 +198,7 @@ export const DevImuArrival = () => {
     if (!leg || (leg.toId !== target.id && !leg.toAliases?.includes(target.id)))
       return;
 
-    const context = { origin, target, stations, direction, bound };
+    const context = { origin, target, stations, direction, bound, etaRoute };
     const saved = session.current;
     const ride =
       saved &&
@@ -232,6 +237,7 @@ export const DevImuArrival = () => {
         store.set(showImuDepartureAtom, {
           leg,
           originGroupId: origin.groupId,
+          etaRoute,
           etaDeparture:
             isCanaryApp && leg.etaSeconds != null
               ? (ride.firstDeparture ?? undefined)

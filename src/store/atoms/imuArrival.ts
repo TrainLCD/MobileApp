@@ -1,6 +1,7 @@
 import type { LocationObject } from 'expo-location';
 import getDistance from 'geolib/es/getDistance';
-import { atom, type Getter } from 'jotai';
+import { atom, type ExtractAtomValue, type Getter } from 'jotai';
+import type { Station } from '~/@types/graphql';
 import { LOCATION_TIME_INTERVAL } from '~/constants/location';
 import { BAD_ACCURACY_THRESHOLD } from '~/constants/threshold';
 import { locationAtom } from './location';
@@ -10,7 +11,6 @@ import {
   activeImuDepartureAtom,
   approachingAtom,
   arrivedAtom,
-  type ImuEtaDeparture,
   type ImuLegContext,
   lastImuArrivalAtom,
   sameRouteStation,
@@ -36,48 +36,70 @@ const coversBothStops = (
   );
 };
 
-// A coarse fix at a platform can still identify that stop on a widely spaced line.
+const sameStop = (a: Station, b: Station) =>
+  (a.id != null && a.id === b.id) ||
+  (a.groupId != null && a.groupId === b.groupId);
+
+// A newer fix must identify one physical stop. After the scheduled arrival it
+// can also recover a missed stop from the service's direction-ordered ETA route.
 const holdCoarseFix = (
   fix: LocationObject | null,
-  { target, stations }: ImuLegContext
+  { target, stations, etaRoute }: ImuLegContext,
+  allowLaterStop: boolean
 ) => {
   const accuracy = fix?.coords?.accuracy;
-  if (accuracy == null || !Number.isFinite(accuracy) || accuracy <= 0 || !fix)
+  if (!fix || accuracy == null || !Number.isFinite(accuracy) || accuracy <= 0)
     return true;
   if (accuracy < BAD_ACCURACY_THRESHOLD) return false;
-  if (
-    target.latitude == null ||
-    target.longitude == null ||
-    getDistance(fix.coords, {
-      latitude: target.latitude,
-      longitude: target.longitude,
-    }) > accuracy
-  )
-    return true;
-  return stations.some((station) => {
+
+  let candidate: Station | undefined;
+  for (const station of stations) {
+    const { latitude, longitude } = station;
+    if (latitude == null || longitude == null) return true;
+    if (getDistance(fix.coords, { latitude, longitude }) > accuracy) continue;
+    if (candidate && !sameStop(candidate, station)) return true;
+    candidate ??= station;
+  }
+  if (!candidate) return true;
+  if (sameStop(candidate, target)) return false;
+  if (!allowLaterStop || !etaRoute) return true;
+
+  // A junction may have adjacent rows with different IDs. A separate visit to
+  // the same platform (including a pass) cannot be distinguished by its fix.
+  let lastIndex: number | undefined;
+  let stopsHere = false;
+  for (const [index, stop] of etaRoute.stops.entries()) {
     if (
-      station.id === target.id ||
-      (target.groupId != null && station.groupId === target.groupId)
+      !(candidate.id != null && candidate.id === stop.stationId) &&
+      !(candidate.groupId != null && candidate.groupId === stop.stationGroupId)
     )
-      return false;
-    return (
-      station.latitude == null ||
-      station.longitude == null ||
-      getDistance(fix.coords, {
-        latitude: station.latitude,
-        longitude: station.longitude,
-      }) <= accuracy
-    );
-  });
+      continue;
+    if (
+      index <= etaRoute.targetIndex ||
+      (lastIndex != null && index !== lastIndex + 1)
+    )
+      return true;
+    lastIndex = index;
+    stopsHere ||= stop.stopsHere === true;
+  }
+  return !stopsHere;
 };
 
+type Departure = NonNullable<ExtractAtomValue<typeof activeImuDepartureAtom>>;
 const holdFixAfterDeparture = (
   fix: LocationObject | null,
-  ctx: ImuLegContext,
-  departure?: ImuEtaDeparture
-) =>
-  departure != null &&
-  ((fix?.timestamp ?? 0) <= departure.observedAtMs || holdCoarseFix(fix, ctx));
+  departure: Departure
+) => {
+  const eta = departure.etaDeparture;
+  if (!eta) return false;
+  if (!fix || fix.timestamp <= eta.observedAtMs) return true;
+  const seconds = departure.leg.etaSeconds;
+  return holdCoarseFix(
+    fix,
+    departure,
+    seconds != null && fix.timestamp >= eta.observedAtMs + seconds * 1000
+  );
+};
 
 // Delayed fixes observed before arrival can still be delivered during the same ride.
 export const holdingImuArrivalAtom = atom((get) => {
@@ -87,7 +109,7 @@ export const holdingImuArrivalAtom = atom((get) => {
     !!last &&
     ((fix?.timestamp ?? Number.NEGATIVE_INFINITY) <= last.arrivedAtMs ||
       coversBothStops(fix, last) ||
-      (last.usedLegEta && holdCoarseFix(fix, last))) &&
+      (last.usedLegEta && holdCoarseFix(fix, last, true))) &&
     last.correction === get(manualStationCorrectionAtom) &&
     last.stations === get(stationsAtom) &&
     last.target === get(stationAtom) &&
@@ -97,14 +119,18 @@ export const holdingImuArrivalAtom = atom((get) => {
   );
 });
 
+export const heldEtaArrivalStationAtom = atom((get) => {
+  const last = get(lastImuArrivalAtom);
+  return last?.usedLegEta && get(holdingImuArrivalAtom) ? last.target : null;
+});
+
 export const holdingImuProgressAtom = atom((get) => {
   if (get(holdingImuArrivalAtom)) return true;
   const departure = get(activeImuDepartureAtom);
   if (!departure) return false;
   const fix = get(locationAtom);
   return (
-    coversBothStops(fix, departure) ||
-    holdFixAfterDeparture(fix, departure, departure.etaDeparture)
+    coversBothStops(fix, departure) || holdFixAfterDeparture(fix, departure)
   );
 });
 
@@ -112,7 +138,7 @@ const mayUseImu = (
   get: Getter,
   ctx: ImuLegContext,
   atMs: number,
-  eta?: ImuEtaDeparture
+  departure: Departure | null
 ) => {
   const fix = get(locationAtom);
   const correction = get(manualStationCorrectionAtom);
@@ -128,7 +154,7 @@ const mayUseImu = (
     (fix &&
       atMs - fix.timestamp <= LOCATION_TIME_INTERVAL &&
       !coversBothStops(fix, ctx) &&
-      !holdFixAfterDeparture(fix, ctx, eta))
+      !(departure && holdFixAfterDeparture(fix, departure)))
   );
 };
 
@@ -137,15 +163,15 @@ export const applyImuArrivalAtom = atom(
   (get, set, ctx: ImuLegContext) => {
     const arrivedAtMs = Date.now();
     const departure = get(activeImuDepartureAtom);
-    const eta =
+    const matchingDeparture =
       departure && sameRouteStation(departure.target, ctx.target)
-        ? departure.etaDeparture
-        : undefined;
-    if (!mayUseImu(get, ctx, arrivedAtMs, eta)) return false;
+        ? departure
+        : null;
+    if (!mayUseImu(get, ctx, arrivedAtMs, matchingDeparture)) return false;
     set(lastImuArrivalAtom, {
       ...ctx,
       arrivedAtMs,
-      usedLegEta: eta != null,
+      usedLegEta: matchingDeparture?.etaDeparture != null,
       correction: get(manualStationCorrectionAtom),
     });
     set(stationAtom, ctx.target);
