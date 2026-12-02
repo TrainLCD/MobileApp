@@ -4,11 +4,11 @@ import type { Line, Station } from '~/@types/graphql';
 import { useAppColors } from '~/providers/AppColorsProvider';
 import { isJapanese, translate } from '~/translation';
 import { generateLineTestId } from '~/utils/generateTestID';
+import { getRouteCardTextColor } from '~/utils/getRouteCardTextColor';
 import {
   type BusRouteGroup,
   getBusRouteLabel,
 } from '~/utils/groupBusLinesByRoute';
-import { getTrainTypeTextColor } from '~/utils/trainTypeTextColor';
 import { CardChevron } from './CardChevron';
 import { CommonCard, LineBounds } from './CommonCard';
 import Typography from './Typography';
@@ -94,7 +94,7 @@ const RouteCard = memo(
                       <Typography
                         style={[
                           styles.badgeText,
-                          { color: getTrainTypeTextColor(backgroundColor) },
+                          { color: getRouteCardTextColor(backgroundColor) },
                         ]}
                       >
                         {getBusRouteLabel(line).code}
