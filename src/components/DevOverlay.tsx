@@ -54,6 +54,7 @@ import {
   hasMeasuredSpeed,
 } from '~/utils/displacementSpeed';
 import { getEtaPhaseNow } from '~/utils/etaPhaseNow';
+import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
 import { isDevApp } from '~/utils/isDevApp';
 import { getLocationDeliveryDiagnostics } from '~/utils/locationDeliveryDiagnostics';
 import { getLocationHeartbeatStats } from '~/utils/locationHeartbeatStats';
@@ -625,6 +626,7 @@ const DevOverlay: React.FC<Props> = ({ unrotated = false }) => {
       accuracyOutlier,
       pipelineCounts: getLocationPipelineCounts(),
       heartbeat: getLocationHeartbeatStats(),
+      imuDecisions: getImuDecisionDiagnostics(),
       locationDelivery: getLocationDeliveryDiagnostics(),
       skipSmoothing: smoothingDecision.skipSmoothing,
       lineType: smoothingDecision.lineType,

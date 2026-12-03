@@ -62,6 +62,7 @@ const baseInput: DevDiagnosticsInput = {
     recentTeardownReasons: ['foreground: true→false / AppState=background'],
     lastErrorMessage: '位置情報を取得できません',
   },
+  imuDecisions: { scope: 'js-runtime', historyLimit: 40, recent: [] },
   locationDelivery: {
     scope: 'js-runtime',
     historyLimit: 40,

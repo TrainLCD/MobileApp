@@ -29,6 +29,7 @@ import stationState, {
   stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
+import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
 import * as appVariant from '~/utils/isDevApp';
 import { DevImuArrival } from './DevImuArrival';
 
@@ -181,6 +182,23 @@ it.each([
           expect(store.get(stationAtom)).toBe(stops[0]);
         }
         await send('stop', 70500);
+        expect(getImuDecisionDiagnostics().recent).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              outcome: 'arrival-held',
+              sensorMs: 60000,
+              originId: 101,
+              targetId: 102,
+            }),
+            expect.objectContaining({
+              outcome: 'arrival-applied',
+              sensorMs: recording ? 70500 : 60100,
+              originId: 101,
+              targetId: 102,
+              source: recording ? 'recording' : 'sensor',
+            }),
+          ])
+        );
         expect(store.get(stationForHeaderAtom)).toBe(stops[1]);
         expect(store.get(displayArrivedAtom)).toBe(true);
         await send('stop', 75000);

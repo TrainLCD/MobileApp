@@ -734,6 +734,7 @@ export const ImuShadowPanel = () => {
               lastGuidancePhase = decision.guardedRestart;
               store.set(recordedRidePhaseAtom, {
                 phase: lastGuidancePhase,
+                observation: decision,
                 timeMs: decision.timeMs,
               });
             }

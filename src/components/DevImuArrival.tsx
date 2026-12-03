@@ -21,7 +21,11 @@ import {
   readMotionSample,
   subscribeImuTrialField,
 } from '~/lib/imuShadowSensor';
-import type { ImuStopTrial, StopTrialPhase } from '~/lib/imuStopTrial';
+import type {
+  ImuStopTrial,
+  StopTrialObservation,
+  StopTrialPhase,
+} from '~/lib/imuStopTrial';
 import { getTrackDistance } from '~/lib/trackDistances';
 import type { LineDirection } from '~/models/Bound';
 import { applyImuArrivalAtom } from '~/store/atoms/imuArrival';
@@ -52,6 +56,7 @@ import {
   stationsAtom,
 } from '~/store/atoms/station';
 import { approachLeadMinutes } from '~/utils/etaFallback';
+import { recordImuDecision } from '~/utils/imuDecisionDiagnostics';
 import { isCanaryApp } from '~/utils/isDevApp';
 import { monotonicNow } from '~/utils/monotonicNow';
 
@@ -259,6 +264,43 @@ export const DevImuArrival = () => {
     )
       showDeparture();
     ride.target = target;
+    let observation: StopTrialObservation | null = null;
+    const record = (
+      outcome: Parameters<typeof recordImuDecision>[0]['outcome'],
+      sensorMs: number
+    ) => {
+      const fix = store.get(locationAtom);
+      recordImuDecision({
+        originId: origin.id ?? null,
+        targetId: target.id ?? null,
+        source: recording ? 'recording' : 'sensor',
+        sensorMs,
+        phase: ride.phase,
+        outcome,
+        etaSeconds: leg.etaSeconds,
+        elapsedSeconds: ride.firstDeparture
+          ? (sensorMs - ride.firstDeparture.sensorMs) / 1000
+          : null,
+        observation: observation?.timeMs === sensorMs ? observation : null,
+        magneticGuidance,
+        fixAccuracy: fix?.coords?.accuracy ?? null,
+        fixAgeMs: fix ? Date.now() - fix.timestamp : null,
+      });
+    };
+    const applyArrival = (timeMs: number, distance = false) => {
+      const applied = store.set(applyImuArrivalAtom, context);
+      record(
+        distance
+          ? applied
+            ? 'distance-arrival-applied'
+            : 'distance-arrival-held'
+          : applied
+            ? 'arrival-applied'
+            : 'arrival-held',
+        timeMs
+      );
+      return applied;
+    };
     const applyPhase = (phase: StopTrialPhase | null, timeMs: number) => {
       // Retry an eligible stop while waiting for a fresh GPS fix to expire.
       if (
@@ -268,13 +310,14 @@ export const DevImuArrival = () => {
         return;
       const previousPhase = ride.phase;
       ride.phase = phase ?? 'waiting';
+      if (previousPhase !== ride.phase) record('phase', timeMs);
       if (phase === 'running') {
         if (
           previousPhase === 'stop' &&
           ride.pendingStopArrival &&
           ride.heldAtTarget &&
           ride.correction === store.get(manualStationCorrectionAtom) &&
-          store.set(applyImuArrivalAtom, context)
+          applyArrival(timeMs)
         ) {
           session.current = {
             ...ride,
@@ -314,11 +357,9 @@ export const DevImuArrival = () => {
               leg.etaSeconds,
               (timeMs - ride.firstDeparture.sensorMs) / 1000
             );
+          if (!ride.pendingStopArrival) record('before-arrival-window', timeMs);
         }
-        if (
-          ride.pendingStopArrival &&
-          store.set(applyImuArrivalAtom, context)
-        ) {
+        if (ride.pendingStopArrival && applyArrival(timeMs)) {
           // Keep the 24-second sensor history and restart guard across the station change.
           session.current = {
             ...ride,
@@ -359,6 +400,7 @@ export const DevImuArrival = () => {
         // Resubscribing reads the last published decision again.
         if (change && ride.timeMs != null && change.timeMs <= ride.timeMs)
           return;
+        observation = change?.observation ?? null;
         if (change) ride.timeMs = change.timeMs;
         applyPhase(change?.phase ?? null, change?.timeMs ?? 0);
       };
@@ -453,6 +495,7 @@ export const DevImuArrival = () => {
             ) {
               ride.trial = new Trial();
               ride.phase = 'waiting';
+              record('gap-reset', sample.timeMs);
               ride.pendingStopArrival = false;
               ride.firstDeparture = null;
             }
@@ -460,11 +503,12 @@ export const DevImuArrival = () => {
           ride.awaitingHandoffSample = false;
           ride.timeMs = sample.timeMs;
           const decision = ride.trial?.step(sample, magneticGuidance);
+          observation = decision ?? null;
           if (decision) applyPhase(decision.guardedRestart, decision.timeMs);
           if (
             session.current === ride &&
             estimator?.step(sample, performance.now()).arrivalCandidate &&
-            store.set(applyImuArrivalAtom, context)
+            applyArrival(sample.timeMs, true)
           )
             session.current = null;
         });
