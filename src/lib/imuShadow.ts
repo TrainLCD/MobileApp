@@ -63,13 +63,21 @@ export const getVisitTimings = (
   for (const visit of visits) {
     let arrival: number | undefined;
     let servedArrival: number | undefined;
+    let scheduledArrival: number | undefined;
+    let scheduledDeparture: number | undefined;
+    let served = false;
     let departure: number | undefined;
     for (const i of visit) {
       const row = stops[i];
-      if (row.cumulativeMinutes != null) {
-        arrival ??= row.cumulativeMinutes;
-        if (row.stopsHere && (servesStop?.(row, i) ?? true))
-          servedArrival ??= row.cumulativeMinutes;
+      arrival ??= row.cumulativeMinutes ?? undefined;
+      if (row.stopsHere) {
+        scheduledArrival ??= row.cumulativeMinutes ?? undefined;
+        scheduledDeparture =
+          row.departureCumulativeMinutes ?? scheduledDeparture;
+        if (servesStop?.(row, i) ?? true) {
+          served = true;
+          servedArrival ??= row.cumulativeMinutes ?? undefined;
+        }
       }
       if (row.departureCumulativeMinutes != null)
         departure = row.departureCumulativeMinutes;
@@ -93,16 +101,10 @@ export const getVisitTimings = (
           platformDeparture == null ? null : platformDeparture - skippedMinutes,
       };
     }
-    if (
-      arrival != null &&
-      departure != null &&
-      Number.isFinite(departure - arrival) &&
-      departure > arrival &&
-      servesStop &&
-      visit.some((i) => stops[i].stopsHere) &&
-      !visit.some((i) => stops[i].stopsHere && servesStop(stops[i], i))
-    )
-      skippedMinutes += departure - arrival;
+    if (!served && scheduledArrival != null && scheduledDeparture != null) {
+      const dwell = scheduledDeparture - scheduledArrival;
+      if (Number.isFinite(dwell) && dwell > 0) skippedMinutes += dwell;
+    }
   }
   return timings;
 };

@@ -51,7 +51,7 @@ const extractStops = (
     // The clock has one arrival/departure per physical visit. Either line's
     // platform ID can be recorded by the GPS anchor at the interchange.
     const ids = new Set(
-      visit.flatMap((i) => service.platformIds[i] ?? stops[i].stationId ?? [])
+      scheduled.flatMap((i) => service.anchorIdsAt(i, visitHoliday))
     );
     // A connected route includes the transfer walk between the two arrivals.
     // The clock starts at the platform actually observed by GPS.
@@ -99,6 +99,7 @@ const extractStops = (
     ids.delete(stationId);
     result.push({
       stationId,
+      ...(visit === retainedVisit ? { retainedAnchorVisit: true } : {}),
       ...(platformId != null ? { routeIndex } : {}),
       ...(ids.size ? { aliases: [...ids] } : {}),
       ...(platforms.length > 1 ? { platforms } : {}),
@@ -148,19 +149,10 @@ export const useEtaFallback = (): void => {
       // Restore only that observed visit, including its dwell, on today's clock.
       const fromPreviousDay = memoizeLastCalls(
         (holiday: boolean, stationId: number) => {
-          const index = uniqueVisitIndex(
-            service.visits,
-            (visit) =>
-              visit.some(
-                (i) =>
-                  stops[i].stopsHere &&
-                  service.servesStop(stops[i], i, !holiday)
-              ) &&
-              visit.some(
-                (i) =>
-                  service.platformIds[i]?.includes(stationId) ??
-                  stops[i].stationId === stationId
-              )
+          const index = uniqueVisitIndex(service.visits, (visit) =>
+            visit.some((i) =>
+              service.anchorIdsAt(i, !holiday).includes(stationId)
+            )
           );
           if (index < 0) return [];
           return extractStops(

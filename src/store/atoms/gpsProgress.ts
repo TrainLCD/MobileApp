@@ -120,10 +120,18 @@ export const wouldUndoGpsRecovery = (
         index < currentIndex &&
         covers(currentDistance));
     if (!backwards) return false;
-    const later = visit.indexOfStation(station, visit.index + 1);
-    return (
-      later < Math.max(currentIndex, visit.index + 1) ||
-      !visit.isScheduledReturn(station, fix.timestamp)
+    const later = visit.indexOfStation(
+      station,
+      Math.max(currentIndex, visit.index + 1)
+    );
+    if (later < 0) return true;
+    // The same platform can be passed before the cursor and served on the return.
+    return !nearest.some(
+      (other) =>
+        other.id === station.id &&
+        other.latitude === station.latitude &&
+        other.longitude === station.longitude &&
+        visit.isScheduledReturn(other, fix.timestamp)
     );
   });
 };

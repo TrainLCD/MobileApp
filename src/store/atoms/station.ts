@@ -7,6 +7,7 @@ import getIsPass, { type getTimetableService } from '~/utils/isPass';
 import { stationOnObservationDay } from '~/utils/stationOnObservationDay';
 import { sameStop, stationVisitIndices } from '~/utils/stationVisits';
 import type { LineDirection } from '../../models/Bound';
+import { etaAnchorAtom } from './etaFallback';
 import {
   lastGpsRecoveryAtom,
   lastUsableRecoveryFixAtom,
@@ -353,11 +354,12 @@ const stationState = atom(
     const departure = get(displayDepartureAtom);
     const recovery = get(lastGpsRecoveryAtom);
     const visit = get(stationVisitAtom);
-    if (departure || recovery || visit) {
+    if (departure || recovery || visit || get(etaAnchorAtom)) {
       const changedRoute =
         !sameRouteStation(prev.selectedBound, next.selectedBound) ||
         prev.selectedDirection !== next.selectedDirection ||
         !sameRouteStops(prev.stations, next.stations);
+      if (changedRoute) set(etaAnchorAtom, null);
       if (
         visit &&
         (changedRoute || !sameRouteStation(visit.station, next.station))

@@ -54,6 +54,7 @@ const setup = ({
   viaHolidayStop = false,
   repeatedStop = false,
   returnToMissedStop = false,
+  passBeforeReturn = false,
   returnServed = false,
   duplicateTransfer = false,
   viaPass = false,
@@ -120,6 +121,14 @@ const setup = ({
     ...(junction || junctionPass || transferWalk
       ? [{ station: junctionExit, seconds: transferWalk ? 400 : 220 }]
       : []),
+    ...(passBeforeReturn
+      ? [
+          {
+            station: { ...toshimaen, stopCondition: StopCondition.Not },
+            seconds: 250,
+          },
+        ]
+      : []),
     ...(viaPass
       ? [
           {
@@ -152,7 +161,9 @@ const setup = ({
     .map(({ station, seconds }) => ({
       stationId: station.id,
       stationGroupId: station.groupId,
-      stopsHere: !(timetablePassAtExit && station === junctionExit),
+      stopsHere:
+        !(timetablePassAtExit && station === junctionExit) &&
+        !(passBeforeReturn && seconds === 250),
       departureCumulativeMinutes:
         (seconds + (missedHolidayStop && station === toshimaen ? 60 : 0)) / 60,
       cumulativeMinutes:
@@ -777,4 +788,21 @@ it('復帰した次の停車が折返しなら、到着可能な時刻から戻�
   expect(store.get(stationAtom)).toBe(nerima);
   receive(35.00635, 800, departureTime + 360_001);
   expect(store.get(stationAtom)).toBe(toshimaen);
+});
+
+it('折返し前に同じホームを一度通過しても再停車の予定時刻から到着を記録する', () => {
+  const { store, receive, departureTime, nerima, toshimaen } = setup({
+    returnToMissedStop: true,
+    passBeforeReturn: true,
+    viaPass: true,
+  });
+  receive(35.00168, 1200, departureTime + 220_000);
+  expect(store.get(stationAtom)).toBe(nerima);
+  receive(34.989, 30, departureTime + 300_000);
+  expect(store.get(stationAtom)?.id).toBe(38);
+  receive(35.00635, 2000, departureTime + 359_999);
+  expect(store.get(stationAtom)?.id).toBe(38);
+  receive(35.00635, 2000, departureTime + 360_001);
+  expect(store.get(stationAtom)).toBe(toshimaen);
+  expect(store.get(etaAnchorAtom)?.stationId).toBe(toshimaen.id);
 });

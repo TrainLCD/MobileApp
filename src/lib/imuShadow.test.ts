@@ -96,6 +96,37 @@ describe('IMU shadow route legs', () => {
         ?.leg.etaSeconds
     ).toBe(120);
   });
+  test('only subtracts scheduled dwell at a skipped junction between passing platforms', () => {
+    const route = [
+      { stationId: 1, stopsHere: true, departureCumulativeMinutes: 0 },
+      {
+        stationId: 20,
+        stationGroupId: 2,
+        stopsHere: false,
+        cumulativeMinutes: 1,
+      },
+      {
+        stationId: 2,
+        stationGroupId: 2,
+        stopsHere: true,
+        cumulativeMinutes: 3,
+        departureCumulativeMinutes: 5,
+      },
+      {
+        stationId: 21,
+        stationGroupId: 2,
+        stopsHere: false,
+        cumulativeMinutes: 6,
+        departureCumulativeMinutes: 6,
+      },
+      { stationId: 3, stopsHere: true, cumulativeMinutes: 8 },
+    ];
+    expect(
+      buildLeg(route, 0, () => 500, { servesStop: (s) => s.stationId !== 2 })
+        ?.leg.etaSeconds
+    ).toBe(360);
+  });
+
   test('uses Matsuda arrival after passing Shin-Matsuda in the same group', () => {
     const stops = [
       { stationId: 2500139, stopsHere: true, departureCumulativeMinutes: 1 },

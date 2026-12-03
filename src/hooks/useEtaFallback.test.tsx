@@ -225,6 +225,65 @@ describe('useEtaFallback / getEtaPhaseNow', () => {
     });
   });
 
+  it('往路で通過したホームの駅IDから帰路の停車を特定する', () => {
+    const rows = [
+      createStation(1),
+      createStation(2, { stopCondition: StopCondition.Not }),
+      createStation(20, { groupId: 2 }),
+      createStation(3),
+      createStation(2),
+      createStation(4),
+    ];
+    const stops = rows.map((s, i) => ({
+      ...routeStop(s.id as number, i * 2, i * 2 + 0.5, i !== 1),
+      stationGroupId: s.groupId,
+    }));
+    mockUseEstimateArrivalTimesRoute.mockReturnValue({
+      route: { stops },
+      travelsInStoredOrder: true,
+    } as never);
+    store.set(stationsAtom, rows);
+    store.set(etaAnchorAtom, {
+      stationId: 2,
+      kind: 'DEPARTED',
+      observedAtMs: T0,
+    });
+    renderHook(() => useEtaFallback(), { wrapper });
+    expect(getEtaPositionNow(T0)?.anchorRouteIndex).toBe(4);
+    expect(getEtaPhaseNow(T0)).toEqual({ kind: 'RUNNING', targetStationId: 4 });
+  });
+
+  it('日曜の往路を復元したら、月曜に同じIDに停車する帰路も残して往路から発車する', () => {
+    const rows = [
+      createStation(1),
+      createStation(2, { stopCondition: StopCondition.Holiday }),
+      createStation(3),
+      createStation(2, { stopCondition: StopCondition.Weekday }),
+      createStation(4),
+    ];
+    const stops = rows.map((s, i) =>
+      routeStop(s.id as number, i * 2, i * 2 + 0.5)
+    );
+    mockUseEstimateArrivalTimesRoute.mockReturnValue({
+      route: { stops },
+      travelsInStoredOrder: true,
+    } as never);
+    store.set(stationsAtom, rows);
+    const midnight = Date.parse('2026-12-07T00:00:02Z');
+    store.set(etaAnchorAtom, {
+      stationId: 2,
+      kind: 'DEPARTED',
+      observedAtMs: midnight,
+      visitHoliday: true,
+    });
+    renderHook(() => useEtaFallback(), { wrapper });
+    const position = getEtaPositionNow(midnight);
+    expect(position?.anchorRouteIndex).toBe(1);
+    expect(position?.phase).toEqual({ kind: 'RUNNING', targetStationId: 3 });
+    expect(position?.stops.map((s) => s.stationId)).toEqual([1, 2, 3, 2, 4]);
+    expect(getEtaPositionNow(midnight + 150_000)?.targetRouteIndex).toBe(3);
+  });
+
   it('乗換先ホームの到着を観測したら乗換の徒歩時間を再度加えない', () => {
     mockRoute({
       stops: [

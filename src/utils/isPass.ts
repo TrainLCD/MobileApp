@@ -250,16 +250,25 @@ export const getTimetableService = memoizeLastCalls(
           servesStop(row, i, retainedVisit?.includes(i) ? !holiday : holiday)
         )
     );
+    const servedIdsAt = (index: number, holiday?: boolean) =>
+      candidates[index]?.flatMap((row) =>
+        getIsPassFromStopCondition(stations[row].stopCondition, holiday)
+          ? []
+          : (stations[row].id ?? [])
+      ) ?? [];
+    // A GPS anchor uses an app platform ID, or the timetable ID on an unmapped visit.
+    const anchorIdsAt = (i: number, holiday: boolean) => {
+      if (!stops[i].stopsHere || !servesStop(stops[i], i, holiday)) return [];
+      if (platformIds[i]?.length) return servedIdsAt(i, holiday);
+      const id = stops[i].stationId;
+      return id == null ? [] : [id];
+    };
     return {
       visits: etaVisits,
       stationAt,
       platformRowAt,
-      servedIdsAt: (index: number, holiday?: boolean) =>
-        candidates[index]?.flatMap((row) =>
-          getIsPassFromStopCondition(stations[row].stopCondition, holiday)
-            ? []
-            : (stations[row].id ?? [])
-        ) ?? [],
+      servedIdsAt,
+      anchorIdsAt,
       indexOfStation,
       matchesAt,
       platformIds,

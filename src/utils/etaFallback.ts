@@ -22,6 +22,8 @@ export type EtaPlatformTime = {
 export type EtaFallbackStop = EtaPlatformTime & {
   /** Each platform on a transfer with distinct arrival times, in travel order. */
   platforms?: EtaPlatformTime[];
+  /** The stop observed on the previous service day in a cross-midnight schedule. */
+  retainedAnchorVisit?: true;
 };
 
 /**
@@ -94,12 +96,12 @@ export const estimateEtaPosition = (
   const { arrivalConfirmMarginMin, minDwellMin } = options;
 
   // アンカー駅の位置。空配列や未収録データはここで null になり発動不可。
-  const i0 = uniqueVisitIndex(
-    stops,
-    (s) =>
-      s.stationId === anchor.stationId ||
-      !!s.aliases?.includes(anchor.stationId)
+  const matchesAnchor = (s: EtaFallbackStop) =>
+    s.stationId === anchor.stationId || !!s.aliases?.includes(anchor.stationId);
+  const retained = stops.findIndex(
+    (s) => s.retainedAnchorVisit && matchesAnchor(s)
   );
+  const i0 = retained >= 0 ? retained : uniqueVisitIndex(stops, matchesAnchor);
   if (i0 === -1) {
     return null;
   }
