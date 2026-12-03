@@ -1,6 +1,6 @@
 import type { LocationObject } from 'expo-location';
 import { createStore } from 'jotai';
-import { type Station, TransportType } from '~/@types/graphql';
+import { type Station, StopCondition, TransportType } from '~/@types/graphql';
 import { getTimetableService } from '~/utils/isPass';
 import {
   applyImuArrivalAtom,
@@ -13,10 +13,13 @@ import { autoModeEnabledAtom, stationForHeaderAtom } from './navigation';
 import {
   arrivedAtom,
   clearImuDepartureAtom,
+  observedStationAtom,
+  observeStationVisitAtom,
   selectedBoundAtom,
   selectedDirectionAtom,
   showImuDepartureAtom,
   stationAtom,
+  stationObservationTimeAtom,
   stationsAtom,
 } from './station';
 
@@ -276,4 +279,38 @@ describe('recovery from coarse fixes during an ETA leg', () => {
       expect(store.get(holdingImuArrivalAtom)).toBe(held);
     }
   );
+});
+
+it('金曜のIMU到着後、土曜にセンサーが再起動しても平日停車駅から発車できる', () => {
+  const arrival = new Date(2026, 11, 4, 23, 59, 59).getTime();
+  jest.useFakeTimers().setSystemTime(arrival);
+  try {
+    const { store, ctx } = setup();
+    ctx.target.stopCondition = StopCondition.Weekday;
+    expect(store.set(applyImuArrivalAtom, ctx)).toBe(true);
+    jest.setSystemTime(arrival + 2000);
+    const service = getTimetableService(
+      ctx.stations.map((s) => ({
+        stationId: s.id,
+        stationGroupId: s.groupId,
+        stopsHere: true,
+      })),
+      ctx.stations,
+      true
+    );
+    expect(service.observedOriginIndex(ctx.target)).toBeNull();
+    expect(
+      service.observedOriginIndex(
+        ctx.target,
+        store.get(stationObservationTimeAtom)
+      )
+    ).toBe(1);
+    store.set(observeStationVisitAtom, ctx.target, Date.now(), 'gps');
+    expect(store.get(stationObservationTimeAtom)).toBe(arrival);
+    expect(store.get(observedStationAtom)?.stopCondition).toBe(
+      StopCondition.All
+    );
+  } finally {
+    jest.useRealTimers();
+  }
 });

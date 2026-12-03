@@ -28,6 +28,7 @@ import stationState, {
   holdingGpsRecoveryAtom,
   type ImuLegContext,
   lastImuArrivalAtom,
+  observeStationVisitAtom,
   sameRouteStation,
   selectedBoundAtom,
   selectedDirectionAtom,
@@ -142,7 +143,8 @@ const classifyCoarseFix = (
     const { nextIndex } = nextScheduledVisit(
       etaRoute.stops,
       etaRoute.targetIndex,
-      (stop, i) => etaRoute.service.servesStop(stop, i, holiday)
+      (stop, i) => etaRoute.service.servesStop(stop, i, holiday),
+      etaRoute.service.visits
     );
     const followingStop = timings[nextIndex];
     if (followingStop?.cumulativeMinutes == null || !visit.includes(nextIndex))
@@ -161,8 +163,11 @@ const classifyCoarseFix = (
       isRecoveredPlatform: (station) =>
         etaRoute.service.matchesAt(station, nextIndex),
       atTimetableEnd:
-        nextScheduledVisit(etaRoute.stops, nextIndex, (stop, i) =>
-          etaRoute.service.servesStop(stop, i, holiday)
+        nextScheduledVisit(
+          etaRoute.stops,
+          nextIndex,
+          (stop, i) => etaRoute.service.servesStop(stop, i, holiday),
+          etaRoute.service.visits
         ).nextIndex < 0,
       indexOfStation: etaRoute.service.indexOfStation,
       index: etaRoute.service.indexOfStation(candidate.station),
@@ -313,6 +318,7 @@ export const applyImuArrivalAtom = atom(
       usedLegEta: matchingDeparture?.etaDeparture != null,
       correction: get(manualStationCorrectionAtom),
     });
+    set(observeStationVisitAtom, ctx.target, arrivedAtMs, 'imu');
     set(stationAtom, ctx.target);
     set(approachingAtom, false);
     set(arrivedAtom, true);

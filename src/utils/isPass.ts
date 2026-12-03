@@ -8,7 +8,11 @@ import {
 } from '~/lib/imuShadow';
 import { getIsHoliday } from './isHoliday';
 import { memoizeLastCalls } from './memoizeLastCalls';
-import { stationVisitIndices } from './stationVisits';
+import {
+  distinctStopsOnLine,
+  stationVisitIndices,
+  uniqueVisitIndex,
+} from './stationVisits';
 
 // NOTE: 以前 lodash.memoize で Station オブジェクトを キャッシュキーにしていたが、
 //   1) Station の参照が常に新しくなるため LRU 無しのキャッシュが無限に膨張する
@@ -79,7 +83,13 @@ export const getTimetableService = memoizeLastCalls(
     stations: Station[],
     travelsInStoredOrder: boolean
   ) => {
-    const etaVisits = physicalVisitIndices(stops, samePhysicalStop);
+    const appStations = new Map(stations.map((s) => [s.id, s]));
+    const etaVisits = physicalVisitIndices(stops, (a, b) => {
+      if (!samePhysicalStop(a, b)) return false;
+      const first = appStations.get(a.stationId);
+      const second = appStations.get(b.stationId);
+      return !first || !second || !distinctStopsOnLine(first, second);
+    });
     const routeVisits = stationVisitIndices(stations);
     const alignVisits = (
       etaId: (s: RouteStop) => number | null | undefined,
@@ -148,12 +158,32 @@ export const getTimetableService = memoizeLastCalls(
     const observedOriginIndex = (station: Station, observedAt?: number) => {
       const holiday =
         observedAt == null ? undefined : getIsHoliday(new Date(observedAt));
+      // When the timetable and the app both resolve the same unique platform ID,
+      // a return call at identical coordinates can still be distinguished.
+      const id = station.id;
+      const exact =
+        id == null
+          ? -1
+          : uniqueVisitIndex(etaVisits, (visit) =>
+              visit.some((i) => stops[i].stationId === station.id)
+            );
+      const identified =
+        exact >= 0 &&
+        id != null &&
+        etaVisits[exact].some((i) => platformIds[i]?.includes(id)) &&
+        uniqueVisitIndex(etaVisits, (visit) =>
+          visit.some((i) => matchesAt(station, i))
+        ) === exact;
       return findImuOriginIndex(
         stops,
         station.id,
         station.groupId,
-        { servesStop: (stop, i) => servesStop(stop, i, holiday) },
+        {
+          visits: etaVisits,
+          servesStop: (stop, i) => servesStop(stop, i, holiday),
+        },
         (i) => {
+          if (identified) return etaVisits[exact].includes(i);
           if (matchesAt(station, i)) return true;
           if (
             station.groupId == null ||

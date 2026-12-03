@@ -79,16 +79,16 @@ export const confirmedGpsRecoveryAtom = atom((get) => {
 
 // Arrival classification belongs to the visit. GPS continues reporting positions
 // during a dwell, possibly on the next calendar day.
-const gpsVisitAtom = atom<{
+const stationVisitAtom = atom<{
   station: Station;
   timestamp: number;
   correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
 } | null>(null);
 
-export const observeGpsStationAtom = atom(
+export const observeStationVisitAtom = atom(
   null,
-  (get, set, station: Station, timestamp: number) => {
-    const previous = get(gpsVisitAtom);
+  (get, set, station: Station, timestamp: number, source: 'gps' | 'imu') => {
+    const previous = get(stationVisitAtom);
     const correction = get(manualStationCorrectionAtom);
     const sameVisit = (a: Station, b: Station) => {
       if (sameRouteStation(a, b)) return true;
@@ -101,21 +101,22 @@ export const observeGpsStationAtom = atom(
       );
     };
     if (
+      source === 'gps' &&
       previous &&
       previous.correction === correction &&
       get(arrivedAtom) &&
       sameVisit(previous.station, station)
     ) {
       if (previous.station !== station)
-        set(gpsVisitAtom, { ...previous, station });
+        set(stationVisitAtom, { ...previous, station });
       return;
     }
-    set(gpsVisitAtom, { station, timestamp, correction });
+    set(stationVisitAtom, { station, timestamp, correction });
   }
 );
 
 export const stationObservationTimeAtom = atom((get) => {
-  const visit = get(gpsVisitAtom);
+  const visit = get(stationVisitAtom);
   return visit &&
     sameRouteStation(visit.station, get(stationAtom)) &&
     visit.correction === get(manualStationCorrectionAtom)
@@ -348,7 +349,7 @@ const stationState = atom(
     // Once positioning takes over, a later stop at the same station is a new visit.
     const departure = get(displayDepartureAtom);
     const recovery = get(lastGpsRecoveryAtom);
-    const visit = get(gpsVisitAtom);
+    const visit = get(stationVisitAtom);
     if (departure || recovery || visit) {
       const changedRoute =
         !sameRouteStation(prev.selectedBound, next.selectedBound) ||
@@ -358,7 +359,7 @@ const stationState = atom(
         visit &&
         (changedRoute || !sameRouteStation(visit.station, next.station))
       )
-        set(gpsVisitAtom, null);
+        set(stationVisitAtom, null);
       if (
         departure &&
         (changedRoute ||

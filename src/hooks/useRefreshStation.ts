@@ -22,7 +22,7 @@ import {
   etaApproachStationAtom,
   lastGpsRecoveryAtom,
   markImuEtaApproachAtom,
-  observeGpsStationAtom,
+  observeStationVisitAtom,
   stationsAtom,
 } from '~/store/atoms/station';
 import navigationState from '../store/atoms/navigation';
@@ -316,7 +316,12 @@ export const useRefreshStation = (): void => {
     }
     const observedStation = isArrived ? nearestStation : passedStation;
     if (observedStation && location && location === store.get(locationAtom))
-      store.set(observeGpsStationAtom, observedStation, location.timestamp);
+      store.set(
+        observeStationVisitAtom,
+        observedStation,
+        location.timestamp,
+        'gps'
+      );
     if (
       isArrived &&
       departure &&

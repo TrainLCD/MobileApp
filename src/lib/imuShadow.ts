@@ -8,6 +8,7 @@ export type RouteStop = {
   departureCumulativeMinutes?: number | null;
 };
 type TimetableService = {
+  visits?: number[][];
   platformIds?: readonly (readonly number[] | undefined)[];
   servesStop: (stop: RouteStop, index: number) => boolean;
   servedIdsAt?: (index: number) => readonly number[];
@@ -91,7 +92,8 @@ export const findImuOriginIndex = (
   service?: TimetableService,
   matchesObservedRow?: (index: number) => boolean
 ): number | null => {
-  const visits = physicalVisitIndices(stops, samePhysicalStop);
+  const visits =
+    service?.visits ?? physicalVisitIndices(stops, samePhysicalStop);
   const exact = visits.filter((visit) =>
     visit.some((i) =>
       matchesObservedRow
@@ -124,15 +126,11 @@ export const findImuOriginIndex = (
 export const nextScheduledVisit = (
   stops: readonly RouteStop[],
   fromIndex: number,
-  servesStop?: (stop: RouteStop, index: number) => boolean
+  servesStop: ((stop: RouteStop, index: number) => boolean) | undefined,
+  visits: number[][]
 ) => {
-  let departureIndex = fromIndex;
-  while (
-    departureIndex + 1 < stops.length &&
-    samePhysicalStop(stops[departureIndex], stops[departureIndex + 1])
-  ) {
-    departureIndex++;
-  }
+  const departureIndex =
+    visits.find((rows) => rows.includes(fromIndex))?.at(-1) ?? fromIndex;
   const nextIndex = stops.findIndex(
     (stop, index) =>
       index > departureIndex &&
@@ -155,10 +153,13 @@ export const buildLeg = (
   }
   // A through-service or connected route can list both line-specific IDs of a
   // junction. The outgoing row owns the departure ETA and the next track pair.
+  const visits =
+    service?.visits ?? physicalVisitIndices(stops, samePhysicalStop);
   const { departureIndex, nextIndex } = nextScheduledVisit(
     stops,
     fromIndex,
-    service?.servesStop
+    service?.servesStop,
+    visits
   );
   const to = stops[nextIndex];
   if (to?.stationId == null) {
@@ -166,10 +167,9 @@ export const buildLeg = (
   }
   const missingPairs: Leg['missingPairs'] = [];
   let sum = 0;
-  for (let i = departureIndex + 1; i <= nextIndex; i += 1) {
-    if (samePhysicalStop(stops[i - 1], stops[i])) {
-      continue;
-    }
+  for (const [i] of visits) {
+    if (i <= departureIndex) continue;
+    if (i > nextIndex) break;
     const a = stops[i - 1].stationId ?? null;
     const b = stops[i].stationId ?? null;
     const d = a != null && b != null ? getDistance(a, b) : null;
@@ -181,7 +181,7 @@ export const buildLeg = (
   }
   const timings = getVisitTimings(
     stops,
-    physicalVisitIndices(stops, samePhysicalStop),
+    visits,
     service && ((stop, i) => i === fromIndex || service.servesStop(stop, i))
   );
   const departure = timings[departureIndex].departureCumulativeMinutes;
@@ -189,14 +189,7 @@ export const buildLeg = (
   const minutes =
     arrival != null && departure != null ? arrival - departure : null;
   const aliases = new Set<number>();
-  let firstTargetRow = nextIndex;
-  while (
-    firstTargetRow > 0 &&
-    samePhysicalStop(stops[firstTargetRow - 1], stops[firstTargetRow])
-  )
-    firstTargetRow--;
-  for (let i = firstTargetRow; i < stops.length; i++) {
-    if (i > firstTargetRow && !samePhysicalStop(stops[i - 1], stops[i])) break;
+  for (const i of visits.find((rows) => rows.includes(nextIndex)) ?? []) {
     const stop = stops[i];
     if (stop.stationId != null) aliases.add(stop.stationId);
     for (const id of service?.servedIdsAt?.(i) ?? []) aliases.add(id);

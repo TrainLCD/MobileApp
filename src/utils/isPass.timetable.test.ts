@@ -1,6 +1,8 @@
 import { StopCondition } from '~/@types/graphql';
 import { buildLeg, findImuOriginIndex } from '~/lib/imuShadow';
-import { createStation } from '~/utils/test/factories';
+import { createStation, createStationNumber } from '~/utils/test/factories';
+import dropEitherJunctionStation from './dropJunctionStation';
+import { isBeyondEtaProgress } from './etaProgressBound';
 import { getTimetableService } from './isPass';
 
 it.each([true, false])(
@@ -196,4 +198,89 @@ it('日曜に確認した休日停車駅から、月曜の次駅へ発車する'
   } finally {
     jest.useRealTimers();
   }
+});
+
+it.each([true, false])(
+  '羽田空港第1・第2ターミナルを別々の停車駅として数える（格納順 %s）',
+  (forward) => {
+    const line = { id: 99336 };
+    const stations = [
+      createStation(9933608, {
+        name: '新整備場',
+        latitude: 35.542773,
+        longitude: 139.786777,
+        line,
+      }),
+      createStation(9933609, {
+        name: '羽田空港第1ターミナル',
+        stationNumbers: [createStationNumber('MO', '10')],
+        groupId: 2700206,
+        latitude: 35.549163,
+        longitude: 139.784653,
+        line,
+      }),
+      createStation(9933610, {
+        name: '羽田空港第2ターミナル',
+        stationNumbers: [createStationNumber('MO', '11')],
+        groupId: 2700206,
+        latitude: 35.550734,
+        longitude: 139.787979,
+        line,
+      }),
+    ];
+    const stops = stations.map((station, i) => ({
+      stationId: station.id,
+      stationGroupId: station.groupId,
+      stopsHere: true,
+      cumulativeMinutes: i * 2,
+      departureCumulativeMinutes: i * 2 + 0.5,
+    }));
+    const stored = forward ? stations : stations.slice().reverse();
+    const service = getTimetableService(stops, stored, forward);
+    expect(
+      dropEitherJunctionStation(stored, forward ? 'INBOUND' : 'OUTBOUND')
+    ).toEqual(stored);
+    expect(service.visits).toEqual([[0], [1], [2]]);
+    expect(service.observedOriginIndex(stations[1])).toBe(1);
+    expect(buildLeg(stops, 1, () => 800, service)?.leg).toEqual({
+      fromId: 9933609,
+      toId: 9933610,
+      distanceM: 800,
+      etaSeconds: 90,
+      missingPairs: [],
+    });
+    expect(
+      isBeyondEtaProgress({
+        stations,
+        anchorStationId: 9933608,
+        targetStationId: 9933608,
+        toleranceStations: 1,
+        latitude: 35.550734,
+        longitude: 139.787979,
+      })
+    ).toBe(true);
+  }
+);
+
+it('天王寺の2回の訪問を時刻表と選択路線で一致する駅IDから特定する', () => {
+  const platform = {
+    name: '天王寺',
+    groupId: 1160719,
+    latitude: 34.647243,
+    longitude: 135.514124,
+  };
+  const stations = [
+    createStation(1162301, platform),
+    createStation(1162302),
+    createStation(1162601, platform),
+  ];
+  const stops = stations.map((s) => ({
+    stationId: s.id,
+    stationGroupId: s.groupId,
+    stopsHere: true,
+  }));
+  const service = getTimetableService(stops, stations, true);
+  expect(service.observedOriginIndex(stations[0])).toBe(0);
+  expect(service.observedOriginIndex(stations[2])).toBe(2);
+  expect(buildLeg(stops, 0, () => 1000, service)?.leg.toId).toBe(1162302);
 });

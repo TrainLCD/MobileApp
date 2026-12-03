@@ -2,9 +2,31 @@ import type { Station } from '~/@types/graphql';
 import { physicalVisitIndices } from '~/lib/imuShadow';
 import { memoizeWeak } from './memoizeLastCalls';
 
+// A station group can include two scheduled stops on the same line (Haneda T1/T2).
+// Through-service junctions can have different IDs and platform coordinates.
+export const distinctStopsOnLine = (a: Station, b: Station) =>
+  a.id != null &&
+  b.id != null &&
+  a.id !== b.id &&
+  a.line?.id != null &&
+  a.line.id === b.line?.id &&
+  !!a.name &&
+  !!b.name &&
+  a.name !== b.name &&
+  a.stationNumbers?.some(
+    (first) =>
+      first.stationNumber &&
+      b.stationNumbers?.some(
+        (second) =>
+          second.lineSymbol === first.lineSymbol &&
+          second.stationNumber &&
+          second.stationNumber !== first.stationNumber
+      )
+  ) === true;
+
 export const sameStop = (a: Station, b: Station) =>
   (a.id != null && a.id === b.id) ||
-  (a.groupId != null && a.groupId === b.groupId);
+  (a.groupId != null && a.groupId === b.groupId && !distinctStopsOnLine(a, b));
 
 export const stationVisitIndices = memoizeWeak((stations: Station[]) =>
   physicalVisitIndices(stations, sameStop)

@@ -12,6 +12,7 @@ import {
 import getIsPass from '../utils/isPass';
 import { memoizeLastCalls } from '../utils/memoizeLastCalls';
 import { stationOnObservationDay } from '../utils/stationOnObservationDay';
+import { sameStop } from '../utils/stationVisits';
 
 // 進行方向に 1 つ先の駅。INBOUND は配列順、OUTBOUND は配列の逆順に進む
 const getStationAhead = (
@@ -43,9 +44,7 @@ const findBasicCurrentStation = memoizeLastCalls(
     const resolveJunction = (index: number): Station => {
       const s = stations[index];
       const ahead = getStationAhead(stations, index, selectedDirection);
-      return ahead && s.groupId != null && ahead.groupId === s.groupId
-        ? ahead
-        : s;
+      return ahead && s.groupId != null && sameStop(s, ahead) ? ahead : s;
     };
     let groupMatchIndex = -1;
     for (let i = 0; i < stations.length; i++) {
