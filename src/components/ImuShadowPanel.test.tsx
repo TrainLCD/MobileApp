@@ -3,7 +3,7 @@ import * as Battery from 'expo-battery';
 import type { DeviceMotionMeasurement } from 'expo-sensors';
 import { createStore, Provider } from 'jotai';
 import { AppState, Platform } from 'react-native';
-import { type Station, TransportType } from '~/@types/graphql';
+import { type Station, StopCondition, TransportType } from '~/@types/graphql';
 import type { RouteStop } from '~/lib/imuShadow';
 import { getLastImuShadowRecording } from '~/lib/imuShadowRecording';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
@@ -65,6 +65,7 @@ jest.mock('~/components/Typography', () => ({
 }));
 jest.mock('~/hooks/useEstimateArrivalTimesRoute', () => ({
   useEstimateArrivalTimesRoute: () => ({
+    travelsInStoredOrder: true,
     route: {
       id: 1,
       stops: mockRouteStops ?? [
@@ -642,9 +643,14 @@ test('export after terminal auto-stop waits for the final battery sample', async
   }
 });
 
-test.each([1, 2, 3])(
-  'circular route only auto-starts at the unambiguous intermediate station: %s',
-  async (stationId) => {
+test.each([
+  [1, false],
+  [2, false],
+  [3, false],
+  [1, true],
+] as const)(
+  'circular route only auto-starts at the unambiguous intermediate station: %s (return passes: %s)',
+  async (stationId, returnPass) => {
     const originalState = AppState.currentState;
     AppState.currentState = 'active';
     mockReceive = undefined;
@@ -671,6 +677,18 @@ test.each([1, 2, 3])(
       },
     ];
     const store = createStore();
+    if (returnPass) {
+      // A pass at the same platform later in the service still makes GPS ambiguous.
+      mockRouteStops.push({
+        stationId: 4,
+        stationGroupId: 40,
+        stopsHere: true,
+        cumulativeMinutes: 3,
+      });
+      store.set(stationsAtom, [
+        { id: 3, groupId: 10, stopCondition: StopCondition.Not } as Station,
+      ]);
+    }
     store.set(stationAtom, {
       id: stationId,
       groupId: stationId === 2 ? 20 : 10,

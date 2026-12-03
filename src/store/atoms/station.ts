@@ -76,7 +76,12 @@ export const holdingGpsRecoveryAtom = atom((get) => {
     return false;
   const fix = get(locationAtom);
   if (!fix) return false;
-  return wouldUndoGpsRecovery(fix, get(stationsAtom), recovery);
+  return wouldUndoGpsRecovery(
+    fix,
+    get(stationsAtom),
+    recovery,
+    get(stationAtom)
+  );
 });
 
 // During a rollback hold the display uses the last fix used by station guidance.
@@ -172,6 +177,7 @@ export const showImuDepartureAtom = atom(
     {
       leg,
       originGroupId,
+      targetVisit,
       etaDeparture,
       etaRoute,
       stations,
@@ -180,6 +186,7 @@ export const showImuDepartureAtom = atom(
     }: {
       leg: Leg;
       originGroupId?: number | null;
+      targetVisit?: Station;
       etaDeparture?: ImuEtaDeparture;
       etaRoute?: ImuLegContext['etaRoute'];
       stations: Station[];
@@ -189,10 +196,14 @@ export const showImuDepartureAtom = atom(
   ) => {
     const origin = get(stationAtom);
     const currentStations = get(stationsAtom);
+    const eligible = (station: Station) =>
+      targetVisit
+        ? sameRouteStation(station, targetVisit)
+        : !getIsPass(station);
     const target =
-      currentStations.find((s) => s.id === leg.toId) ??
+      currentStations.find((s) => s.id === leg.toId && eligible(s)) ??
       currentStations.find(
-        (s) => s.id != null && leg.toAliases?.includes(s.id)
+        (s) => s.id != null && leg.toAliases?.includes(s.id) && eligible(s)
       );
     if (
       (!get(arrivedAtom) && etaDeparture == null) ||

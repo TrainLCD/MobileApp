@@ -25,6 +25,7 @@ import {
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
 import { stationForHeaderAtom } from '~/store/atoms/navigation';
 import stationState, {
+  activeImuDepartureAtom,
   arrivedAtom,
   displayApproachingAtom,
   displayArrivedAtom,
@@ -89,11 +90,12 @@ it.each([
   { recording: true, hasRoute: false },
   { recording: false, hasRoute: true, gap: true },
   { recording: false, hasRoute: true, viaPass: true },
+  { recording: false, hasRoute: true, repeatedTarget: true },
   { recording: false, hasRoute: true, heldStop: true },
   { recording: true, hasRoute: true, heldStop: true },
 ])(
   'uses guarded motion in station guidance (recording=$recording, ETA route=$hasRoute)',
-  async ({ recording, hasRoute, gap, heldStop, viaPass }) => {
+  async ({ recording, hasRoute, gap, heldStop, viaPass, repeatedTarget }) => {
     const stops = [101, 102, 103].map(
       (id) => ({ id, line: { transportType: TransportType.Rail } }) as Station
     );
@@ -109,6 +111,16 @@ it.each([
       cumulativeMinutes: i,
       departureCumulativeMinutes: i,
     }));
+    const laterTarget = {
+      ...stops[1],
+      stopCondition: StopCondition.PartialStop,
+    };
+    if (repeatedTarget)
+      mockRoute.stops.push({
+        stationId: laterTarget.id,
+        stopsHere: true,
+        cumulativeMinutes: 3,
+      });
     const pass = { ...stops[0], id: 104, stopCondition: StopCondition.Not };
     if (viaPass) {
       mockRoute.stops.splice(1, 0, {
@@ -123,11 +135,15 @@ it.each([
     store.set(imuRecordingActiveAtom, recording);
     store.set(
       stationsAtom,
-      viaPass ? [stops[0], pass, ...stops.slice(1)] : stops
+      repeatedTarget
+        ? [laterTarget, ...stops.slice().reverse()]
+        : viaPass
+          ? [stops[0], pass, ...stops.slice(1)]
+          : stops
     );
     store.set(stationAtom, stops[0]);
     store.set(selectedBoundAtom, stops[2]);
-    store.set(selectedDirectionAtom, 'INBOUND');
+    store.set(selectedDirectionAtom, repeatedTarget ? 'OUTBOUND' : 'INBOUND');
     if (recording)
       store.set(recordedRidePhaseAtom, { phase: 'running', timeMs: 1000 });
     const previous = AppState.currentState;
@@ -178,6 +194,10 @@ it.each([
         await send('running', 1000);
       }
       expect(store.get(displayArrivedAtom)).toBe(false);
+      if (repeatedTarget) {
+        expect(store.get(activeImuDepartureAtom)?.target).toBe(stops[1]);
+        return;
+      }
       await send('stop', 5000);
       expect(store.get(stationAtom)).toBe(stops[0]);
       expect(view.toJSON()).toBeNull();

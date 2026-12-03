@@ -12,7 +12,9 @@ import {
   type Estimate,
   ImuShadowEstimator,
   MAX_GAP_SECONDS,
+  physicalVisitIndices,
   type RouteStop,
+  samePhysicalStop,
 } from '~/lib/imuShadow';
 import {
   getLastImuShadowRecording,
@@ -61,7 +63,7 @@ import {
 import { isJapanese } from '~/translation';
 import { getEtaPhaseNow } from '~/utils/etaPhaseNow';
 import { exportImuShadow } from '~/utils/exportImuShadow';
-import { getTimetableStopMatcher } from '~/utils/isPass';
+import { getTimetableService } from '~/utils/isPass';
 
 type Subscription = { remove(): void };
 const MAX_DURATION_MS = 30 * 60 * 1000;
@@ -301,41 +303,36 @@ export const ImuShadowPanel = () => {
     setStartIndex(null);
   }, [routeKey, autoMode, focused]);
 
-  const servesStop = getTimetableStopMatcher(
+  const { servesStop } = getTimetableService(
     stops,
     stations,
     travelsInStoredOrder
   );
-  const physicalStops = stops.flatMap((s, index) => {
-    const prev = stops[index - 1];
-    if (
-      s.stopsHere !== true ||
-      s.stationId == null ||
-      !servesStop(s, index) ||
-      (prev?.stopsHere === true &&
-        servesStop(prev, index - 1) &&
-        (s.stationId === prev.stationId ||
-          (s.stationGroupId != null &&
-            s.stationGroupId === prev.stationGroupId)))
-    ) {
-      return [];
-    }
-    return [index];
+  const visits = physicalVisitIndices(stops, samePhysicalStop);
+  const servedVisits = visits.flatMap((visit) => {
+    const first = visit.find(
+      (i) =>
+        stops[i].stationId != null &&
+        stops[i].stopsHere === true &&
+        servesStop(stops[i], i)
+    );
+    return first == null ? [] : [first];
   });
-  const availableStarts = physicalStops.slice(0, -1);
-  // The current station may use the outgoing line's ID at a junction.
-  // Only a unique matching physical stop can start an automatic recording.
+  const availableStarts = servedVisits.slice(0, -1);
+  // A pass at one visit cannot identify a later served visit at the same platform.
   const findAutoStartIndex = (station: typeof currentStation) => {
-    const matches = physicalStops.filter((index) => {
-      const stop = stops[index];
-      return (
-        stop.stationId === station?.id ||
-        (stop.stationGroupId != null &&
-          stop.stationGroupId === station?.groupId)
-      );
-    });
-    return matches.length === 1 && availableStarts.includes(matches[0])
-      ? matches[0]
+    if (!station) return null;
+    const matches = visits.filter((visit) =>
+      visit.some((i) => {
+        const stop = stops[i];
+        return (
+          (station.id != null && stop.stationId === station.id) ||
+          (station.groupId != null && stop.stationGroupId === station.groupId)
+        );
+      })
+    );
+    return matches.length === 1
+      ? (matches[0].find((i) => availableStarts.includes(i)) ?? null)
       : null;
   };
   const autoStartIndex = findAutoStartIndex(currentStation);
@@ -358,7 +355,8 @@ export const ImuShadowPanel = () => {
       recording.stops,
       index,
       getTrackDistance,
-      getTimetableStopMatcher(recording.stops, stations, travelsInStoredOrder)
+      getTimetableService(recording.stops, stations, travelsInStoredOrder)
+        .servesStop
     );
     if (!result) {
       return false;
@@ -505,6 +503,11 @@ export const ImuShadowPanel = () => {
       store.set(showImuDepartureAtom, {
         leg,
         originGroupId: origin?.stationGroupId,
+        targetVisit: getTimetableService(
+          recording.stops,
+          stations,
+          travelsInStoredOrder
+        ).stationAt(nextIndexRef.current),
         stations,
         bound,
         direction,

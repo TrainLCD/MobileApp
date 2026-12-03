@@ -16,29 +16,53 @@ export type Leg = {
   missingPairs: [number | null, number | null][];
 };
 
-const samePhysicalStop = (a: RouteStop, b: RouteStop): boolean =>
+export const samePhysicalStop = (a: RouteStop, b: RouteStop): boolean =>
   (a.stationId != null && a.stationId === b.stationId) ||
   (a.stationGroupId != null && a.stationGroupId === b.stationGroupId);
 
-/** Consecutive rows for a junction are one visit. A later visit is ambiguous. */
+/** Adjacent junction rows describe one visit, even when a later train returns here. */
+export const physicalVisitIndices = <T>(
+  rows: readonly T[],
+  sameStation: (a: T, b: T) => boolean
+): number[][] => {
+  const visits: number[][] = [];
+  let visit: number[] = [];
+  for (const [index, row] of rows.entries()) {
+    if (!index || !sameStation(rows[index - 1], row)) {
+      visit = [];
+      visits.push(visit);
+    }
+    visit.push(index);
+  }
+  return visits;
+};
+
 export const findImuOriginIndex = (
   stops: readonly RouteStop[],
   id: number,
-  groupId?: number | null
+  groupId?: number | null,
+  servesStop?: (stop: RouteStop, index: number) => boolean
 ): number | null => {
-  const exact = new Set<number>();
-  const groups = new Set<number>();
-  let firstStop = -1;
-  for (const [index, stop] of stops.entries()) {
-    if (!index || !samePhysicalStop(stops[index - 1], stop)) firstStop = -1;
-    if (!stop.stopsHere || stop.stationId == null) continue;
-    if (firstStop < 0) firstStop = index;
-    if (stop.stationId === id) exact.add(firstStop);
-    if (groupId != null && stop.stationGroupId === groupId)
-      groups.add(firstStop);
-  }
-  const matches = exact.size ? exact : groups;
-  return matches.size === 1 ? [...matches][0] : null;
+  const visits = physicalVisitIndices(stops, samePhysicalStop);
+  const exact = visits.filter((visit) =>
+    visit.some((i) => stops[i].stationId === id)
+  );
+  const matches = exact.length
+    ? exact
+    : visits.filter(
+        (visit) =>
+          groupId != null &&
+          visit.some((i) => stops[i].stationGroupId === groupId)
+      );
+  if (matches.length !== 1) return null;
+  return (
+    matches[0].find(
+      (i) =>
+        stops[i].stationId != null &&
+        stops[i].stopsHere &&
+        (servesStop?.(stops[i], i) ?? true)
+    ) ?? null
+  );
 };
 
 // Only consecutive junction aliases belong to this visit. A later return to

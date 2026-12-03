@@ -17,7 +17,7 @@ import {
   stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
-import { getTimetableStopMatcher } from '~/utils/isPass';
+import { getTimetableService } from '~/utils/isPass';
 import { createStation } from '~/utils/test/factories';
 import { useDisplayNextStation } from './useDisplayNextStation';
 import { useEtaAnchor } from './useEtaAnchor';
@@ -36,6 +36,7 @@ const setup = ({
   viaHolidayStop = false,
   repeatedStop = false,
   returnServed = false,
+  duplicateTransfer = false,
   viaPass = false,
   loop = false,
   stopCondition = StopCondition.All,
@@ -102,6 +103,7 @@ const setup = ({
     stopsHere: true,
     cumulativeMinutes: seconds / 60,
   }));
+  if (duplicateTransfer) stops.push({ ...stops[stops.length - 1] });
   const store = createStore();
   store.set(stationsAtom, stations);
   store.set(stationAtom, kasugacho);
@@ -122,7 +124,7 @@ const setup = ({
     etaDeparture: { observedAtMs: departureTime, clockMs: 0 },
     etaRoute: {
       stops,
-      servesStop: getTimetableStopMatcher(stops, stations, false),
+      servesStop: getTimetableService(stops, stations, false).servesStop,
       targetIndex: timetable.findIndex(({ station }) => station === toshimaen),
     },
   });
@@ -394,15 +396,19 @@ it('同じ駅IDの別の訪問が休日停車でも手前の毎日停車する�
   expect(store.get(stationAtom)).toBe(kasugacho);
 });
 
-it('休日だけの停車を通過する平日は、同じ駅に毎日停車する帰路と区別する', () => {
-  jest.setSystemTime(new Date('2026-12-03T09:00:00Z'));
-  const { store, receive, departureTime, nerima } = setup({
-    repeatedStop: true,
-    returnServed: true,
-  });
-  receive(35.00168, 1414, departureTime + 220_000);
-  expect(store.get(stationAtom)).toBe(nerima);
-});
+it.each([false, true])(
+  '平日の通過と同じ駅での帰路の停車を区別する（接続駅重複 %s）',
+  (duplicateTransfer) => {
+    jest.setSystemTime(new Date('2026-12-03T09:00:00Z'));
+    const { store, receive, departureTime, nerima } = setup({
+      repeatedStop: true,
+      returnServed: true,
+      duplicateTransfer,
+    });
+    receive(35.00168, 1414, departureTime + 220_000);
+    expect(store.get(stationAtom)).toBe(nerima);
+  }
+);
 
 it('復帰後に通過駅まで進んでもヘッダーを取りこぼした駅へ戻さない', () => {
   const { store, receive, departureTime, nerima } = setup({ viaPass: true });
@@ -413,6 +419,12 @@ it('復帰後に通過駅まで進んでもヘッダーを取りこぼした駅�
   receive(35.00635, 1414, departureTime + 340_000);
   expect(store.get(stationAtom)?.id).toBe(38);
   expect(store.get(stationForHeaderAtom)).toBe(nerima);
+  const anchor = store.get(etaAnchorAtom);
+  receive(35, 1414, departureTime + 360_000);
+  expect(store.get(stationAtom)?.id).toBe(38);
+  expect(store.get(etaAnchorAtom)).toEqual(anchor);
+  receive(35, 30, departureTime + 380_000);
+  expect(store.get(stationAtom)).toBe(nerima);
 });
 
 it('環状線で後ろの駅を示す測位を保留した間も、接近表示に前方の駅を出す', () => {

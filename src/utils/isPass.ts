@@ -1,5 +1,9 @@
 import { type Station, StopCondition } from '~/@types/graphql';
-import type { RouteStop } from '~/lib/imuShadow';
+import {
+  physicalVisitIndices,
+  type RouteStop,
+  samePhysicalStop,
+} from '~/lib/imuShadow';
 import { getIsHoliday } from './isHoliday';
 import { memoizeLastCalls } from './memoizeLastCalls';
 
@@ -31,40 +35,70 @@ export const getIsPassFromStopCondition = (
   }
 };
 
-// ETA rows follow travel order. The station list may run in the opposite
-// direction, and each occurrence of an ID can have its own stop condition.
-export const getTimetableStopMatcher = memoizeLastCalls(
+// For each line-specific ID, remember which physical visit each row belongs to.
+const indexVisits = <T>(
+  rows: readonly T[],
+  visits: number[][],
+  getId: (row: T) => number | null | undefined
+) => {
+  const byId = new Map<number, number[][]>();
+  const ordinal: number[] = [];
+  for (const visit of visits) {
+    const ids = new Set(visit.map((i) => getId(rows[i])));
+    for (const id of ids) {
+      if (id == null) continue;
+      const previous = byId.get(id) ?? [];
+      const indices = visit.filter((i) => getId(rows[i]) === id);
+      for (const i of indices) ordinal[i] = previous.length;
+      previous.push(indices);
+      byId.set(id, previous);
+    }
+  }
+  return { byId, ordinal };
+};
+
+// Consecutive transfer rows can be collapsed in the app but retained by ETA.
+// Compare visits in travel order, evaluating the stop condition on each use.
+export const getTimetableService = memoizeLastCalls(
   (
     stops: readonly RouteStop[],
     stations: Station[],
     travelsInStoredOrder: boolean
   ) => {
-    const rows = new Map<number, Station[]>();
-    for (const station of stations) {
-      if (station.id == null) continue;
-      const visits = rows.get(station.id);
-      if (visits) visits.push(station);
-      else rows.set(station.id, [station]);
-    }
-    const counts = new Map<number, number>();
-    const occurrences = stops.map(({ stationId }) => {
-      if (stationId == null) return 0;
-      const index = counts.get(stationId) ?? 0;
-      counts.set(stationId, index + 1);
-      return index;
+    const timetable = indexVisits(
+      stops,
+      physicalVisitIndices(stops, samePhysicalStop),
+      (stop) => stop.stationId
+    );
+    const route = indexVisits(
+      stations,
+      physicalVisitIndices(
+        stations,
+        (a, b) =>
+          (a.id != null && a.id === b.id) ||
+          (a.groupId != null && a.groupId === b.groupId)
+      ),
+      (station) => station.id
+    );
+    const candidates = stops.map((stop, index) => {
+      if (stop.stationId == null) return undefined;
+      const visits = route.byId.get(stop.stationId);
+      if (!visits) return undefined;
+      if (visits.length !== timetable.byId.get(stop.stationId)?.length)
+        return visits.flat();
+      const ordinal = timetable.ordinal[index];
+      return visits[
+        travelsInStoredOrder ? ordinal : visits.length - 1 - ordinal
+      ];
     });
-    return (stop: RouteStop, index: number) => {
-      if (stop.stationId == null) return true;
-      const visits = rows.get(stop.stationId);
-      if (!visits) return true;
-      if (visits.length !== counts.get(stop.stationId))
-        return !visits.every(getIsPass);
-      const occurrence = occurrences[index];
-      const station =
-        visits[
-          travelsInStoredOrder ? occurrence : visits.length - 1 - occurrence
-        ];
-      return !getIsPass(station);
+    const stationAt = (index: number) => {
+      const row = candidates[index]?.find((i) => !getIsPass(stations[i]));
+      return row == null ? undefined : stations[row];
+    };
+    return {
+      stationAt,
+      servesStop: (_stop: RouteStop, index: number) =>
+        candidates[index] == null || stationAt(index) != null,
     };
   }
 );

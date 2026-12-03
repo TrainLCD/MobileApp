@@ -36,11 +36,13 @@ export const lastGpsRecoveryAtom = atom<
 export const wouldUndoGpsRecovery = (
   fix: LocationObject,
   stations: Station[],
-  visit: RecoveredVisit
+  visit: RecoveredVisit,
+  current: Station | null
 ) => {
   const nearest: Station[] = [];
   let nearestDistance = Number.POSITIVE_INFINITY;
   let recoveredDistance = Number.POSITIVE_INFINITY;
+  let currentDistance = Number.POSITIVE_INFINITY;
   for (const station of stations) {
     const { latitude, longitude } = station;
     if (latitude == null || longitude == null) continue;
@@ -48,6 +50,8 @@ export const wouldUndoGpsRecovery = (
     if (sameStop(station, visit.arrived)) {
       recoveredDistance = Math.min(recoveredDistance, distance);
     }
+    if (current && sameStop(station, current))
+      currentDistance = Math.min(currentDistance, distance);
     if (distance < nearestDistance) {
       nearestDistance = distance;
       nearest.length = 0;
@@ -55,19 +59,35 @@ export const wouldUndoGpsRecovery = (
     if (distance === nearestDistance) nearest.push(station);
   }
   const accuracy = fix.coords.accuracy;
-  if (
-    accuracy != null &&
-    Number.isFinite(accuracy) &&
-    accuracy > 0 &&
-    Number.isFinite(recoveredDistance) &&
-    recoveredDistance > accuracy
-  )
-    return false;
-  return nearest.some(
-    (station) =>
-      !sameStop(station, visit.arrived) &&
-      !(visit.nextStation && sameStop(station, visit.nextStation)) &&
-      visit.stops.findIndex((stop) => matchesRouteStop(station, stop)) <
-        visit.index
-  );
+  const covers = (distance: number) =>
+    !(
+      accuracy != null &&
+      Number.isFinite(accuracy) &&
+      accuracy > 0 &&
+      Number.isFinite(distance) &&
+      distance > accuracy
+    );
+  // The GPS cursor can pass additional platforms before the next confirmed stop.
+  // Protect both the recovered stop and the newer cursor when a fix overlaps either.
+  const currentIndex =
+    current && !sameStop(current, visit.arrived)
+      ? visit.stops.findIndex(
+          (stop, i) => i > visit.index && matchesRouteStop(current, stop)
+        )
+      : -1;
+  return nearest.some((station) => {
+    if (visit.nextStation && sameStop(station, visit.nextStation)) return false;
+    const index = visit.stops.findIndex((stop) =>
+      matchesRouteStop(station, stop)
+    );
+    return (
+      (!sameStop(station, visit.arrived) &&
+        index < visit.index &&
+        covers(recoveredDistance)) ||
+      (current &&
+        !sameStop(station, current) &&
+        index < currentIndex &&
+        covers(currentDistance))
+    );
+  });
 };

@@ -53,7 +53,7 @@ import {
 } from '~/store/atoms/station';
 import { approachLeadMinutes } from '~/utils/etaFallback';
 import { isCanaryApp } from '~/utils/isDevApp';
-import { getTimetableStopMatcher } from '~/utils/isPass';
+import { getTimetableService } from '~/utils/isPass';
 import { monotonicNow } from '~/utils/monotonicNow';
 
 const observeDeparture = (sensorMs: number) => ({
@@ -174,17 +174,18 @@ export const DevImuArrival = () => {
     let leg: Leg | undefined;
     let etaRoute: ImuLegContext['etaRoute'];
     if (route?.stops) {
-      const startIndex = findImuOriginIndex(
-        route.stops,
-        origin.id,
-        origin.groupId
-      );
-      if (startIndex == null) return;
-      const servesStop = getTimetableStopMatcher(
+      const { servesStop } = getTimetableService(
         route.stops,
         stations,
         travelsInStoredOrder
       );
+      const startIndex = findImuOriginIndex(
+        route.stops,
+        origin.id,
+        origin.groupId,
+        servesStop
+      );
+      if (startIndex == null) return;
       const segment = buildLeg(
         route.stops,
         startIndex,
@@ -254,6 +255,7 @@ export const DevImuArrival = () => {
         store.set(showImuDepartureAtom, {
           leg,
           originGroupId: origin.groupId,
+          targetVisit: target,
           etaRoute,
           etaDeparture:
             isCanaryApp && leg.etaSeconds != null
