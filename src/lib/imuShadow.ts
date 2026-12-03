@@ -7,45 +7,169 @@ export type RouteStop = {
   cumulativeMinutes?: number | null;
   departureCumulativeMinutes?: number | null;
 };
+type TimetableService = {
+  visits?: number[][];
+  platformIds?: readonly (readonly number[] | undefined)[];
+  servesStop: (stop: RouteStop, index: number) => boolean;
+  servedIdsAt?: (index: number) => readonly number[];
+};
 export type Leg = {
   fromId: number;
   toId: number;
   toAliases?: number[];
+  /** Served platform IDs when route aliases also include passing platforms. */
+  gpsTargetIds?: number[];
   distanceM: number | null;
   etaSeconds: number | null;
   missingPairs: [number | null, number | null][];
 };
 
-const samePhysicalStop = (a: RouteStop, b: RouteStop): boolean =>
+export const samePhysicalStop = (a: RouteStop, b: RouteStop): boolean =>
   (a.stationId != null && a.stationId === b.stationId) ||
   (a.stationGroupId != null && a.stationGroupId === b.stationGroupId);
 
-/** Consecutive rows for a junction are one visit. A later visit is ambiguous. */
+/** Adjacent junction rows describe one visit, even when a later train returns here. */
+export const physicalVisitIndices = <T>(
+  rows: readonly T[],
+  sameStation: (a: T, b: T) => boolean
+): number[][] => {
+  const visits: number[][] = [];
+  let visit: number[] = [];
+  for (const [index, row] of rows.entries()) {
+    if (!index || !sameStation(rows[index - 1], row)) {
+      visit = [];
+      visits.push(visit);
+    }
+    visit.push(index);
+  }
+  return visits;
+};
+
+/** Keep the visit endpoints and each platform's own transfer time.
+ * When the service passes a timetable stop, remove its dwell from subsequent times.
+ */
+export const getVisitTimings = (
+  stops: readonly RouteStop[],
+  visits: readonly number[][],
+  servesStop?: (stop: RouteStop, index: number) => boolean
+) => {
+  const timings: {
+    cumulativeMinutes: number | null;
+    departureCumulativeMinutes: number | null;
+    platformArrivalMinutes: number | null;
+    platformDepartureMinutes: number | null;
+  }[] = [];
+  let skippedMinutes = 0;
+  for (const visit of visits) {
+    let arrival: number | undefined;
+    let servedArrival: number | undefined;
+    let scheduledArrival: number | undefined;
+    let scheduledDeparture: number | undefined;
+    let served = false;
+    let departure: number | undefined;
+    for (const i of visit) {
+      const row = stops[i];
+      arrival ??= row.cumulativeMinutes ?? undefined;
+      if (row.stopsHere) {
+        scheduledArrival ??= row.cumulativeMinutes ?? undefined;
+        scheduledDeparture =
+          row.departureCumulativeMinutes ?? scheduledDeparture;
+        if (servesStop?.(row, i) ?? true) {
+          served = true;
+          servedArrival ??= row.cumulativeMinutes ?? undefined;
+        }
+      }
+      if (row.departureCumulativeMinutes != null)
+        departure = row.departureCumulativeMinutes;
+    }
+    arrival = servedArrival ?? arrival;
+    const times = {
+      cumulativeMinutes: arrival == null ? null : arrival - skippedMinutes,
+      departureCumulativeMinutes:
+        departure == null ? null : departure - skippedMinutes,
+    };
+    for (const i of visit) {
+      const row = stops[i];
+      const platformArrival = row.cumulativeMinutes ?? arrival;
+      const platformDeparture =
+        row.departureCumulativeMinutes ?? platformArrival;
+      timings[i] = {
+        ...times,
+        platformArrivalMinutes:
+          platformArrival == null ? null : platformArrival - skippedMinutes,
+        platformDepartureMinutes:
+          platformDeparture == null ? null : platformDeparture - skippedMinutes,
+      };
+    }
+    if (!served && scheduledArrival != null && scheduledDeparture != null) {
+      const dwell = scheduledDeparture - scheduledArrival;
+      if (Number.isFinite(dwell) && dwell > 0) skippedMinutes += dwell;
+    }
+  }
+  return timings;
+};
+
 export const findImuOriginIndex = (
   stops: readonly RouteStop[],
-  id: number,
-  groupId?: number | null
+  id: number | null | undefined,
+  groupId?: number | null,
+  service?: TimetableService,
+  matchesObservedRow?: (index: number) => boolean
 ): number | null => {
-  const exact = new Set<number>();
-  const groups = new Set<number>();
-  let firstStop = -1;
-  for (const [index, stop] of stops.entries()) {
-    if (!index || !samePhysicalStop(stops[index - 1], stop)) firstStop = -1;
-    if (!stop.stopsHere || stop.stationId == null) continue;
-    if (firstStop < 0) firstStop = index;
-    if (stop.stationId === id) exact.add(firstStop);
-    if (groupId != null && stop.stationGroupId === groupId)
-      groups.add(firstStop);
-  }
-  const matches = exact.size ? exact : groups;
-  return matches.size === 1 ? [...matches][0] : null;
+  const visits =
+    service?.visits ?? physicalVisitIndices(stops, samePhysicalStop);
+  const exact = visits.filter((visit) =>
+    visit.some((i) =>
+      matchesObservedRow
+        ? matchesObservedRow(i)
+        : id != null &&
+          (service?.platformIds?.[i]?.includes(id) ?? stops[i].stationId === id)
+    )
+  );
+  const matches =
+    matchesObservedRow || exact.length
+      ? exact
+      : visits.filter(
+          (visit) =>
+            groupId != null &&
+            visit.some((i) => stops[i].stationGroupId === groupId)
+        );
+  if (matches.length !== 1) return null;
+  return (
+    matches[0].find(
+      (i) =>
+        stops[i].stationId != null &&
+        stops[i].stopsHere &&
+        (service?.servesStop(stops[i], i) ?? true)
+    ) ?? null
+  );
+};
+
+// Only consecutive junction aliases belong to this visit. A later return to
+// the same platform is a new visit, even when only passing stations intervene.
+export const nextScheduledVisit = (
+  stops: readonly RouteStop[],
+  fromIndex: number,
+  servesStop: ((stop: RouteStop, index: number) => boolean) | undefined,
+  visits: number[][]
+) => {
+  const departureIndex =
+    visits.find((rows) => rows.includes(fromIndex))?.at(-1) ?? fromIndex;
+  const nextIndex = stops.findIndex(
+    (stop, index) =>
+      index > departureIndex &&
+      stop.stopsHere === true &&
+      (servesStop?.(stop, index) ?? true)
+  );
+  return { departureIndex, nextIndex };
 };
 
 /** Use ETA's direction-ordered, unfiltered stops, including passing stations. */
 export const buildLeg = (
   stops: readonly RouteStop[],
   fromIndex: number,
-  getDistance: (a: number, b: number) => number | null
+  getDistance: (a: number, b: number) => number | null,
+  service?: TimetableService
 ): { leg: Leg; nextIndex: number } | null => {
   const from = stops[fromIndex];
   if (from?.stationId == null || from.stopsHere !== true) {
@@ -53,15 +177,13 @@ export const buildLeg = (
   }
   // A through-service or connected route can list both line-specific IDs of a
   // junction. The outgoing row owns the departure ETA and the next track pair.
-  let departureIndex = fromIndex;
-  while (
-    departureIndex + 1 < stops.length &&
-    samePhysicalStop(stops[departureIndex], stops[departureIndex + 1])
-  ) {
-    departureIndex += 1;
-  }
-  const nextIndex = stops.findIndex(
-    (stop, i) => i > departureIndex && stop.stopsHere === true
+  const visits =
+    service?.visits ?? physicalVisitIndices(stops, samePhysicalStop);
+  const { departureIndex, nextIndex } = nextScheduledVisit(
+    stops,
+    fromIndex,
+    service?.servesStop,
+    visits
   );
   const to = stops[nextIndex];
   if (to?.stationId == null) {
@@ -69,10 +191,9 @@ export const buildLeg = (
   }
   const missingPairs: Leg['missingPairs'] = [];
   let sum = 0;
-  for (let i = departureIndex + 1; i <= nextIndex; i += 1) {
-    if (samePhysicalStop(stops[i - 1], stops[i])) {
-      continue;
-    }
+  for (const [i] of visits) {
+    if (i <= departureIndex) continue;
+    if (i > nextIndex) break;
     const a = stops[i - 1].stationId ?? null;
     const b = stops[i].stationId ?? null;
     const d = a != null && b != null ? getDistance(a, b) : null;
@@ -82,28 +203,38 @@ export const buildLeg = (
       sum += d;
     }
   }
-  const departure = stops[departureIndex];
+  const timings = getVisitTimings(
+    stops,
+    visits,
+    service && ((stop, i) => i === fromIndex || service.servesStop(stop, i))
+  );
+  const departure = timings[departureIndex].departureCumulativeMinutes;
+  const arrival = timings[nextIndex].cumulativeMinutes;
   const minutes =
-    to.cumulativeMinutes != null && departure.departureCumulativeMinutes != null
-      ? to.cumulativeMinutes - departure.departureCumulativeMinutes
-      : null;
-  const toAliases: number[] = [];
-  for (
-    let i = nextIndex + 1;
-    i < stops.length && samePhysicalStop(to, stops[i]);
-    i += 1
-  ) {
-    const id = stops[i].stationId;
-    if (id != null && id !== to.stationId && !toAliases.includes(id)) {
-      toAliases.push(id);
-    }
+    arrival != null && departure != null ? arrival - departure : null;
+  const aliases = new Set<number>();
+  const gpsTargetIds = new Set<number>();
+  for (const i of visits.find((rows) => rows.includes(nextIndex)) ?? []) {
+    const stop = stops[i];
+    if (stop.stationId != null) aliases.add(stop.stationId);
+    const servedIds = service?.servedIdsAt?.(i) ?? [];
+    for (const id of servedIds) aliases.add(id);
+    if (!stop.stopsHere || (service && !service.servesStop(stop, i))) continue;
+    if (servedIds.length) {
+      for (const id of servedIds) gpsTargetIds.add(id);
+    } else if (stop.stationId != null) gpsTargetIds.add(stop.stationId);
   }
+  aliases.delete(to.stationId);
+  const toAliases = [...aliases];
   return {
     nextIndex,
     leg: {
       fromId: from.stationId,
       toId: to.stationId,
       ...(toAliases.length ? { toAliases } : {}),
+      ...(gpsTargetIds.size < 1 + toAliases.length
+        ? { gpsTargetIds: [...gpsTargetIds] }
+        : {}),
       distanceM: missingPairs.length === 0 && sum > 0 ? sum : null,
       etaSeconds:
         minutes != null && Number.isFinite(minutes) && minutes > 0

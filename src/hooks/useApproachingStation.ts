@@ -5,13 +5,16 @@ import type { Station } from '~/@types/graphql';
 import type { LineDirection } from '~/models/Bound';
 import { locationAtom } from '~/store/atoms/location';
 import getCurrentStationIndex from '~/utils/currentStationIndex';
+import { localDayStart } from '~/utils/isHoliday';
 import { memoizeLastCalls, memoizeWeak } from '~/utils/memoizeLastCalls';
 import {
+  heldApproachLocationAtom,
   selectedDirectionAtom,
   stationAtom,
   stationsAtom,
 } from '../store/atoms/station';
 import getIsPass from '../utils/isPass';
+import { stationOnObservationDay } from '../utils/stationOnObservationDay';
 import { useLoopLine } from './useLoopLine';
 import { useNextStation } from './useNextStation';
 
@@ -28,11 +31,12 @@ const getValidStops = memoizeLastCalls(
   (
     stations: Station[],
     departedStationId: number | null | undefined,
-    departedStationGroupId: number | null | undefined
+    departedStationGroupId: number | null | undefined,
+    day: number
   ): Station[] =>
     stations.filter(
       (s) =>
-        !getIsPass(s) &&
+        !getIsPass(s, day) &&
         s.latitude != null &&
         s.longitude != null &&
         s.id !== departedStationId &&
@@ -162,7 +166,9 @@ const isBehindDepartedStation = memoizeLastCalls(
  * 「まもなく」表示・接近判定の双方を現在地に追従させ、ずれを自己修復する。
  */
 export const useApproachingStation = (): Station | undefined => {
-  const location = useAtomValue(locationAtom);
+  const currentLocation = useAtomValue(locationAtom);
+  const heldLocation = useAtomValue(heldApproachLocationAtom);
+  const location = heldLocation ?? currentLocation;
   const stations = useAtomValue(stationsAtom);
   const departedStation = useAtomValue(stationAtom);
   const direction = useAtomValue(selectedDirectionAtom);
@@ -170,10 +176,12 @@ export const useApproachingStation = (): Station | undefined => {
   const latitude = location?.coords.latitude;
   const longitude = location?.coords.longitude;
 
+  const day = localDayStart(location?.timestamp);
   const validStops = getValidStops(
     stations,
     departedStation?.id,
-    departedStation?.groupId
+    departedStation?.groupId,
+    day
   );
   const stopCoordinates = getStopCoordinates(validStops);
   const nearestStop = computeNearestStop(
@@ -184,12 +192,13 @@ export const useApproachingStation = (): Station | undefined => {
   );
 
   // 最寄り停車駅を起点とした進行方向側の次の停車駅
-  const nextOfNearestStop = useNextStation(true, nearestStop);
+  const nextOfNearestStop = useNextStation(true, nearestStop, day);
   // 発車駅を起点とした次の停車駅。発車直後に発車駅自身が接近駅へ再選択された
   // ときのフォールバック先(=本来向かっている次の停車駅)に使う。
   const nextOfDepartedStation = useNextStation(
     true,
-    departedStation ?? undefined
+    departedStation ?? undefined,
+    day
   );
 
   const candidate = resolveApproachingStation(
@@ -201,14 +210,13 @@ export const useApproachingStation = (): Station | undefined => {
     departedStation?.id,
     departedStation?.groupId
   );
-  if (
+  const resolved =
     candidate &&
     departedStation &&
     direction &&
     !isLoopLine &&
     isBehindDepartedStation(stations, departedStation, candidate, direction)
-  ) {
-    return nextOfDepartedStation;
-  }
-  return candidate;
+      ? nextOfDepartedStation
+      : candidate;
+  return resolved ? stationOnObservationDay(resolved, day) : undefined;
 };

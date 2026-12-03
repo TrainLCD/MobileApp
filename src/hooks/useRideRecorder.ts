@@ -15,8 +15,8 @@ import {
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import {
   arrivedAtom,
+  observedStationAtom,
   selectedDirectionAtom,
-  stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
 import getIsPass from '~/utils/isPass';
@@ -197,7 +197,7 @@ const syncRideLog = async (session: SessionState): Promise<void> => {
  * オートモードの駅移動は実際の乗車ではないため記録しない。
  */
 export const useRideRecorder = (): void => {
-  const station = useAtomValue(stationAtom);
+  const station = useAtomValue(observedStationAtom);
   const arrived = useAtomValue(arrivedAtom);
   const stations = useAtomValue(stationsAtom);
   const autoModeEnabled = useAtomValue(autoModeEnabledAtom);

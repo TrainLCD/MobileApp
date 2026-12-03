@@ -5,8 +5,8 @@ import { Text } from 'react-native';
 import { StopCondition } from '~/@types/graphql';
 import { createStation } from '~/utils/test/factories';
 import {
+  observedStationAtom,
   selectedDirectionAtom,
-  stationAtom,
   stationsAtom,
 } from '../store/atoms/station';
 import getIsPass from '../utils/isPass';
@@ -49,7 +49,7 @@ describe('useCurrentStation', () => {
   }) => {
     mockUseAtomValue.mockImplementation((atom: unknown) => {
       if (atom === stationsAtom) return stations;
-      if (atom === stationAtom) return station;
+      if (atom === observedStationAtom) return station;
       if (atom === selectedDirectionAtom) return selectedDirection;
       return undefined;
     });

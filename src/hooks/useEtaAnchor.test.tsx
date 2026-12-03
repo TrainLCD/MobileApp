@@ -7,8 +7,9 @@ import { StopCondition } from '~/@types/graphql';
 import { createStation } from '~/utils/test/factories';
 import { etaAnchorAtom } from '../store/atoms/etaFallback';
 import { locationAtom } from '../store/atoms/location';
-import {
+import stationState, {
   arrivedAtom,
+  observeStationVisitAtom,
   selectedBoundAtom,
   stationAtom,
 } from '../store/atoms/station';
@@ -102,6 +103,30 @@ describe('useEtaAnchor', () => {
       stationId: stationA.id,
       kind: 'AT_STATION',
       observedAtMs: 1_004_000,
+    });
+  });
+
+  it('日をまたいで同じ駅から別の経路に切り替えたら新しい停車の日を使う', () => {
+    const store = createStore();
+    const sunday = Date.parse('2026-12-06T23:59:50Z');
+    const monday = sunday + 20_000;
+    store.set(observeStationVisitAtom, stationA, sunday, 'gps');
+    renderWithStore(store, { locationTimestamp: sunday });
+    act(() => {
+      store.set(locationAtom, makeLocation(monday));
+      jest.advanceTimersByTime(AT_STATION_REFRESH_INTERVAL_MS);
+    });
+    expect(store.get(etaAnchorAtom)?.visitHoliday).toBe(true);
+    act(() => {
+      store.set(stationState, (s) => ({
+        ...s,
+        selectedBound: createStation(100),
+      }));
+    });
+    expect(store.get(etaAnchorAtom)).toEqual({
+      kind: 'AT_STATION',
+      stationId: stationA.id,
+      observedAtMs: monday,
     });
   });
 

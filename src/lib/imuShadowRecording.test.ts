@@ -1,3 +1,4 @@
+import { buildLeg } from './imuShadow';
 import {
   getLegComparison,
   getLocationArrivalStationId,
@@ -123,6 +124,39 @@ test('does not label the shared arrival state as a GPS detection without coordin
   expect(getLegComparison(recording, 0)?.gpsErrorSeconds).toBe(-2);
   recording.observations.pop();
   expect(getLegComparison(recording, 0)?.gpsArrivalAtMs).toBeNull();
+});
+
+test('a fix at passing Shin-Matsuda is not GPS arrival evidence for Matsuda', () => {
+  const recording = makeRecording();
+  const result = buildLeg(
+    [
+      { stationId: 2500139, stopsHere: true },
+      { stationId: 2500141, stationGroupId: 1150505, stopsHere: false },
+      { stationId: 1150505, stationGroupId: 1150505, stopsHere: true },
+    ],
+    0,
+    () => 500
+  );
+  if (!result) throw new Error('Expected a leg to Matsuda');
+  recording.legs[0].leg = result.leg;
+  expect(result.leg.toAliases).toContain(2500141);
+  for (const [atMs, stationId] of [
+    [30_000, 2500141],
+    [48_000, 1150505],
+  ]) {
+    recording.observations.push({
+      atMs,
+      legIndex: 0,
+      estimate: null,
+      reference: {
+        ...reference,
+        arrived: true,
+        stationId,
+        locationArrivalStationId: stationId,
+      },
+    });
+  }
+  expect(getLegComparison(recording, 0)?.gpsArrivalAtMs).toBe(48_000);
 });
 
 test('requires recent accepted position evidence, not stale or corrected arrival state', () => {

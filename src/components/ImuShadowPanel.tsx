@@ -2,7 +2,7 @@ import { useIsFocused } from '@react-navigation/native';
 import * as Application from 'expo-application';
 import * as Battery from 'expo-battery';
 import { useAtomValue, useStore } from 'jotai';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, StyleSheet, View } from 'react-native';
 import Typography from '~/components/Typography';
 import { useEstimateArrivalTimesRoute } from '~/hooks/useEstimateArrivalTimesRoute';
@@ -56,11 +56,13 @@ import {
   selectedDirectionAtom,
   showImuDepartureAtom,
   stationAtom,
+  stationObservationTimeAtom,
   stationsAtom,
 } from '~/store/atoms/station';
 import { isJapanese } from '~/translation';
 import { getEtaPhaseNow } from '~/utils/etaPhaseNow';
 import { exportImuShadow } from '~/utils/exportImuShadow';
+import { getTimetableService } from '~/utils/isPass';
 
 type Subscription = { remove(): void };
 const MAX_DURATION_MS = 30 * 60 * 1000;
@@ -122,18 +124,32 @@ export const ImuShadowPanel = () => {
   const direction = useAtomValue(selectedDirectionAtom);
   const stations = useAtomValue(stationsAtom);
   const currentStation = useAtomValue(stationAtom);
+  const observedAt = useAtomValue(stationObservationTimeAtom);
   const arrived = useAtomValue(arrivedAtom);
   const [foreground, setForeground] = useState(
     AppState.currentState === 'active'
   );
-  const { route } = useEstimateArrivalTimesRoute({ skip: autoMode });
+  const { route, travelsInStoredOrder } = useEstimateArrivalTimesRoute({
+    skip: autoMode,
+  });
   const { arrivedThreshold } = useThreshold();
   const arrivedThresholdRef = useRef(arrivedThreshold);
   useEffect(() => {
     arrivedThresholdRef.current = arrivedThreshold;
   }, [arrivedThreshold]);
   const stops: readonly RouteStop[] = route?.stops ?? [];
-  const routeKey = JSON.stringify([bound?.id, direction, route?.id, stops]);
+  const routeKey = useMemo(
+    () =>
+      JSON.stringify([
+        bound?.id,
+        direction,
+        route?.id,
+        stops,
+        travelsInStoredOrder,
+        stations.map((s) => [s.id, s.groupId, s.stopCondition]),
+      ]),
+    [bound?.id, direction, route?.id, stops, travelsInStoredOrder, stations]
+  );
   const [startIndex, setStartIndex] = useState<number | null>(null);
   const [running, setRunning] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -298,35 +314,29 @@ export const ImuShadowPanel = () => {
     setStartIndex(null);
   }, [routeKey, autoMode, focused]);
 
-  const physicalStops = stops.flatMap((s, index) => {
-    const prev = stops[index - 1];
-    if (
-      s.stopsHere !== true ||
-      s.stationId == null ||
-      (prev?.stopsHere === true &&
-        (s.stationId === prev.stationId ||
-          (s.stationGroupId != null &&
-            s.stationGroupId === prev.stationGroupId)))
-    ) {
-      return [];
-    }
-    return [index];
+  const service = getTimetableService(stops, stations, travelsInStoredOrder);
+  const observedOrigin = currentStation
+    ? service.observedOriginIndex(currentStation, observedAt)
+    : null;
+  const servedVisits = service.visits.flatMap((visit) => {
+    if (observedOrigin != null && visit.includes(observedOrigin))
+      return [observedOrigin];
+    const first = visit.find(
+      (i) =>
+        stops[i].stationId != null &&
+        stops[i].stopsHere === true &&
+        service.servesStop(stops[i], i)
+    );
+    return first == null ? [] : [first];
   });
-  const availableStarts = physicalStops.slice(0, -1);
-  // The current station may use the outgoing line's ID at a junction.
-  // Only a unique matching physical stop can start an automatic recording.
+  const availableStarts = servedVisits.slice(0, -1);
   const findAutoStartIndex = (station: typeof currentStation) => {
-    const matches = physicalStops.filter((index) => {
-      const stop = stops[index];
-      return (
-        stop.stationId === station?.id ||
-        (stop.stationGroupId != null &&
-          stop.stationGroupId === station?.groupId)
-      );
-    });
-    return matches.length === 1 && availableStarts.includes(matches[0])
-      ? matches[0]
-      : null;
+    if (!station) return null;
+    const index = service.observedOriginIndex(
+      station,
+      store.get(stationObservationTimeAtom)
+    );
+    return index != null && availableStarts.includes(index) ? index : null;
   };
   const autoStartIndex = findAutoStartIndex(currentStation);
   const selected =
@@ -344,7 +354,12 @@ export const ImuShadowPanel = () => {
   };
 
   const initializeLeg = (recording: Recording, index: number): boolean => {
-    const result = buildLeg(recording.stops, index, getTrackDistance);
+    const result = buildLeg(
+      recording.stops,
+      index,
+      getTrackDistance,
+      getTimetableService(recording.stops, stations, travelsInStoredOrder)
+    );
     if (!result) {
       return false;
     }
@@ -490,6 +505,11 @@ export const ImuShadowPanel = () => {
       store.set(showImuDepartureAtom, {
         leg,
         originGroupId: origin?.stationGroupId,
+        targetVisit: getTimetableService(
+          recording.stops,
+          stations,
+          travelsInStoredOrder
+        ).stationAt(nextIndexRef.current),
         stations,
         bound,
         direction,

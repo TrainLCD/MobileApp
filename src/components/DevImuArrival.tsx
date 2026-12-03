@@ -10,7 +10,6 @@ import { useIsAppActive } from '~/hooks/useIsAppActive';
 import { useNextStation } from '~/hooks/useNextStation';
 import {
   buildLeg,
-  findImuOriginIndex,
   hasReachedImuArrivalTime,
   ImuShadowEstimator,
   type Leg,
@@ -53,11 +52,13 @@ import {
   selectedDirectionAtom,
   showImuDepartureAtom,
   stationAtom,
+  stationObservationTimeAtom,
   stationsAtom,
 } from '~/store/atoms/station';
 import { approachLeadMinutes } from '~/utils/etaFallback';
 import { recordImuDecision } from '~/utils/imuDecisionDiagnostics';
 import { isCanaryApp } from '~/utils/isDevApp';
+import { getTimetableService } from '~/utils/isPass';
 import { monotonicNow } from '~/utils/monotonicNow';
 
 const observeDeparture = (sensorMs: number) => ({
@@ -80,7 +81,9 @@ export const DevImuArrival = () => {
     Platform.OS === 'ios' || !!nativeMotion?.setRideBackgroundEnabled;
   const store = useStore();
   const origin = useAtomValue(stationAtom);
-  const target = useNextStation(true, origin ?? undefined);
+  const originObservedAt = useAtomValue(stationObservationTimeAtom);
+  // The displayed stop list can combine separately numbered stations in one group.
+  const appTarget = useNextStation(true, origin ?? undefined, undefined, true);
   const stations = useAtomValue(stationsAtom);
   const direction = useAtomValue(selectedDirectionAtom);
   const bound = useAtomValue(selectedBoundAtom);
@@ -146,9 +149,11 @@ export const DevImuArrival = () => {
   const enabled =
     onRideScreen &&
     origin?.line?.transportType === TransportType.Rail &&
-    target?.line?.transportType === TransportType.Rail &&
+    appTarget?.line?.transportType === TransportType.Rail &&
     (active || (tracking && supportsBackground));
-  const { route } = useEstimateArrivalTimesRoute({ skip: !enabled });
+  const { route, travelsInStoredOrder } = useEstimateArrivalTimesRoute({
+    skip: !enabled,
+  });
 
   useEffect(() => {
     if (
@@ -166,26 +171,38 @@ export const DevImuArrival = () => {
     if (
       !enabled ||
       !origin ||
-      !target ||
+      !appTarget ||
       !bound ||
       !direction ||
-      target.id == null ||
+      appTarget.id == null ||
       origin.id == null
     )
       return;
+    let target = appTarget;
     let leg: Leg | undefined;
     let etaRoute: ImuLegContext['etaRoute'];
     if (route?.stops) {
-      const startIndex = findImuOriginIndex(
+      const service = getTimetableService(
         route.stops,
-        origin.id,
-        origin.groupId
+        stations,
+        travelsInStoredOrder
       );
+      const startIndex = service.observedOriginIndex(origin, originObservedAt);
       if (startIndex == null) return;
-      const segment = buildLeg(route.stops, startIndex, getTrackDistance);
+      const segment = buildLeg(
+        route.stops,
+        startIndex,
+        getTrackDistance,
+        service
+      );
       if (!segment) return;
       leg = segment.leg;
-      etaRoute = { stops: route.stops, targetIndex: segment.nextIndex };
+      target = service.stationAt(segment.nextIndex) ?? appTarget;
+      etaRoute = {
+        stops: route.stops,
+        targetIndex: segment.nextIndex,
+        service,
+      };
     } else if (
       origin.id !== target.id &&
       stations.filter((s) => s.id === origin.id).length === 1 &&
@@ -194,13 +211,16 @@ export const DevImuArrival = () => {
       // useNextStation already resolves the next scheduled stop and skips passes.
       leg = {
         fromId: origin.id,
-        toId: target.id,
+        toId: appTarget.id,
         distanceM: null,
         etaSeconds: null,
         missingPairs: [],
       };
     }
-    if (!leg || (leg.toId !== target.id && !leg.toAliases?.includes(target.id)))
+    if (
+      !leg ||
+      (leg.toId !== appTarget.id && !leg.toAliases?.includes(appTarget.id))
+    )
       return;
 
     const context = { origin, target, stations, direction, bound, etaRoute };
@@ -242,6 +262,7 @@ export const DevImuArrival = () => {
         store.set(showImuDepartureAtom, {
           leg,
           originGroupId: origin.groupId,
+          targetVisit: target,
           etaRoute,
           etaDeparture:
             isCanaryApp && leg.etaSeconds != null
@@ -260,7 +281,8 @@ export const DevImuArrival = () => {
       (ride.target == null ||
         (isCanaryApp &&
           leg.etaSeconds != null &&
-          displayedLeg.current?.etaSeconds !== leg.etaSeconds))
+          (displayedLeg.current?.etaSeconds !== leg.etaSeconds ||
+            store.get(activeImuDepartureAtom)?.leg === displayedLeg.current)))
     )
       showDeparture();
     ride.target = target;
@@ -536,8 +558,10 @@ export const DevImuArrival = () => {
     recording,
     magneticGuidance,
     route,
+    travelsInStoredOrder,
     origin,
-    target,
+    originObservedAt,
+    appTarget,
     bound,
     direction,
     stations,

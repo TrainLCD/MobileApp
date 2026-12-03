@@ -5,6 +5,10 @@ import memoize from 'lodash/memoize';
 const formatDate = (date: Date) =>
   [date.getFullYear(), date.getMonth(), date.getDate()].join('-');
 
+// Day-based route caches can reuse results for all fixes on the same local date.
+export const localDayStart = (timestamp = Date.now()) =>
+  new Date(timestamp).setHours(0, 0, 0, 0);
+
 export const getIsHoliday = memoize((date: Date): boolean => {
   const now = dayjs(date);
 

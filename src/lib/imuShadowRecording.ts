@@ -202,10 +202,11 @@ export const getLegComparison = (recording: Recording, legIndex: number) => {
       item.reference.etaPhase?.kind === 'DWELLING' &&
       targetIds.includes(item.reference.etaPhase.stationId)
   );
+  const gpsTargetIds = leg.gpsTargetIds ?? targetIds;
   const gpsDetection = observations.find(
     (item) =>
       item.reference.locationArrivalStationId != null &&
-      targetIds.includes(item.reference.locationArrivalStationId)
+      gpsTargetIds.includes(item.reference.locationArrivalStationId)
   );
   // This matching window is a reporting convention, not a production detection rule.
   const arrivalMatchWindowSeconds = 10;

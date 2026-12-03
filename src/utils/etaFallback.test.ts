@@ -297,6 +297,21 @@ describe('estimateEtaPhase', () => {
       ).toBeNull();
     });
 
+    it('往路と復路に同じアンカーホームがある場合は発車時刻を特定しない', () => {
+      const stops = [
+        ...baseStops,
+        { ...baseStops[0], stationId: 5, aliases: [1] },
+      ];
+      expect(
+        estimateEtaPhase(
+          stops,
+          { stationId: 1, kind: 'DEPARTED', observedAtMs: OBSERVED_AT_MS },
+          min(1),
+          defaultOptions
+        )
+      ).toBeNull();
+    });
+
     it('stopsが空配列ならnull', () => {
       const anchor: EtaAnchor = {
         stationId: 1,
