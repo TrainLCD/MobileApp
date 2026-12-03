@@ -4,11 +4,11 @@ import { type Station, TransportType } from '~/@types/graphql';
 import type { Leg, RouteStop } from '~/lib/imuShadow';
 import type { HeaderTransitionState } from '~/models/HeaderTransitionState';
 import getIsPass, { type getTimetableService } from '~/utils/isPass';
+import { sameStop } from '~/utils/stationVisits';
 import type { LineDirection } from '../../models/Bound';
 import {
   lastGpsRecoveryAtom,
   locationAtom,
-  sameStop,
   wouldUndoGpsRecovery,
 } from './gpsProgress';
 import { manualStationCorrectionAtom } from './manualStationCorrection';

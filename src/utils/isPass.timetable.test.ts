@@ -1,5 +1,5 @@
 import { StopCondition } from '~/@types/graphql';
-import { buildLeg } from '~/lib/imuShadow';
+import { buildLeg, findImuOriginIndex } from '~/lib/imuShadow';
 import { createStation } from '~/utils/test/factories';
 import { getTimetableService } from './isPass';
 
@@ -44,4 +44,42 @@ it('時刻表にない路線別IDでも、その訪問の停車駅を発車案�
     toId: 3,
     toAliases: [30],
   });
+});
+
+it('時刻表が通過側のIDにまとめた接続駅でも停車するホームへ向かう', () => {
+  const served = createStation(20, {
+    groupId: 2,
+    stopCondition: StopCondition.All,
+  });
+  const pass = createStation(2, { stopCondition: StopCondition.Not });
+  const stations = [createStation(1), served, pass, createStation(3)];
+  const stops = [1, 2, 3].map((id) => ({
+    stationId: id,
+    stationGroupId: id,
+    stopsHere: true,
+  }));
+  const service = getTimetableService(stops, stations, true);
+  expect(service.stationAt(1)).toBe(served);
+  expect(buildLeg(stops, 0, () => 500, service)?.nextIndex).toBe(1);
+});
+
+it('同じホームを通過して後から停車するときは発車区間を推定しない', () => {
+  const pass = createStation(20, {
+    groupId: 2,
+    stopCondition: StopCondition.Not,
+  });
+  const stations = [
+    pass,
+    createStation(3),
+    { ...pass, stopCondition: StopCondition.All },
+    createStation(4),
+  ];
+  const stops = [200, 3, 201, 4].map((id, i) => ({
+    stationId: id,
+    stationGroupId: stations[i].groupId,
+    stopsHere: true,
+  }));
+  expect(
+    findImuOriginIndex(stops, 20, 2, getTimetableService(stops, stations, true))
+  ).toBeNull();
 });

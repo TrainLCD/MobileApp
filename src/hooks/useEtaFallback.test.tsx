@@ -1,6 +1,7 @@
 import { renderHook } from '@testing-library/react-native';
 import { Provider } from 'jotai';
 import type { ReactNode } from 'react';
+import { StopCondition } from '~/@types/graphql';
 import * as remoteConfigModule from '~/lib/remoteConfig';
 import { store } from '~/store';
 import { etaAnchorAtom, etaStopsAtom } from '~/store/atoms/etaFallback';
@@ -12,7 +13,7 @@ import {
   stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
-import { getEtaPhaseNow } from '~/utils/etaPhaseNow';
+import { getEtaPhaseNow, getEtaStopsAt } from '~/utils/etaPhaseNow';
 import { createStation } from '~/utils/test/factories';
 import { useEstimateArrivalTimesRoute } from './useEstimateArrivalTimesRoute';
 import { useEtaFallback } from './useEtaFallback';
@@ -129,7 +130,7 @@ describe('useEtaFallback / getEtaPhaseNow', () => {
     });
     renderHook(() => useEtaFallback(), { wrapper });
 
-    expect(store.get(etaStopsAtom).map((s) => s.stationId)).toEqual([1, 3]);
+    expect(getEtaStopsAt(T0).map((s) => s.stationId)).toEqual([1, 3]);
   });
 
   it('有効・アンカーあり時に評価時点の推定フェーズを返す', () => {
@@ -170,6 +171,61 @@ describe('useEtaFallback / getEtaPhaseNow', () => {
       });
     }
   );
+
+  it('接続駅は1回の停車とし、入線側の到着と出発側の発車を使う', () => {
+    mockRoute({
+      stops: [
+        STOPS[0],
+        { ...routeStop(200, 2, 2), stationGroupId: 2 },
+        { ...routeStop(20, 2, 4), stationGroupId: 2 },
+        routeStop(3, 6, 6),
+      ],
+    });
+    store.set(stationsAtom, [
+      STATIONS[0],
+      createStation(20, { groupId: 2 }),
+      STATIONS[2],
+    ]);
+    store.set(etaAnchorAtom, {
+      stationId: 20,
+      kind: 'DEPARTED',
+      observedAtMs: T0,
+    });
+    renderHook(() => useEtaFallback(), { wrapper });
+    expect(getEtaStopsAt(T0)[1]).toEqual({
+      stationId: 20,
+      cumulativeMinutes: 2,
+      departureCumulativeMinutes: 4,
+    });
+    expect(getEtaStopsAt(T0)).toHaveLength(3);
+    expect(getEtaPhaseNow(T0 + 1000)).toEqual({
+      kind: 'RUNNING',
+      targetStationId: 3,
+    });
+  });
+
+  it('路線を再取得せずに測位日の停車順を使い、未照合の時刻表の駅を残す', () => {
+    mockRoute({
+      stops: [
+        STOPS[0],
+        { ...STOPS[1], stationId: 900 },
+        STOPS[2],
+        routeStop(4, 6, 7),
+      ],
+    });
+    store.set(stationsAtom, [
+      STATIONS[0],
+      { ...STATIONS[1], stopCondition: StopCondition.Holiday },
+      STATIONS[2],
+    ]);
+    renderHook(() => useEtaFallback(), { wrapper });
+    expect(
+      getEtaStopsAt(Date.parse('2026-12-04T12:00:00Z')).map((s) => s.stationId)
+    ).toEqual([1, 3, 4]);
+    expect(
+      getEtaStopsAt(Date.parse('2026-12-05T12:00:00Z')).map((s) => s.stationId)
+    ).toEqual([1, 2, 3, 4]);
+  });
 
   it('経過に応じて DWELLING など後続フェーズも返す', () => {
     renderHook(() => useEtaFallback(), { wrapper });

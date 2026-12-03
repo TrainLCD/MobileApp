@@ -11,12 +11,12 @@ import {
 import { nextScheduledVisit } from '~/lib/imuShadow';
 import { getAccuracyBonus } from '~/utils/accuracyBonus';
 import getIsPass from '~/utils/isPass';
+import { sameStop } from '~/utils/stationVisits';
 import {
   lastGpsRecoveryAtom,
   locationAtom,
   matchesRouteStop,
   type RecoveredVisit,
-  sameStop,
 } from './gpsProgress';
 import { manualStationCorrectionAtom } from './manualStationCorrection';
 import { autoModeEnabledAtom, stationForHeaderAtom } from './navigation';

@@ -12,9 +12,7 @@ import {
   type Estimate,
   ImuShadowEstimator,
   MAX_GAP_SECONDS,
-  physicalVisitIndices,
   type RouteStop,
-  samePhysicalStop,
 } from '~/lib/imuShadow';
 import {
   getLastImuShadowRecording,
@@ -314,12 +312,11 @@ export const ImuShadowPanel = () => {
     setStartIndex(null);
   }, [routeKey, autoMode, focused]);
 
-  const { servesStop } = getTimetableService(
+  const { servesStop, visits } = getTimetableService(
     stops,
     stations,
     travelsInStoredOrder
   );
-  const visits = physicalVisitIndices(stops, samePhysicalStop);
   const servedVisits = visits.flatMap((visit) => {
     const first = visit.find(
       (i) =>

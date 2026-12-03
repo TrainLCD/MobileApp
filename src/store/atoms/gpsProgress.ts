@@ -4,14 +4,11 @@ import { atom, type ExtractAtomValue } from 'jotai';
 import type { Station } from '~/@types/graphql';
 import type { RouteStop } from '~/lib/imuShadow';
 import getIsPass from '~/utils/isPass';
+import { sameStop } from '~/utils/stationVisits';
 import type { manualStationCorrectionAtom } from './manualStationCorrection';
 
 // Shared by the location pipeline and station transitions without importing the pipeline.
 export const locationAtom = atom<LocationObject | null>(null);
-
-export const sameStop = (a: Station, b: Station) =>
-  (a.id != null && a.id === b.id) ||
-  (a.groupId != null && a.groupId === b.groupId);
 
 export const matchesRouteStop = (station: Station, stop: RouteStop) =>
   (station.id != null && station.id === stop.stationId) ||

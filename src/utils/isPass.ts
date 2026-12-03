@@ -6,6 +6,7 @@ import {
 } from '~/lib/imuShadow';
 import { getIsHoliday } from './isHoliday';
 import { memoizeLastCalls } from './memoizeLastCalls';
+import { stationVisitIndices } from './stationVisits';
 
 // NOTE: 以前 lodash.memoize で Station オブジェクトを キャッシュキーにしていたが、
 //   1) Station の参照が常に新しくなるため LRU 無しのキャッシュが無限に膨張する
@@ -16,7 +17,8 @@ const getIsPass = (station: Station | undefined): boolean =>
   getIsPassFromStopCondition(station?.stopCondition);
 
 export const getIsPassFromStopCondition = (
-  stopCondition: StopCondition | undefined | null
+  stopCondition: StopCondition | undefined | null,
+  holiday?: boolean
 ) => {
   switch (stopCondition) {
     case StopCondition.All:
@@ -27,9 +29,9 @@ export const getIsPassFromStopCondition = (
       return true;
     case StopCondition.Weekday:
       // 若干分かりづらい感じはするけど休日に飛ばすという意味
-      return getIsHoliday(new Date());
+      return holiday ?? getIsHoliday(new Date());
     case StopCondition.Holiday:
-      return !getIsHoliday(new Date());
+      return !(holiday ?? getIsHoliday(new Date()));
     default:
       return false;
   }
@@ -66,12 +68,7 @@ export const getTimetableService = memoizeLastCalls(
     travelsInStoredOrder: boolean
   ) => {
     const etaVisits = physicalVisitIndices(stops, samePhysicalStop);
-    const routeVisits = physicalVisitIndices(
-      stations,
-      (a, b) =>
-        (a.id != null && a.id === b.id) ||
-        (a.groupId != null && a.groupId === b.groupId)
-    );
+    const routeVisits = stationVisitIndices(stations);
     const alignVisits = (
       etaId: (s: RouteStop) => number | null | undefined,
       routeId: (s: Station) => number | null | undefined
@@ -99,20 +96,26 @@ export const getTimetableService = memoizeLastCalls(
       (s) => s.id
     );
     const platforms = stops.map((stop, i) => byGroup(stop, i) ?? byId(stop, i));
-    const candidates = platforms.map((visit, i) => {
-      // An ID can belong to a different visit to this group. First locate the
-      // physical visit in travel order, then choose its line-specific row.
-      if (!visit) return undefined;
-      const exact = visit.filter(
-        (row) => stations[row].id === stops[i].stationId
+    const candidates = platforms.slice();
+    for (const visit of etaVisits) {
+      const ids = new Set(visit.map((i) => stops[i].stationId));
+      for (const index of visit) {
+        const rows = platforms[index];
+        if (!rows) continue;
+        const exact = rows.filter(
+          (i) => stations[i].id === stops[index].stationId
+        );
+        // One ETA row can represent both an incoming stop and an outgoing pass.
+        // A platform with its own ETA row keeps that row's stopping condition.
+        const unlisted = rows.filter((i) => !ids.has(stations[i].id));
+        if (exact.length || unlisted.length)
+          candidates[index] = [...exact, ...unlisted];
+      }
+    }
+    const stationAt = (index: number, holiday?: boolean) => {
+      const row = candidates[index]?.find(
+        (i) => !getIsPassFromStopCondition(stations[i].stopCondition, holiday)
       );
-      return exact.length ? exact : visit;
-    });
-    const stationAt = (index: number, includePassing = false) => {
-      const rows = candidates[index];
-      const row =
-        rows?.find((i) => !getIsPass(stations[i])) ??
-        (includePassing ? rows?.[0] : undefined);
       return row == null ? undefined : stations[row];
     };
     // Route order, including passing platforms, is independent of today's stops.
@@ -135,11 +138,12 @@ export const getTimetableService = memoizeLastCalls(
       );
     };
     return {
+      visits: etaVisits,
       stationAt,
       indexOfStation,
       platformIds,
-      servesStop: (_stop: RouteStop, index: number) =>
-        candidates[index] == null || stationAt(index) != null,
+      servesStop: (_stop: RouteStop, index: number, holiday?: boolean) =>
+        candidates[index] == null || stationAt(index, holiday) != null,
     };
   }
 );

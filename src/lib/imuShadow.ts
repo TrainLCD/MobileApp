@@ -8,6 +8,7 @@ export type RouteStop = {
   departureCumulativeMinutes?: number | null;
 };
 type TimetableService = {
+  platformIds?: readonly (readonly number[] | undefined)[];
   servesStop: (stop: RouteStop, index: number) => boolean;
   stationAt?: (index: number) => { id?: number | null } | undefined;
 };
@@ -50,7 +51,8 @@ export const findImuOriginIndex = (
   const visits = physicalVisitIndices(stops, samePhysicalStop);
   const exact = visits.filter((visit) =>
     visit.some(
-      (i) => stops[i].stationId === id || service?.stationAt?.(i)?.id === id
+      (i) =>
+        service?.platformIds?.[i]?.includes(id) ?? stops[i].stationId === id
     )
   );
   const matches = exact.length

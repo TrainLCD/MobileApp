@@ -1,6 +1,6 @@
 import { useAtomValue } from 'jotai';
 import { useEffect } from 'react';
-import type { Station } from '~/@types/graphql';
+import { type Station, StopCondition } from '~/@types/graphql';
 import { isEtaAssistEnabled } from '~/lib/remoteConfig';
 import { store } from '~/store';
 import { etaStopsAtom } from '~/store/atoms/etaFallback';
@@ -16,7 +16,8 @@ import { useEstimateArrivalTimesRoute } from './useEstimateArrivalTimesRoute';
 const extractStops = (
   route: ReturnType<typeof useEstimateArrivalTimesRoute>['route'],
   stations: Station[],
-  travelsInStoredOrder: boolean
+  travelsInStoredOrder: boolean,
+  holiday: boolean
 ): EtaFallbackStop[] => {
   const stops = route?.stops;
   if (!stops) {
@@ -24,25 +25,44 @@ const extractStops = (
   }
   const result: EtaFallbackStop[] = [];
   const service = getTimetableService(stops, stations, travelsInStoredOrder);
-  for (const [index, s] of stops.entries()) {
-    if (
-      s.stopsHere !== true ||
-      s.stationId == null ||
-      s.cumulativeMinutes == null ||
-      s.departureCumulativeMinutes == null
-    ) {
-      continue;
-    }
-    // The GPS anchor and progress limit both use platform IDs from the app's station list.
-    const stationId = service.stationAt(index, true)?.id ?? s.stationId;
-    const aliases = service.platformIds[index]?.filter(
-      (id) => id !== stationId
+  for (const visit of service.visits) {
+    const platformIndex = visit.find(
+      (i) =>
+        stops[i].stopsHere &&
+        stops[i].stationId != null &&
+        service.servesStop(stops[i], i, holiday)
     );
+    if (platformIndex == null) continue;
+    const stationId =
+      service.stationAt(platformIndex, holiday)?.id ??
+      stops[platformIndex].stationId;
+    const rows = visit.map((i) => stops[i]);
+    const cumulativeMinutes = rows.find(
+      (s) => s.cumulativeMinutes != null
+    )?.cumulativeMinutes;
+    const departureCumulativeMinutes = rows
+      .slice()
+      .reverse()
+      .find(
+        (s) => s.departureCumulativeMinutes != null
+      )?.departureCumulativeMinutes;
+    if (
+      stationId == null ||
+      cumulativeMinutes == null ||
+      departureCumulativeMinutes == null
+    )
+      continue;
+    // The clock has one arrival/departure per physical visit. Either line's
+    // platform ID can be recorded by the GPS anchor at the interchange.
+    const ids = new Set(
+      visit.flatMap((i) => service.platformIds[i] ?? stops[i].stationId ?? [])
+    );
+    ids.delete(stationId);
     result.push({
       stationId,
-      ...(aliases?.length ? { aliases } : {}),
-      cumulativeMinutes: s.cumulativeMinutes,
-      departureCumulativeMinutes: s.departureCumulativeMinutes,
+      ...(ids.size ? { aliases: [...ids] } : {}),
+      cumulativeMinutes,
+      departureCumulativeMinutes,
     });
   }
   return result;
@@ -73,9 +93,20 @@ export const useEtaFallback = (): void => {
   });
 
   useEffect(() => {
+    const weekday = extractStops(route, stations, travelsInStoredOrder, false);
+    const variesByDay = stations.some(
+      ({ stopCondition }) =>
+        stopCondition === StopCondition.Weekday ||
+        stopCondition === StopCondition.Holiday
+    );
     store.set(
       etaStopsAtom,
-      extractStops(route, stations, travelsInStoredOrder)
+      variesByDay
+        ? {
+            weekday,
+            holiday: extractStops(route, stations, travelsInStoredOrder, true),
+          }
+        : weekday
     );
     return () => {
       store.set(etaStopsAtom, []);

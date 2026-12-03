@@ -5,7 +5,7 @@ import { Platform } from 'react-native';
 import type { LineType } from '~/@types/graphql';
 import { MAX_PERMIT_ACCURACY } from '~/constants/location';
 import { BAD_ACCURACY_THRESHOLD } from '~/constants/threshold';
-import { getEtaPhaseNow } from '~/utils/etaPhaseNow';
+import { getEtaPhaseNow, getEtaStopsAt } from '~/utils/etaPhaseNow';
 import { isBeyondEtaProgress } from '~/utils/etaProgressBound';
 import type { LocationProcessingOutcome } from '~/utils/locationDeliveryDiagnostics';
 import {
@@ -16,7 +16,7 @@ import {
   resetLocationPipelineStats,
 } from '~/utils/locationPipelineStats';
 import { store } from '..';
-import { etaAnchorAtom, etaStopsAtom } from './etaFallback';
+import { etaAnchorAtom } from './etaFallback';
 import { locationAtom } from './gpsProgress';
 import stationState from './station';
 
@@ -281,7 +281,7 @@ const isImplausibleByEta = (location: Location.LocationObject): boolean => {
     toleranceStations: ETA_BOUND_TOLERANCE_STATIONS,
     // 許容は停車駅単位で数える。stationsは通過駅を含むため、ETA側の停車駅リストを
     // 渡さないと急行の通過駅ぶんだけ許容が目減りする。
-    stopStationIds: store.get(etaStopsAtom).map((s) => s.stationId),
+    stopStationIds: getEtaStopsAt(location.timestamp).map((s) => s.stationId),
   });
   if (!beyond) {
     // 範囲内の測位が届いた＝ETAと実測が再び噛み合った

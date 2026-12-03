@@ -1,3 +1,5 @@
+import { uniqueVisitIndex } from './stationVisits';
+
 // ETAフォールバック(精度劣化・喪失時にETAデータで接近/到着状態を推定する機能)の
 // ドメイン型と純関数。ストアやReactに依存させず、単体テスト可能に保つ。
 
@@ -83,11 +85,12 @@ export const estimateEtaPhase = (
   const { arrivalConfirmMarginMin, minDwellMin } = options;
 
   // アンカー駅の位置。空配列や未収録データはここで null になり発動不可。
-  const exact = stops.findIndex((s) => s.stationId === anchor.stationId);
-  const i0 =
-    exact >= 0
-      ? exact
-      : stops.findIndex((s) => s.aliases?.includes(anchor.stationId));
+  const i0 = uniqueVisitIndex(
+    stops,
+    (s) =>
+      s.stationId === anchor.stationId ||
+      !!s.aliases?.includes(anchor.stationId)
+  );
   if (i0 === -1) {
     return null;
   }

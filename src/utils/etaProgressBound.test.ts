@@ -113,6 +113,50 @@ describe('isBeyondEtaProgress', () => {
     ).toBe(true);
   });
 
+  it.each([true, false])(
+    '接続駅のもう一方のホームは前後1駅の許容を消費しない（格納順 %s）',
+    (forward) => {
+      const junction = { ...stations[1], id: 20, groupId: 2 };
+      const route = [
+        stations[0],
+        junction,
+        { ...junction, id: 2 },
+        ...stations.slice(2),
+      ];
+      const bounds = {
+        stations: forward ? route : route.reverse(),
+        anchorStationId: 20,
+        targetStationId: 20,
+        toleranceStations: 1,
+        stopStationIds: [1, 2, 3, 4],
+      };
+      expect(isBeyondEtaProgress({ ...bounds, ...near(2) })).toBe(false);
+      expect(isBeyondEtaProgress({ ...bounds, ...near(3) })).toBe(true);
+    }
+  );
+
+  it('折り返しで同じ座標を通るとき、範囲内の訪問でも説明できる測位を受理する', () => {
+    const prior = { ...stations[4], id: 99 };
+    expect(
+      isBeyondEtaProgress({
+        ...base,
+        stations: [prior, ...stations],
+        anchorStationId: 4,
+        targetStationId: 4,
+        ...near(4),
+      })
+    ).toBe(false);
+    expect(
+      isBeyondEtaProgress({
+        ...base,
+        stations: [stations[3], ...stations],
+        anchorStationId: 4,
+        targetStationId: 4,
+        ...near(5),
+      })
+    ).toBe(false);
+  });
+
   it('アンカー駅または対象駅が路線の駅一覧に無い場合は判定しない', () => {
     expect(
       isBeyondEtaProgress({

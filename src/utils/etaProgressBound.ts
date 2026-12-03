@@ -1,5 +1,6 @@
 import getDistance from 'geolib/es/getDistance';
 import type { Station } from '~/@types/graphql';
+import { stationVisitIndices, uniqueVisitIndex } from './stationVisits';
 
 /**
  * indexから direction 方向へ「停車駅」を count 個ぶん進んだindexを返す。
@@ -65,30 +66,35 @@ export const isBeyondEtaProgress = ({
    */
   stopStationIds?: readonly number[];
 }): boolean => {
-  const anchorIdx = stations.findIndex((s) => s.id === anchorStationId);
-  const targetIdx = stations.findIndex((s) => s.id === targetStationId);
+  const visits = stationVisitIndices(stations);
+  const visitOf = (id: number) =>
+    uniqueVisitIndex(visits, (visit) =>
+      visit.some((row) => stations[row].id === id)
+    );
+  const anchorIdx = visitOf(anchorStationId);
+  const targetIdx = visitOf(targetStationId);
   if (anchorIdx === -1 || targetIdx === -1) {
     return false;
   }
 
-  let fixIdx = -1;
+  const nearest = new Set<number>();
   let bestDistance = Number.POSITIVE_INFINITY;
-  stations.forEach((s, i) => {
-    const lat = s.latitude;
-    const lon = s.longitude;
-    if (lat == null || lon == null) {
-      return;
+  for (const [index, visit] of visits.entries()) {
+    for (const row of visit) {
+      const station = stations[row];
+      if (station.latitude == null || station.longitude == null) continue;
+      const distance = getDistance(
+        { latitude: station.latitude, longitude: station.longitude },
+        { latitude, longitude }
+      );
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        nearest.clear();
+      }
+      if (distance === bestDistance) nearest.add(index);
     }
-    const d = getDistance(
-      { latitude: lat, longitude: lon },
-      { latitude, longitude }
-    );
-    if (d < bestDistance) {
-      bestDistance = d;
-      fixIdx = i;
-    }
-  });
-  if (fixIdx === -1) {
+  }
+  if (!nearest.size) {
     return false;
   }
 
@@ -105,48 +111,31 @@ export const isBeyondEtaProgress = ({
     if (stopIds == null) {
       return true;
     }
-    const id = stations[index]?.id;
-    return id != null && stopIds.has(id);
+    return visits[index].some((row) => {
+      const id = stations[row].id;
+      return id != null && stopIds.has(id);
+    });
   };
 
   // 進行方向はETA側の並び(アンカー→対象駅)から決める。
-  const direction = Math.sign(targetIdx - anchorIdx);
-  if (direction === 0) {
-    // アンカー駅で停車中の推定。前後どちらへも停車駅tolerance個ぶん以上離れていたら
-    // 説明できない。
-    const aheadIdx = advanceByStops(
-      stations.length,
-      anchorIdx,
-      1,
-      toleranceStations,
-      isStopAt
-    );
-    const behindIdx = advanceByStops(
-      stations.length,
-      anchorIdx,
-      -1,
-      toleranceStations,
-      isStopAt
-    );
-    return fixIdx > aheadIdx || fixIdx < behindIdx;
-  }
-
-  const aheadLimitIdx = advanceByStops(
-    stations.length,
+  const direction = targetIdx >= anchorIdx ? 1 : -1;
+  const ahead = advanceByStops(
+    visits.length,
     targetIdx,
-    direction > 0 ? 1 : -1,
+    direction,
     toleranceStations,
     isStopAt
   );
-  const behindLimitIdx = advanceByStops(
-    stations.length,
+  const behind = advanceByStops(
+    visits.length,
     anchorIdx,
-    direction > 0 ? -1 : 1,
+    direction === 1 ? -1 : 1,
     toleranceStations,
     isStopAt
   );
-  const progress = (fixIdx - anchorIdx) * direction;
-  const limit = (aheadLimitIdx - anchorIdx) * direction;
-  const behindLimit = (behindLimitIdx - anchorIdx) * direction;
-  return progress > limit || progress < behindLimit;
+  const first = Math.min(ahead, behind);
+  const last = Math.max(ahead, behind);
+  // A coordinate can also be visited on the return trip. Reject it only when
+  // every equally close visit falls outside the allowed segment.
+  return ![...nearest].some((index) => first <= index && index <= last);
 };

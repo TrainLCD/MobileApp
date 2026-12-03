@@ -5,6 +5,13 @@ import {
 import { store } from '~/store';
 import { etaAnchorAtom, etaStopsAtom } from '~/store/atoms/etaFallback';
 import { type EtaPhase, estimateEtaPhase } from './etaFallback';
+import { getIsHoliday } from './isHoliday';
+
+export const getEtaStopsAt = (nowMs: number) => {
+  const schedule = store.get(etaStopsAtom);
+  if (Array.isArray(schedule)) return schedule;
+  return getIsHoliday(new Date(nowMs)) ? schedule.holiday : schedule.weekday;
+};
 
 // ETAデータの分解能で発車分−到着分が0になる駅の停車時間の底上げ(分)。
 const MIN_DWELL_MIN = 0.5;
@@ -23,7 +30,7 @@ export const getEtaPhaseNow = (nowMs: number = Date.now()): EtaPhase | null => {
     return null;
   }
   const anchor = store.get(etaAnchorAtom);
-  const stops = store.get(etaStopsAtom);
+  const stops = getEtaStopsAt(nowMs);
   if (!anchor || stops.length === 0) {
     return null;
   }
