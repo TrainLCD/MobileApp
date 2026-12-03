@@ -79,7 +79,7 @@ export const useNearestStation = (): Station | undefined => {
   const latitude = location?.coords.latitude;
   const longitude = location?.coords.longitude;
   const stations = useAtomValue(stationsAtom);
-  const currentStation = useCurrentStation(false);
+  const currentStation = useCurrentStation(false, false, false);
   const nextStation = useNextStation(false);
 
   const validStations = getValidStations(stations);

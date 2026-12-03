@@ -1,5 +1,6 @@
 import { type Station, StopCondition } from '~/@types/graphql';
 import {
+  getVisitTimings,
   physicalVisitIndices,
   type RouteStop,
   samePhysicalStop,
@@ -143,21 +144,25 @@ export const getTimetableService = memoizeLastCalls(
         (station.groupId != null && station.groupId === stop.stationGroupId)
       );
     };
+    // The selected line includes pass platforms that the timetable can omit.
+    const orderedVisits = travelsInStoredOrder
+      ? routeVisits
+      : [...routeVisits].reverse();
     const indexOfStation = (station: Station, start = 0) => {
-      const id = station.id;
-      if (id != null) {
-        const matches = (i: number) =>
-          platformIds[i]?.includes(id) ?? stops[i].stationId === id;
-        if (stops.some((_, i) => matches(i)))
-          return stops.findIndex((_, i) => i >= start && matches(i));
-      }
-      return stops.findIndex(
-        (stop, i) =>
-          i >= start &&
-          station.groupId != null &&
-          stop.stationGroupId === station.groupId
-      );
+      const match = (rows: number[]) =>
+        rows.some(
+          (i) =>
+            stations[i].id === station.id &&
+            stations[i].latitude === station.latitude &&
+            stations[i].longitude === station.longitude
+        );
+      return orderedVisits.findIndex((rows, i) => i >= start && match(rows));
     };
+    const servesStop = (_stop: RouteStop, index: number, holiday?: boolean) =>
+      candidates[index] == null || platformRowAt(index, holiday) != null;
+    const timings = memoizeLastCalls((holiday: boolean) =>
+      getVisitTimings(stops, etaVisits, (row, i) => servesStop(row, i, holiday))
+    );
     return {
       visits: etaVisits,
       stationAt,
@@ -169,8 +174,9 @@ export const getTimetableService = memoizeLastCalls(
       indexOfStation,
       matchesAt,
       platformIds,
-      servesStop: (_stop: RouteStop, index: number, holiday?: boolean) =>
-        candidates[index] == null || platformRowAt(index, holiday) != null,
+      platformRows: platforms,
+      servesStop,
+      timings,
     };
   }
 );

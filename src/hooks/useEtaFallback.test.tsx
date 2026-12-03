@@ -244,6 +244,12 @@ describe('useEtaFallback / getEtaPhaseNow', () => {
       getEtaStopsAt(Date.parse('2026-12-04T12:00:00Z')).map((s) => s.stationId)
     ).toEqual([1, 3, 4]);
     expect(
+      getEtaStopsAt(Date.parse('2026-12-04T12:00:00Z'))[1].cumulativeMinutes
+    ).toBe(3.5);
+    expect(
+      getEtaStopsAt(Date.parse('2026-12-05T12:00:00Z'))[2].cumulativeMinutes
+    ).toBe(4);
+    expect(
       getEtaStopsAt(Date.parse('2026-12-05T12:00:00Z')).map((s) => s.stationId)
     ).toEqual([1, 2, 3, 4]);
   });

@@ -312,30 +312,43 @@ export const ImuShadowPanel = () => {
     setStartIndex(null);
   }, [routeKey, autoMode, focused]);
 
-  const { servesStop, visits } = getTimetableService(
-    stops,
-    stations,
-    travelsInStoredOrder
-  );
-  const servedVisits = visits.flatMap((visit) => {
+  const service = getTimetableService(stops, stations, travelsInStoredOrder);
+  const servedVisits = service.visits.flatMap((visit) => {
     const first = visit.find(
       (i) =>
         stops[i].stationId != null &&
         stops[i].stopsHere === true &&
-        servesStop(stops[i], i)
+        service.servesStop(stops[i], i)
     );
     return first == null ? [] : [first];
   });
   const availableStarts = servedVisits.slice(0, -1);
-  // A pass at one visit cannot identify a later served visit at the same platform.
   const findAutoStartIndex = (station: typeof currentStation) => {
     if (!station) return null;
-    const matches = visits.filter((visit) =>
+    const matches = service.visits.filter((visit) =>
       visit.some((i) => {
-        const stop = stops[i];
+        if (service.matchesAt(station, i)) return true;
+        if (
+          station.groupId == null ||
+          stops[i].stationGroupId !== station.groupId
+        )
+          return false;
+        const rows = service.platformRows[i];
+        // A second visit to this group can only be excluded when its app platforms
+        // have known coordinates distinct from the observed platform.
         return (
-          (station.id != null && stop.stationId === station.id) ||
-          (station.groupId != null && stop.stationGroupId === station.groupId)
+          !rows?.length ||
+          rows.some((row) => {
+            const other = stations[row];
+            return (
+              station.latitude == null ||
+              station.longitude == null ||
+              other.latitude == null ||
+              other.longitude == null ||
+              (station.latitude === other.latitude &&
+                station.longitude === other.longitude)
+            );
+          })
         );
       })
     );

@@ -69,6 +69,33 @@ describe('IMU shadow route legs', () => {
       },
     });
   });
+  test('uses the visit arrival and excludes intermediate dwell on a service-day pass', () => {
+    const route = [
+      { stationId: 1, stopsHere: true, departureCumulativeMinutes: 0 },
+      {
+        stationId: 2,
+        stopsHere: true,
+        cumulativeMinutes: 1,
+        departureCumulativeMinutes: 3,
+      },
+      {
+        stationId: 3,
+        stationGroupId: 3,
+        stopsHere: false,
+        cumulativeMinutes: 4,
+      },
+      {
+        stationId: 4,
+        stationGroupId: 3,
+        stopsHere: true,
+        departureCumulativeMinutes: 5,
+      },
+    ];
+    expect(
+      buildLeg(route, 0, distance, { servesStop: (s) => s.stationId !== 2 })
+        ?.leg.etaSeconds
+    ).toBe(120);
+  });
   test('uses the reverse route and unordered distance pairs', () => {
     const reverse = [...stops].reverse();
     expect(buildLeg(reverse, 0, distance)?.leg.distanceM).toBe(1000);

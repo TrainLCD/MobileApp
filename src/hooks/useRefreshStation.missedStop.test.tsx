@@ -49,6 +49,9 @@ const setup = ({
   returnServed = false,
   duplicateTransfer = false,
   viaPass = false,
+  passInTimetable = true,
+  passCondition = StopCondition.Not,
+  junctionArrivalOnIncoming = false,
   loop = false,
   stopCondition = StopCondition.All,
 } = {}) => {
@@ -60,12 +63,21 @@ const setup = ({
     });
   const kasugacho = stop(37, 35.02);
   const toshimaen = stop(36, missedLatitude);
-  const nerima = { ...stop(35, 35), stopCondition };
+  const nerima = {
+    ...stop(35, 35),
+    stopCondition: junctionArrivalOnIncoming
+      ? StopCondition.Not
+      : stopCondition,
+  };
   const junctionExit = {
     ...nerima,
     id: 45,
     latitude: junctionPass ? nerima.latitude : 34.9999,
-    stopCondition: junctionPass ? StopCondition.Not : nerima.stopCondition,
+    stopCondition: junctionArrivalOnIncoming
+      ? StopCondition.All
+      : junctionPass
+        ? StopCondition.Not
+        : nerima.stopCondition,
   };
   const shinEgota = stop(34, 34.986);
   const timetable = [
@@ -98,7 +110,7 @@ const setup = ({
     ...(viaPass
       ? [
           {
-            station: { ...stop(38, 34.989), stopCondition: StopCondition.Not },
+            station: { ...stop(38, 34.989), stopCondition: passCondition },
             seconds: 300,
           },
         ]
@@ -121,23 +133,34 @@ const setup = ({
   if (loop) timetable.unshift(...timetable.splice(-1));
   const direction = loop ? 'INBOUND' : 'OUTBOUND';
   const stations = timetable.map(({ station }) => station).reverse();
-  const stops = timetable.map(({ station, seconds }) => ({
-    stationId: station.id,
-    stationGroupId: station.groupId,
-    stopsHere: true,
-    cumulativeMinutes: seconds / 60,
-  }));
+  const stops = timetable
+    .filter(({ station }) => passInTimetable || station.id !== 38)
+    .map(({ station, seconds }) => ({
+      stationId: station.id,
+      stationGroupId: station.groupId,
+      stopsHere: true,
+      cumulativeMinutes:
+        junctionArrivalOnIncoming && station === junctionExit
+          ? null
+          : seconds / 60,
+    }));
   if (sharedTimetableId) stops[stops.length - 1].stationId = stops[0].stationId;
   if (duplicateTransfer) stops.push({ ...stops[stops.length - 1] });
   const store = sharedStore ? appStore : createStore();
   if (sharedStore)
     store.set(
       etaStopsAtom,
-      stops.map(({ stationId, cumulativeMinutes }) => ({
-        stationId: stationId as number,
-        cumulativeMinutes,
-        departureCumulativeMinutes: cumulativeMinutes,
-      }))
+      stops.flatMap(({ stationId, cumulativeMinutes }) =>
+        stationId == null || cumulativeMinutes == null
+          ? []
+          : [
+              {
+                stationId,
+                cumulativeMinutes,
+                departureCumulativeMinutes: cumulativeMinutes,
+              },
+            ]
+      )
     );
   store.set(stationsAtom, stations);
   store.set(stationAtom, kasugacho);
@@ -569,5 +592,62 @@ it.each([true, false])(
     expect(store.get(stationAtom)).toBe(nerima);
     receive(34.986, 1800, departureTime + 400_000);
     expect(store.get(stationAtom)).toBe(shinEgota);
+  }
+);
+
+it('時刻表にない前方の通過駅を、後方の駅への巻き戻りに数えない', () => {
+  const { store, receive, departureTime, nerima } = setup({
+    viaPass: true,
+    passInTimetable: false,
+  });
+  receive(35.00168, 1200, departureTime + 220_000);
+  expect(store.get(stationAtom)).toBe(nerima);
+  receive(34.989, 1300, departureTime + 300_000);
+  expect(store.get(stationAtom)?.id).toBe(38);
+  receive(35, 1414, departureTime + 310_000);
+  expect(store.get(stationAtom)?.id).toBe(38);
+});
+
+it('日曜に通過した平日停車駅の測位が月曜に届いても巻き戻りを防ぐ', () => {
+  jest.setSystemTime(new Date('2026-12-07T00:00:00Z'));
+  const { store, receive, departureTime, nerima } = setup({
+    viaPass: true,
+    passCondition: StopCondition.Weekday,
+  });
+  receive(35.00168, 1200, departureTime + 220_000);
+  expect(store.get(stationAtom)).toBe(nerima);
+  receive(34.989, 30, departureTime + 299_000, 139, departureTime + 301_000);
+  expect(store.get(stationAtom)?.id).toBe(38);
+  receive(35, 1414, departureTime + 309_000);
+  expect(store.get(stationAtom)?.id).toBe(38);
+});
+
+it('接続駅の入線側の到着時刻を使い、停車する出発側ホームへ復帰する', () => {
+  const { store, receive, departureTime, junctionExit } = setup({
+    junctionPass: true,
+    junctionArrivalOnIncoming: true,
+  });
+  receive(35.00168, 1414, departureTime + 220_000);
+  expect(store.get(stationAtom)).toBe(junctionExit);
+});
+it.each([30, 1414])(
+  '休日停車駅で日をまたいでも到着表示を維持する（精度 %s m）',
+  (accuracy) => {
+    jest.setSystemTime(new Date('2026-12-07T00:00:59Z'));
+    const { store, receive, departureTime, nerima, junctionExit } = setup({
+      junction: true,
+      stopCondition: StopCondition.Holiday,
+    });
+    const monday = Date.parse('2026-12-07T00:00:05Z');
+    receive(35.00168, accuracy, departureTime + 220_000, 139, monday);
+    expect(store.get(stationAtom)).toBe(nerima);
+    expect(store.get(etaAnchorAtom)?.stationId).toBe(nerima.id);
+    expect(store.get(headerStateAtom)).toMatch(/^CURRENT/);
+    receive(34.9999, 30, departureTime + 251_000, 139, monday + 2_000);
+    expect(store.get(stationAtom)).toBe(junctionExit);
+    receive(34.9999, 30, monday + 30_000);
+    act(() => jest.advanceTimersByTime(10_000));
+    expect(store.get(displayArrivedAtom)).toBe(true);
+    expect(store.get(headerStateAtom)).toMatch(/^CURRENT/);
   }
 );

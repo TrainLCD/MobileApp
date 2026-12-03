@@ -39,16 +39,8 @@ const extractStops = (
     const routeIndex = service.platformRowAt(platformIndex, holiday);
     const platformId = routeIndex == null ? undefined : stations[routeIndex].id;
     const stationId = platformId ?? stops[platformIndex].stationId;
-    const rows = visit.map((i) => stops[i]);
-    const cumulativeMinutes = rows.find(
-      (s) => s.cumulativeMinutes != null
-    )?.cumulativeMinutes;
-    const departureCumulativeMinutes = rows
-      .slice()
-      .reverse()
-      .find(
-        (s) => s.departureCumulativeMinutes != null
-      )?.departureCumulativeMinutes;
+    const { cumulativeMinutes, departureCumulativeMinutes } =
+      service.timings(holiday)[platformIndex];
     if (
       stationId == null ||
       cumulativeMinutes == null ||

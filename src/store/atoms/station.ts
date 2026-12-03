@@ -5,6 +5,7 @@ import type { Leg, RouteStop } from '~/lib/imuShadow';
 import type { HeaderTransitionState } from '~/models/HeaderTransitionState';
 import getIsPass, { type getTimetableService } from '~/utils/isPass';
 import { memoizeWeak } from '~/utils/memoizeLastCalls';
+import { sameStop, stationVisitIndices } from '~/utils/stationVisits';
 import type { LineDirection } from '../../models/Bound';
 import {
   lastGpsRecoveryAtom,
@@ -75,26 +76,91 @@ export const confirmedGpsRecoveryPlatformAtom = atom((get) => {
     : null;
 });
 
-// A delayed fix can confirm a Sunday-only stop after midnight on Monday.
+export const currentStationIsRecoveredAtom = atom((get) => {
+  const station = get(stationAtom);
+  return (
+    !!station &&
+    !!get(confirmedGpsRecoveryPlatformAtom) &&
+    get(lastGpsRecoveryAtom)?.isRecoveredPlatform(station) === true
+  );
+});
+
+// Arrival classification belongs to the visit. GPS continues reporting positions
+// during a dwell, possibly on the next calendar day.
+const gpsVisitAtom = atom<{
+  station: Station;
+  timestamp: number;
+  correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
+} | null>(null);
+
+export const observeGpsStationAtom = atom(
+  null,
+  (get, set, station: Station, timestamp: number) => {
+    const previous = get(gpsVisitAtom);
+    const correction = get(manualStationCorrectionAtom);
+    const sameVisit = (a: Station, b: Station) => {
+      if (sameRouteStation(a, b)) return true;
+      if (!sameStop(a, b)) return false;
+      const stations = get(stationsAtom);
+      return stationVisitIndices(stations).some(
+        (rows) =>
+          rows.some((row) => sameRouteStation(stations[row], a)) &&
+          rows.some((row) => sameRouteStation(stations[row], b))
+      );
+    };
+    if (
+      previous &&
+      previous.correction === correction &&
+      get(arrivedAtom) &&
+      sameVisit(previous.station, station)
+    ) {
+      if (previous.station !== station)
+        set(gpsVisitAtom, { ...previous, station });
+      return;
+    }
+    set(gpsVisitAtom, { station, timestamp, correction });
+  }
+);
+
+export const stationObservationTimeAtom = atom((get) => {
+  const visit = get(gpsVisitAtom);
+  return visit &&
+    sameRouteStation(visit.station, get(stationAtom)) &&
+    visit.correction === get(manualStationCorrectionAtom)
+    ? visit.timestamp
+    : undefined;
+});
+
 const asObservedStop = memoizeWeak(
   (station: Station): Station => ({
     ...station,
     stopCondition: StopCondition.All,
   })
 );
-export const observedStationAtom = atom((get) => {
-  const station = get(stationAtom);
+const asObservedPass = memoizeWeak(
+  (station: Station): Station => ({
+    ...station,
+    stopCondition: StopCondition.Not,
+  })
+);
+export const stationOnObservationDay = (
+  station: Station,
+  timestamp?: number
+) => {
   if (
-    station?.stopCondition !== StopCondition.Holiday &&
-    station?.stopCondition !== StopCondition.Weekday
+    timestamp == null ||
+    (station.stopCondition !== StopCondition.Holiday &&
+      station.stopCondition !== StopCondition.Weekday)
   )
     return station;
-  const recovery = get(lastGpsRecoveryAtom);
-  return recovery &&
-    get(confirmedGpsRecoveryPlatformAtom) &&
-    recovery.isRecoveredPlatform(station) &&
-    !getIsPass(station, recovery.lastUsableFix.timestamp)
-    ? asObservedStop(station)
+  return getIsPass(station, timestamp)
+    ? asObservedPass(station)
+    : asObservedStop(station);
+};
+export const observedStationAtom = atom((get) => {
+  const station = get(stationAtom);
+  return station
+    ? stationOnObservationDay(station, get(stationObservationTimeAtom))
     : station;
 });
 
@@ -316,11 +382,17 @@ const stationState = atom(
     // Once positioning takes over, a later stop at the same station is a new visit.
     const departure = get(displayDepartureAtom);
     const recovery = get(lastGpsRecoveryAtom);
-    if (departure || recovery) {
+    const visit = get(gpsVisitAtom);
+    if (departure || recovery || visit) {
       const changedRoute =
         !sameRouteStation(prev.selectedBound, next.selectedBound) ||
         prev.selectedDirection !== next.selectedDirection ||
         !sameRouteStops(prev.stations, next.stations);
+      if (
+        visit &&
+        (changedRoute || !sameRouteStation(visit.station, next.station))
+      )
+        set(gpsVisitAtom, null);
       if (
         departure &&
         (changedRoute ||
@@ -336,7 +408,12 @@ const stationState = atom(
         recovery &&
         (changedRoute ||
           !next.station ||
-          (!getIsPass(next.station) &&
+          (!getIsPass(
+            next.station,
+            visit && sameRouteStation(visit.station, next.station)
+              ? visit.timestamp
+              : get(locationAtom)?.timestamp
+          ) &&
             !recovery.isRecoveredPlatform(next.station)))
       )
         set(lastGpsRecoveryAtom, null);

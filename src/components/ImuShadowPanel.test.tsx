@@ -949,3 +949,44 @@ test('republishes running after a gap and clears stale comparison results on mis
     jest.useRealTimers();
   }
 });
+
+test('starts recording at a distinct platform when the return visit passes another platform in its group returning platform does not prevent auto-recording', async () => {
+  const previousAppState = AppState.currentState;
+  AppState.currentState = 'active';
+  mockRequestPermissions.mockClear();
+  const store = createStore();
+  const stations = [1, 2, 3, 4].map(
+    (id) =>
+      ({
+        id,
+        groupId: id === 3 ? 1 : id,
+        latitude: 35 + id * 0.01,
+        longitude: 139,
+        stopCondition: id === 3 ? StopCondition.Not : StopCondition.All,
+      }) as Station
+  );
+  mockRouteStops = stations.map((s, i) => ({
+    stationId: s.id,
+    stationGroupId: s.groupId,
+    stopsHere: i !== 2,
+    cumulativeMinutes: i,
+    departureCumulativeMinutes: i,
+  }));
+  store.set(stationsAtom, stations);
+  store.set(stationAtom, stations[0]);
+  store.set(selectedBoundAtom, stations[3]);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  const screen = render(
+    <Provider store={store}>
+      <ImuShadowPanel />
+    </Provider>
+  );
+  try {
+    await act(async () => {});
+    expect(mockRequestPermissions).toHaveBeenCalledTimes(1);
+  } finally {
+    screen.unmount();
+    AppState.currentState = previousAppState;
+    mockRouteStops = undefined;
+  }
+});

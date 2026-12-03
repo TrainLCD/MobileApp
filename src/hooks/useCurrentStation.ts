@@ -2,9 +2,12 @@ import { useAtomValue } from 'jotai';
 import type { Station } from '../@types/graphql';
 import type { LineDirection } from '../models/Bound';
 import {
-  confirmedGpsRecoveryPlatformAtom,
+  currentStationIsRecoveredAtom,
   observedStationAtom,
   selectedDirectionAtom,
+  stationAtom,
+  stationObservationTimeAtom,
+  stationOnObservationDay,
   stationsAtom,
 } from '../store/atoms/station';
 import getIsPass from '../utils/isPass';
@@ -64,11 +67,12 @@ const findWithTrainTypeStation = memoizeLastCalls(
     stations: Station[],
     selectedDirection: LineDirection | null,
     skipPassStation: boolean,
-    stationId: number | null | undefined
+    stationId: number | null | undefined,
+    observedAt?: number
   ): Station | undefined => {
     // 直接マッチを 1 パスで探す
     for (const rs of stations) {
-      if (skipPassStation && getIsPass(rs)) continue;
+      if (skipPassStation && getIsPass(rs, observedAt)) continue;
       if (rs.id === stationId) return rs;
     }
 
@@ -91,7 +95,7 @@ const findWithTrainTypeStation = memoizeLastCalls(
       const idx = isInbound ? j : len - 1 - j;
       const s = stations[idx];
       if (!s) continue;
-      if (skipPassStation && getIsPass(s)) continue;
+      if (skipPassStation && getIsPass(s, observedAt)) continue;
       return s;
     }
     return undefined;
@@ -100,25 +104,32 @@ const findWithTrainTypeStation = memoizeLastCalls(
 
 export const useCurrentStation = (
   skipPassStation = false,
-  withTrainTypes = false
+  withTrainTypes = false,
+  useObservationDay = true
 ): Station | undefined => {
   const stations = useAtomValue(stationsAtom);
-  const stationFromState = useAtomValue(observedStationAtom);
+  const stationFromState = useAtomValue(
+    useObservationDay ? observedStationAtom : stationAtom
+  );
+  const observedAt = useAtomValue(stationObservationTimeAtom);
+  const timestamp = useObservationDay ? observedAt : undefined;
   const selectedDirection = useAtomValue(selectedDirectionAtom);
 
-  const recovered = useAtomValue(confirmedGpsRecoveryPlatformAtom);
-  const basic = findBasicCurrentStation(
+  const recovered = useAtomValue(currentStationIsRecoveredAtom);
+  const scheduled = findBasicCurrentStation(
     stations,
     selectedDirection ?? null,
     stationFromState?.id,
     stationFromState?.groupId
   );
 
+  const basic = scheduled
+    ? stationOnObservationDay(scheduled, timestamp)
+    : scheduled;
   // At a recovered junction the outgoing line can mark this very stop as a pass.
   if (
-    recovered &&
     stationFromState &&
-    recovered.id === stationFromState.id &&
+    recovered &&
     getIsPass(basic) &&
     !getIsPass(stationFromState)
   )
@@ -126,12 +137,14 @@ export const useCurrentStation = (
   const station = basic;
 
   if (skipPassStation || withTrainTypes) {
-    return findWithTrainTypeStation(
+    const result = findWithTrainTypeStation(
       stations,
       selectedDirection ?? null,
       skipPassStation,
-      station?.id
+      station?.id,
+      timestamp
     );
+    return result ? stationOnObservationDay(result, timestamp) : result;
   }
 
   // NOTE: 路線が選択されていない場合stationはnullishになる

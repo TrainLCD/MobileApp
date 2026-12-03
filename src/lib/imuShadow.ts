@@ -42,6 +42,48 @@ export const physicalVisitIndices = <T>(
   return visits;
 };
 
+/** Both platform rows at a junction share an arrival and a departure.
+ * When the service passes a timetable stop, remove its dwell from subsequent times.
+ */
+export const getVisitTimings = (
+  stops: readonly RouteStop[],
+  visits: readonly number[][],
+  servesStop?: (stop: RouteStop, index: number) => boolean
+) => {
+  const timings: {
+    cumulativeMinutes: number | null;
+    departureCumulativeMinutes: number | null;
+  }[] = [];
+  let skippedMinutes = 0;
+  for (const visit of visits) {
+    let arrival: number | undefined;
+    let departure: number | undefined;
+    for (const i of visit) {
+      const row = stops[i];
+      if (row.cumulativeMinutes != null) arrival ??= row.cumulativeMinutes;
+      if (row.departureCumulativeMinutes != null)
+        departure = row.departureCumulativeMinutes;
+    }
+    const times = {
+      cumulativeMinutes: arrival == null ? null : arrival - skippedMinutes,
+      departureCumulativeMinutes:
+        departure == null ? null : departure - skippedMinutes,
+    };
+    for (const i of visit) timings[i] = times;
+    if (
+      arrival != null &&
+      departure != null &&
+      Number.isFinite(departure - arrival) &&
+      departure > arrival &&
+      servesStop &&
+      visit.some((i) => stops[i].stopsHere) &&
+      !visit.some((i) => stops[i].stopsHere && servesStop(stops[i], i))
+    )
+      skippedMinutes += departure - arrival;
+  }
+  return timings;
+};
+
 export const findImuOriginIndex = (
   stops: readonly RouteStop[],
   id: number,
@@ -133,11 +175,15 @@ export const buildLeg = (
       sum += d;
     }
   }
-  const departure = stops[departureIndex];
+  const timings = getVisitTimings(
+    stops,
+    physicalVisitIndices(stops, samePhysicalStop),
+    service?.servesStop
+  );
+  const departure = timings[departureIndex].departureCumulativeMinutes;
+  const arrival = timings[nextIndex].cumulativeMinutes;
   const minutes =
-    to.cumulativeMinutes != null && departure.departureCumulativeMinutes != null
-      ? to.cumulativeMinutes - departure.departureCumulativeMinutes
-      : null;
+    arrival != null && departure != null ? arrival - departure : null;
   const aliases = new Set<number>();
   let firstTargetRow = nextIndex;
   while (

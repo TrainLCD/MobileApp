@@ -108,6 +108,7 @@ export const wouldUndoGpsRecovery = (
     )
       return false;
     const index = visit.indexOfStation(station);
+    if (index < 0) return false;
     return (
       (!visit.isRecoveredPlatform(station) &&
         index < visit.index &&

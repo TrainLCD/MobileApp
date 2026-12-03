@@ -128,8 +128,8 @@ const classifyCoarseFix = (
       candidateDistance >= ARRIVED_MIN_THRESHOLD + bonus
     )
       return 'hold';
-    const targetMinutes =
-      etaRoute.stops[etaRoute.targetIndex]?.cumulativeMinutes;
+    const timings = etaRoute.service.timings(holiday);
+    const targetMinutes = timings[etaRoute.targetIndex]?.cumulativeMinutes;
     if (targetMinutes == null) return 'hold';
     // ETA lists weekday- and holiday-only stops on both days. Use the same
     // service-day decision as the GPS arrival, retaining unknown ETA rows.
@@ -138,7 +138,7 @@ const classifyCoarseFix = (
       etaRoute.targetIndex,
       (stop, i) => etaRoute.service.servesStop(stop, i, holiday)
     );
-    const followingStop = etaRoute.stops[nextIndex];
+    const followingStop = timings[nextIndex];
     if (followingStop?.cumulativeMinutes == null || !visit.includes(nextIndex))
       return 'hold';
     // Arrival-to-arrival includes the dwell at the missed stop.
@@ -158,7 +158,7 @@ const classifyCoarseFix = (
           etaRoute.service.servesStop(stop, i, holiday)
         ).nextIndex < 0,
       indexOfStation: etaRoute.service.indexOfStation,
-      index: nextIndex,
+      index: etaRoute.service.indexOfStation(candidate),
       arrived: candidate,
     };
   }
