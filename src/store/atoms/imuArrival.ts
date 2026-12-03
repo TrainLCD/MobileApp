@@ -14,6 +14,7 @@ import { getIsHoliday } from '~/utils/isHoliday';
 import { sameStop } from '~/utils/stationVisits';
 import {
   lastGpsRecoveryAtom,
+  lastUsableRecoveryFixAtom,
   locationAtom,
   type RecoveredVisit,
 } from './gpsProgress';
@@ -251,10 +252,10 @@ export const applyGpsRecoveryAtom = atom(
       approaching: false,
     }));
     set(stationForHeaderAtom, station);
+    set(lastUsableRecoveryFixAtom, fix);
     set(lastGpsRecoveryAtom, {
       ...candidate,
       arrived: station,
-      lastUsableFix: fix,
       // At the timetable boundary the displayed service can wrap to its first row.
       nextStation: candidate.atTimetableEnd ? nextStation : undefined,
       correction: departure.correction,

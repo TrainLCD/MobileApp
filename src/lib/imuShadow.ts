@@ -182,7 +182,7 @@ export const buildLeg = (
   const timings = getVisitTimings(
     stops,
     physicalVisitIndices(stops, samePhysicalStop),
-    service?.servesStop
+    service && ((stop, i) => i === fromIndex || service.servesStop(stop, i))
   );
   const departure = timings[departureIndex].departureCumulativeMinutes;
   const arrival = timings[nextIndex].cumulativeMinutes;

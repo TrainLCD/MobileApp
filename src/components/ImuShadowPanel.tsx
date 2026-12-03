@@ -56,6 +56,7 @@ import {
   selectedDirectionAtom,
   showImuDepartureAtom,
   stationAtom,
+  stationObservationTimeAtom,
   stationsAtom,
 } from '~/store/atoms/station';
 import { isJapanese } from '~/translation';
@@ -123,6 +124,7 @@ export const ImuShadowPanel = () => {
   const direction = useAtomValue(selectedDirectionAtom);
   const stations = useAtomValue(stationsAtom);
   const currentStation = useAtomValue(stationAtom);
+  const observedAt = useAtomValue(stationObservationTimeAtom);
   const arrived = useAtomValue(arrivedAtom);
   const [foreground, setForeground] = useState(
     AppState.currentState === 'active'
@@ -313,7 +315,12 @@ export const ImuShadowPanel = () => {
   }, [routeKey, autoMode, focused]);
 
   const service = getTimetableService(stops, stations, travelsInStoredOrder);
+  const observedOrigin = currentStation
+    ? service.observedOriginIndex(currentStation, observedAt)
+    : null;
   const servedVisits = service.visits.flatMap((visit) => {
+    if (observedOrigin != null && visit.includes(observedOrigin))
+      return [observedOrigin];
     const first = visit.find(
       (i) =>
         stops[i].stationId != null &&
@@ -325,7 +332,10 @@ export const ImuShadowPanel = () => {
   const availableStarts = servedVisits.slice(0, -1);
   const findAutoStartIndex = (station: typeof currentStation) => {
     if (!station) return null;
-    const index = service.observedOriginIndex(station);
+    const index = service.observedOriginIndex(
+      station,
+      store.get(stationObservationTimeAtom)
+    );
     return index != null && availableStarts.includes(index) ? index : null;
   };
   const autoStartIndex = findAutoStartIndex(currentStation);

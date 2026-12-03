@@ -48,6 +48,7 @@ import {
   selectedDirectionAtom,
   showImuDepartureAtom,
   stationAtom,
+  stationObservationTimeAtom,
   stationsAtom,
 } from '~/store/atoms/station';
 import { approachLeadMinutes } from '~/utils/etaFallback';
@@ -75,6 +76,7 @@ export const DevImuArrival = () => {
     Platform.OS === 'ios' || !!nativeMotion?.setRideBackgroundEnabled;
   const store = useStore();
   const origin = useAtomValue(stationAtom);
+  const originObservedAt = useAtomValue(stationObservationTimeAtom);
   const target = useNextStation(true, origin ?? undefined);
   const stations = useAtomValue(stationsAtom);
   const direction = useAtomValue(selectedDirectionAtom);
@@ -178,7 +180,7 @@ export const DevImuArrival = () => {
         stations,
         travelsInStoredOrder
       );
-      const startIndex = service.observedOriginIndex(origin);
+      const startIndex = service.observedOriginIndex(origin, originObservedAt);
       if (startIndex == null) return;
       const segment = buildLeg(
         route.stops,
@@ -507,6 +509,7 @@ export const DevImuArrival = () => {
     route,
     travelsInStoredOrder,
     origin,
+    originObservedAt,
     target,
     bound,
     direction,

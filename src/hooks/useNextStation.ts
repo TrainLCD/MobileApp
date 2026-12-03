@@ -1,6 +1,7 @@
 import { useAtomValue } from 'jotai';
 import type { Station } from '~/@types/graphql';
 import dropEitherJunctionStation from '~/utils/dropJunctionStation';
+import { localDayStart } from '~/utils/isHoliday';
 import { memoizeLastCalls } from '~/utils/memoizeLastCalls';
 import reverseStations from '~/utils/reverseStations';
 import { selectedDirectionAtom, stationsAtom } from '../store/atoms/station';
@@ -19,7 +20,8 @@ const computeNextStation = memoizeLastCalls(
     isLoopLine: boolean,
     stationId: number | null | undefined,
     stationGroupId: number | null | undefined,
-    ignorePass: boolean
+    ignorePass: boolean,
+    day: number
   ): Station | undefined => {
     const orderedStations = isInbound
       ? stations
@@ -66,14 +68,14 @@ const computeNextStation = memoizeLastCalls(
       return undefined;
     }
 
-    if (!ignorePass || !getIsPass(actualNextStation)) {
+    if (!ignorePass || !getIsPass(actualNextStation, day)) {
       return actualNextStation;
     }
 
     // 通過駅をスキップして次の停車駅を探す
     for (let i = stationIndex + 1; i < orderedStations.length; i++) {
       const s = orderedStations[i];
-      if (s && !getIsPass(s)) {
+      if (s && !getIsPass(s, day)) {
         return s;
       }
     }
@@ -83,7 +85,8 @@ const computeNextStation = memoizeLastCalls(
 
 export const useNextStation = (
   ignorePass = true,
-  originStation?: Station
+  originStation?: Station,
+  observedAt?: number
 ): Station | undefined => {
   const stationsFromState = useAtomValue(stationsAtom);
   const selectedDirection = useAtomValue(selectedDirectionAtom);
@@ -108,6 +111,7 @@ export const useNextStation = (
     isLoopLine,
     station?.id,
     station?.groupId,
-    ignorePass
+    ignorePass,
+    localDayStart(observedAt)
   );
 };

@@ -145,12 +145,14 @@ export const getTimetableService = memoizeLastCalls(
         (station.groupId != null && station.groupId === stop.stationGroupId)
       );
     };
-    const observedOriginIndex = (station: Station) => {
+    const observedOriginIndex = (station: Station, observedAt?: number) => {
+      const holiday =
+        observedAt == null ? undefined : getIsHoliday(new Date(observedAt));
       return findImuOriginIndex(
         stops,
         station.id,
         station.groupId,
-        { servesStop },
+        { servesStop: (stop, i) => servesStop(stop, i, holiday) },
         (i) => {
           if (matchesAt(station, i)) return true;
           if (

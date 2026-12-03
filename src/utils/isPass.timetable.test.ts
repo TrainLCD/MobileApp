@@ -167,3 +167,33 @@ it.each([
     ).toBe(expected);
   }
 );
+
+it('日曜に確認した休日停車駅から、月曜の次駅へ発車する', () => {
+  jest.useFakeTimers().setSystemTime(new Date('2026-12-07T00:00:01Z'));
+  try {
+    const stations = [1, 2, 3].map((id) =>
+      createStation(id, {
+        stopCondition: id < 3 ? StopCondition.Holiday : StopCondition.All,
+      })
+    );
+    const stops = stations.map((s, i) => ({
+      stationId: s.id,
+      stationGroupId: s.groupId,
+      stopsHere: true,
+      cumulativeMinutes: i * 2,
+      departureCumulativeMinutes: i * 2 + 0.5,
+    }));
+    const service = getTimetableService(stops, stations, true);
+    expect(service.observedOriginIndex(stations[0])).toBeNull();
+    const origin = service.observedOriginIndex(
+      stations[0],
+      Date.parse('2026-12-06T23:59:59Z')
+    );
+    expect(origin).toBe(0);
+    expect(
+      buildLeg(stops, origin ?? -1, () => 500, service)?.leg
+    ).toMatchObject({ toId: 3, etaSeconds: 180 });
+  } finally {
+    jest.useRealTimers();
+  }
+});

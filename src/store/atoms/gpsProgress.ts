@@ -47,9 +47,10 @@ export type RecoveredVisit = {
   nextStation?: Station;
 };
 
+export const lastUsableRecoveryFixAtom = atom<LocationObject | null>(null);
+
 export const lastGpsRecoveryAtom = atom<
   | (RecoveredVisit & {
-      lastUsableFix: LocationObject;
       correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
     })
   | null

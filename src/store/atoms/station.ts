@@ -9,6 +9,7 @@ import { sameStop, stationVisitIndices } from '~/utils/stationVisits';
 import type { LineDirection } from '../../models/Bound';
 import {
   lastGpsRecoveryAtom,
+  lastUsableRecoveryFixAtom,
   locationAtom,
   wouldUndoGpsRecovery,
 } from './gpsProgress';
@@ -176,7 +177,7 @@ export const holdingGpsRecoveryAtom = atom((get) => {
 // During a rollback hold the display uses the last fix used by station guidance.
 export const heldApproachLocationAtom = atom((get) =>
   get(holdingGpsRecoveryAtom)
-    ? get(lastGpsRecoveryAtom)?.lastUsableFix
+    ? (get(lastUsableRecoveryFixAtom) ?? undefined)
     : undefined
 );
 

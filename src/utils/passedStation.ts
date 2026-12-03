@@ -57,7 +57,8 @@ export const findPassedStation = (
   currentStation: Station | null | undefined,
   latitude: number | null | undefined,
   longitude: number | null | undefined,
-  accuracy: number | null | undefined
+  accuracy: number | null | undefined,
+  observedAt?: number
 ): Station | undefined => {
   if (!currentStation || latitude == null || longitude == null) {
     return undefined;
@@ -90,7 +91,7 @@ export const findPassedStation = (
   for (let i = currentIndex; i < orderedStations.length - 1; i++) {
     const start = orderedStations[i];
     // 現在駅より先は、通過駅が続く間だけを候補にする
-    if (i > currentIndex && !getIsPass(start)) {
+    if (i > currentIndex && !getIsPass(start, observedAt)) {
       break;
     }
     const startCoordinates = sections.coordinates[i];

@@ -5,7 +5,10 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { Station } from '~/@types/graphql';
 import { ARRIVED_GRACE_PERIOD_MS } from '~/constants';
 import { LOCATION_TIME_INTERVAL } from '~/constants/location';
-import { resolveRecoveryPlatform } from '~/store/atoms/gpsProgress';
+import {
+  lastUsableRecoveryFixAtom,
+  resolveRecoveryPlatform,
+} from '~/store/atoms/gpsProgress';
 import {
   applyGpsRecoveryAtom,
   gpsRecoveryVisitAtom,
@@ -81,7 +84,11 @@ export const useRefreshStation = (): void => {
     recoveryVisit,
     location
   );
-  const nextAfterNearest = useNextStation(true, nearestStation);
+  const nextAfterNearest = useNextStation(
+    true,
+    nearestStation,
+    location?.timestamp
+  );
   // 到着圏を取りこぼしたまま通り過ぎた通過駅。現在駅が後方に取り残されたときの自己修復に使う
   const passedStation = usePassedStation();
   const canGoForward = useCanGoForward();
@@ -355,13 +362,8 @@ export const useRefreshStation = (): void => {
     });
 
     const recovery = store.get(lastGpsRecoveryAtom);
-    if (
-      recovery &&
-      location &&
-      location === store.get(locationAtom) &&
-      recovery.lastUsableFix !== location
-    ) {
-      store.set(lastGpsRecoveryAtom, { ...recovery, lastUsableFix: location });
+    if (recovery && location && location === store.get(locationAtom)) {
+      store.set(lastUsableRecoveryFixAtom, location);
     }
 
     if (isArrived && !getIsPass(nearestStation, location?.timestamp)) {
