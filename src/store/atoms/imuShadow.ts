@@ -1,7 +1,11 @@
 import { atom } from 'jotai';
 import { atomWithLazy } from 'jotai/vanilla/utils';
 import { STORAGE_KEYS } from '~/constants/storage';
-import type { ImuStopTrial, StopTrialPhase } from '~/lib/imuStopTrial';
+import type {
+  ImuStopTrial,
+  StopTrialObservation,
+  StopTrialPhase,
+} from '~/lib/imuStopTrial';
 import { storage } from '~/lib/storage';
 
 // Restore the opt-in before the ride screen chooses which IMU mode to use.
@@ -23,5 +27,6 @@ export const imuRecordingActiveAtom = atom(false);
 // can retry a pending arrival when a new stop decision arrives.
 export const recordedRidePhaseAtom = atom<{
   phase: StopTrialPhase;
+  observation?: StopTrialObservation;
   timeMs: number;
 } | null>(null);
