@@ -158,17 +158,43 @@ const classifyCoarseFix = (
       fix.timestamp < recovery.targetArrivalMs + remainingMs
     )
       return 'hold';
+    const nextAfterRecovery = (onHoliday: boolean) =>
+      nextScheduledVisit(
+        etaRoute.stops,
+        nextIndex,
+        (stop, i) => etaRoute.service.servesStop(stop, i, onHoliday),
+        etaRoute.service.visits
+      ).nextIndex;
     return {
       servesPlatform,
       isRecoveredPlatform: (station) =>
         etaRoute.service.matchesAt(station, nextIndex),
-      atTimetableEnd:
-        nextScheduledVisit(
-          etaRoute.stops,
-          nextIndex,
-          (stop, i) => etaRoute.service.servesStop(stop, i, holiday),
-          etaRoute.service.visits
-        ).nextIndex < 0,
+      atTimetableEnd: nextAfterRecovery(holiday) < 0,
+      isScheduledReturn: (station, atMs) => {
+        const day = getIsHoliday(new Date(atMs));
+        const next = nextAfterRecovery(day);
+        const nextVisit = etaRoute.service.visits.find((rows) =>
+          rows.includes(next)
+        );
+        if (
+          !nextVisit?.some((i) =>
+            etaRoute.service.servesPlatformAt(station, i, day)
+          )
+        )
+          return false;
+        const rows = etaRoute.service.timings(
+          day,
+          day === holiday ? undefined : visit
+        );
+        const from = rows[nextIndex]?.cumulativeMinutes;
+        const to = rows[next]?.cumulativeMinutes;
+        return (
+          from != null &&
+          to != null &&
+          to > from &&
+          atMs >= fix.timestamp + (to - from) * 60_000
+        );
+      },
       indexOfStation: etaRoute.service.indexOfStation,
       index: etaRoute.service.indexOfStation(candidate.station),
       arrived: candidate.station,

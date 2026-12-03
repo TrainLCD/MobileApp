@@ -6,7 +6,7 @@ import { isEtaAssistEnabled } from '~/lib/remoteConfig';
 import { store } from '~/store';
 import { etaStopsAtom } from '~/store/atoms/etaFallback';
 import { stationsAtom } from '~/store/atoms/station';
-import type { EtaFallbackStop } from '~/utils/etaFallback';
+import type { EtaFallbackStop, EtaPlatformTime } from '~/utils/etaFallback';
 import { getTimetableService } from '~/utils/isPass';
 import { memoizeLastCalls } from '~/utils/memoizeLastCalls';
 import { uniqueVisitIndex } from '~/utils/stationVisits';
@@ -55,22 +55,44 @@ const extractStops = (
     );
     // A connected route includes the transfer walk between the two arrivals.
     // The clock starts at the platform actually observed by GPS.
-    const offsets: Record<number, number> = {};
-    if (scheduled.length > 1) {
-      const firstArrival = scheduled
-        .map((i) => stops[i].cumulativeMinutes)
-        .find((time) => time != null);
-      if (firstArrival != null) {
-        for (const id of ids) {
-          const row =
-            scheduled.find((i) => stops[i].stationId === id) ??
-            scheduled.find((i) =>
-              service.servedIdsAt(i, visitHoliday).includes(id)
-            );
-          const arrival = row == null ? null : stops[row].cumulativeMinutes;
-          if (arrival != null && arrival > firstArrival)
-            offsets[id] = arrival - firstArrival;
-        }
+    const platforms: EtaPlatformTime[] = [];
+    const firstArrival = scheduled
+      .map((i) => stops[i].cumulativeMinutes)
+      .find((time) => time != null);
+    if (
+      firstArrival != null &&
+      scheduled.some(
+        (i) => (stops[i].cumulativeMinutes ?? firstArrival) > firstArrival
+      )
+    ) {
+      for (const i of scheduled) {
+        const row = stops[i];
+        if (row.stationId == null || row.cumulativeMinutes == null) continue;
+        const mapped = service.platformRowAt(i, visitHoliday);
+        const aliases = service
+          .servedIdsAt(i, visitHoliday)
+          .filter(
+            (id) =>
+              id !== row.stationId &&
+              !scheduled.some((j) => stops[j].stationId === id)
+          );
+        const id =
+          mapped == null
+            ? row.stationId
+            : (stations[mapped].id ?? row.stationId);
+        const platformAliases = new Set([row.stationId, ...aliases]);
+        platformAliases.delete(id);
+        platforms.push({
+          stationId: id,
+          aliases: [...platformAliases],
+          routeIndex: mapped,
+          cumulativeMinutes:
+            cumulativeMinutes + (row.cumulativeMinutes - firstArrival),
+          departureCumulativeMinutes:
+            cumulativeMinutes +
+            ((row.departureCumulativeMinutes ?? row.cumulativeMinutes) -
+              firstArrival),
+        });
       }
     }
     ids.delete(stationId);
@@ -78,7 +100,7 @@ const extractStops = (
       stationId,
       ...(platformId != null ? { routeIndex } : {}),
       ...(ids.size ? { aliases: [...ids] } : {}),
-      ...(Object.keys(offsets).length ? { arrivalOffsetById: offsets } : {}),
+      ...(platforms.length > 1 ? { platforms } : {}),
       cumulativeMinutes,
       departureCumulativeMinutes,
     });

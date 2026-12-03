@@ -52,6 +52,7 @@ const setup = ({
   sharedTimetableId = false,
   viaHolidayStop = false,
   repeatedStop = false,
+  returnToMissedStop = false,
   returnServed = false,
   duplicateTransfer = false,
   viaPass = false,
@@ -122,6 +123,7 @@ const setup = ({
           },
         ]
       : []),
+    ...(returnToMissedStop ? [{ station: toshimaen, seconds: 360 }] : []),
     { station: shinEgota, seconds: 400 },
     ...(repeatedStop
       ? [
@@ -744,4 +746,16 @@ it('後続駅の到着時刻だけが再取得で変わった場合も、新し�
   expect(store.get(stationAtom)).toBe(kasugacho);
   receive(35.00168, 1414, departureTime + 280_000);
   expect(store.get(stationAtom)).toBe(nerima);
+});
+
+it('復帰した次の停車が折返しなら、到着可能な時刻から戻り方向の測位を受理する', () => {
+  const { store, receive, departureTime, toshimaen, nerima } = setup({
+    returnToMissedStop: true,
+  });
+  receive(35.00168, 1414, departureTime + 220_000);
+  expect(store.get(stationAtom)).toBe(nerima);
+  receive(35.00635, 800, departureTime + 359_999);
+  expect(store.get(stationAtom)).toBe(nerima);
+  receive(35.00635, 800, departureTime + 360_001);
+  expect(store.get(stationAtom)).toBe(toshimaen);
 });

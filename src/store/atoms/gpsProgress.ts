@@ -41,6 +41,7 @@ export type RecoveredVisit = {
   atTimetableEnd: boolean;
   servesPlatform: (station: Station) => boolean;
   isRecoveredPlatform: (station: Station) => boolean;
+  isScheduledReturn: (station: Station, atMs: number) => boolean;
   index: number;
   indexOfStation: (station: Station, start?: number) => number;
   arrived: Station;
@@ -110,14 +111,19 @@ export const wouldUndoGpsRecovery = (
       return false;
     const index = visit.indexOfStation(station);
     if (index < 0) return false;
-    return (
+    const backwards =
       (!visit.isRecoveredPlatform(station) &&
         index < visit.index &&
         covers(recoveredDistance)) ||
       (current &&
         !sameStop(station, current) &&
         index < currentIndex &&
-        covers(currentDistance))
+        covers(currentDistance));
+    if (!backwards) return false;
+    const later = visit.indexOfStation(station, visit.index + 1);
+    return (
+      later < Math.max(currentIndex, visit.index + 1) ||
+      !visit.isScheduledReturn(station, fix.timestamp)
     );
   });
 };

@@ -253,6 +253,32 @@ describe('useEtaFallback / getEtaPhaseNow', () => {
       });
       expect(getEtaPhaseNow(T0 + 61_000)?.kind).toBe(phase);
     }
+    store.set(etaAnchorAtom, {
+      stationId: 2,
+      kind: 'DEPARTED',
+      observedAtMs: T0,
+    });
+    expect(getEtaPhaseNow(T0 + 60_000)).toEqual({
+      kind: 'RUNNING',
+      targetStationId: 20,
+    });
+    expect(getEtaPhaseNow(T0 + 215_000)).toEqual({
+      kind: 'DWELLING',
+      stationId: 20,
+    });
+    expect(getEtaPhaseNow(T0 + 241_000)).toEqual({
+      kind: 'RUNNING',
+      targetStationId: 3,
+    });
+    store.set(etaAnchorAtom, {
+      stationId: 20,
+      kind: 'DEPARTED',
+      observedAtMs: T0,
+    });
+    expect(getEtaPhaseNow(T0 + 1)).toEqual({
+      kind: 'RUNNING',
+      targetStationId: 3,
+    });
   });
 
   it('日曜に停車した駅から月曜に発車しても、当日の次駅と測位の進行上限を求める', () => {

@@ -8,17 +8,20 @@ import { uniqueVisitIndex } from './stationVisits';
  * estimateArrivalTimes の stops から stopsHere === true のみを抽出し、
  * 進行方向順・絶対累積分(from駅基準)のまま渡すこと。
  */
-export type EtaFallbackStop = {
+export type EtaPlatformTime = {
   stationId: number;
   aliases?: number[];
-  /** Time from the first served platform to the observed boarding platform (minutes). */
-  arrivalOffsetById?: Record<number, number>;
   /** Index of the platform in the selected station list, including return visits. */
   routeIndex?: number;
   /** from駅基準の累積到着分(絶対値) */
   cumulativeMinutes: number;
   /** from駅基準の累積発車分(絶対値) */
   departureCumulativeMinutes: number;
+};
+
+export type EtaFallbackStop = EtaPlatformTime & {
+  /** Each platform on a transfer with distinct arrival times, in travel order. */
+  platforms?: EtaPlatformTime[];
 };
 
 /**
@@ -110,23 +113,44 @@ export const estimateEtaPosition = (
     anchorRouteIndex: anchorStop.routeIndex,
     targetRouteIndex: target.routeIndex,
   });
+  const platforms = anchorStop.platforms;
+  const observed = platforms
+    ? uniqueVisitIndex(
+        platforms,
+        (p) =>
+          p.stationId === anchor.stationId ||
+          !!p.aliases?.includes(anchor.stationId)
+      )
+    : -1;
+  const platform = platforms?.[observed];
+  // GPS can detect departure from the alighting platform during the transfer walk.
+  // Continue the clock through the boarding platform before moving to the next leg.
+  const transfer =
+    anchor.kind === 'DEPARTED' &&
+    platforms &&
+    observed >= 0 &&
+    observed + 1 < platforms.length;
   const base =
     anchor.kind === 'DEPARTED'
-      ? anchorStop.departureCumulativeMinutes
-      : anchorStop.cumulativeMinutes +
-        (anchorStop.arrivalOffsetById?.[anchor.stationId] ?? 0);
-  const scanStart = anchor.kind === 'DEPARTED' ? i0 + 1 : i0;
+      ? transfer && platform
+        ? platform.departureCumulativeMinutes
+        : anchorStop.departureCumulativeMinutes
+      : (platform?.cumulativeMinutes ?? anchorStop.cumulativeMinutes);
+  const timeline = transfer
+    ? [...platforms.slice(observed + 1), ...stops.slice(i0 + 1)]
+    : stops;
+  const scanStart = transfer ? 0 : anchor.kind === 'DEPARTED' ? i0 + 1 : i0;
 
   // 現在の仮想累積分(基準分 + アンカー観測からの経過分)。
   const m = base + (nowMs - anchor.observedAtMs) / 60_000;
 
-  const terminal = stops[stops.length - 1];
+  const terminal = timeline[timeline.length - 1];
 
   // 直前停車駅の生の発車累積分。走査先頭では base を用いる。
   let prevDep = base;
 
-  for (let i = scanStart; i < stops.length; i += 1) {
-    const stop = stops[i];
+  for (let i = scanStart; i < timeline.length; i += 1) {
+    const stop = timeline[i];
     const arr = stop.cumulativeMinutes;
 
     // AT_STATION アンカーの自駅は到着済みなので接近判定をスキップし、
