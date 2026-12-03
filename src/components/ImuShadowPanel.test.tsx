@@ -410,6 +410,41 @@ test('retains ten seconds after a manually labelled arrival and resets the depar
   }
 });
 
+test('ends the active recording when a refetch changes a stop condition', async () => {
+  const previous = AppState.currentState;
+  AppState.currentState = 'active';
+  const store = createStore();
+  const stations = [1, 2, 3].map(
+    (id) => ({ id, stopCondition: StopCondition.All }) as Station
+  );
+  store.set(stationsAtom, stations);
+  store.set(stationAtom, stations[0]);
+  store.set(selectedBoundAtom, stations[2]);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  const screen = render(
+    <Provider store={store}>
+      <ImuShadowPanel />
+    </Provider>
+  );
+  try {
+    await act(async () => {});
+    const recording = getLastImuShadowRecording();
+    expect(recording?.endReason).toBeNull();
+    await act(async () =>
+      store.set(
+        stationsAtom,
+        stations.map((s) =>
+          s.id === 2 ? { ...s, stopCondition: StopCondition.Not } : s
+        )
+      )
+    );
+    expect(recording?.endReason).toBe('route-changed');
+  } finally {
+    screen.unmount();
+    AppState.currentState = previous;
+  }
+});
+
 test('waits for a known stopped station instead of starting on the wrong leg', async () => {
   const originalState = AppState.currentState;
   AppState.currentState = 'active';

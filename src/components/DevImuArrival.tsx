@@ -174,7 +174,7 @@ export const DevImuArrival = () => {
     let leg: Leg | undefined;
     let etaRoute: ImuLegContext['etaRoute'];
     if (route?.stops) {
-      const { servesStop } = getTimetableService(
+      const service = getTimetableService(
         route.stops,
         stations,
         travelsInStoredOrder
@@ -183,21 +183,21 @@ export const DevImuArrival = () => {
         route.stops,
         origin.id,
         origin.groupId,
-        servesStop
+        service
       );
       if (startIndex == null) return;
       const segment = buildLeg(
         route.stops,
         startIndex,
         getTrackDistance,
-        servesStop
+        service
       );
       if (!segment) return;
       leg = segment.leg;
       etaRoute = {
         stops: route.stops,
         targetIndex: segment.nextIndex,
-        servesStop,
+        servesStop: service.servesStop,
       };
     } else if (
       origin.id !== target.id &&

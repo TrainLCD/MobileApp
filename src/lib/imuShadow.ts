@@ -7,6 +7,10 @@ export type RouteStop = {
   cumulativeMinutes?: number | null;
   departureCumulativeMinutes?: number | null;
 };
+type TimetableService = {
+  servesStop: (stop: RouteStop, index: number) => boolean;
+  stationAt?: (index: number) => { id?: number | null } | undefined;
+};
 export type Leg = {
   fromId: number;
   toId: number;
@@ -41,11 +45,13 @@ export const findImuOriginIndex = (
   stops: readonly RouteStop[],
   id: number,
   groupId?: number | null,
-  servesStop?: (stop: RouteStop, index: number) => boolean
+  service?: TimetableService
 ): number | null => {
   const visits = physicalVisitIndices(stops, samePhysicalStop);
   const exact = visits.filter((visit) =>
-    visit.some((i) => stops[i].stationId === id)
+    visit.some(
+      (i) => stops[i].stationId === id || service?.stationAt?.(i)?.id === id
+    )
   );
   const matches = exact.length
     ? exact
@@ -60,7 +66,7 @@ export const findImuOriginIndex = (
       (i) =>
         stops[i].stationId != null &&
         stops[i].stopsHere &&
-        (servesStop?.(stops[i], i) ?? true)
+        (service?.servesStop(stops[i], i) ?? true)
     ) ?? null
   );
 };
@@ -93,7 +99,7 @@ export const buildLeg = (
   stops: readonly RouteStop[],
   fromIndex: number,
   getDistance: (a: number, b: number) => number | null,
-  servesStop?: (stop: RouteStop, index: number) => boolean
+  service?: TimetableService
 ): { leg: Leg; nextIndex: number } | null => {
   const from = stops[fromIndex];
   if (from?.stationId == null || from.stopsHere !== true) {
@@ -104,7 +110,7 @@ export const buildLeg = (
   const { departureIndex, nextIndex } = nextScheduledVisit(
     stops,
     fromIndex,
-    servesStop
+    service?.servesStop
   );
   const to = stops[nextIndex];
   if (to?.stationId == null) {
@@ -130,7 +136,11 @@ export const buildLeg = (
     to.cumulativeMinutes != null && departure.departureCumulativeMinutes != null
       ? to.cumulativeMinutes - departure.departureCumulativeMinutes
       : null;
-  const toAliases: number[] = [];
+  const routeTargetId = service?.stationAt?.(nextIndex)?.id;
+  const toAliases: number[] =
+    routeTargetId != null && routeTargetId !== to.stationId
+      ? [routeTargetId]
+      : [];
   for (
     let i = nextIndex + 1;
     i < stops.length && samePhysicalStop(to, stops[i]);

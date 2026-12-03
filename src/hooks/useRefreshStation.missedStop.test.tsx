@@ -33,6 +33,8 @@ afterEach(() => {
 const setup = ({
   missedLatitude = 35.00635,
   junction = false,
+  junctionPass = false,
+  priorPlatform = false,
   viaHolidayStop = false,
   repeatedStop = false,
   returnServed = false,
@@ -50,9 +52,17 @@ const setup = ({
   const kasugacho = stop(37, 35.02);
   const toshimaen = stop(36, missedLatitude);
   const nerima = { ...stop(35, 35), stopCondition };
-  const junctionExit = { ...nerima, id: 45, latitude: 34.9999 };
+  const junctionExit = {
+    ...nerima,
+    id: 45,
+    latitude: junctionPass ? nerima.latitude : 34.9999,
+    stopCondition: junctionPass ? StopCondition.Not : nerima.stopCondition,
+  };
   const shinEgota = stop(34, 34.986);
   const timetable = [
+    ...(priorPlatform
+      ? [{ station: { ...shinEgota, id: 90, latitude: 35.05 }, seconds: -100 }]
+      : []),
     { station: kasugacho, seconds: 0 },
     { station: toshimaen, seconds: 100 },
     ...(viaHolidayStop || repeatedStop
@@ -70,7 +80,9 @@ const setup = ({
         ]
       : []),
     { station: nerima, seconds: 220 },
-    ...(junction ? [{ station: junctionExit, seconds: 220 }] : []),
+    ...(junction || junctionPass
+      ? [{ station: junctionExit, seconds: 220 }]
+      : []),
     ...(viaPass
       ? [
           {
@@ -438,4 +450,24 @@ it('環状線で後ろの駅を示す測位を保留した間も、接近表示�
   receive(35.00635, 1414, departureTime + 300_000);
   expect(store.get(stationAtom)).toBe(nerima);
   expect(result.current).toBe(shinEgota);
+});
+
+it('接続駅の同一座標に通過扱いの駅IDがあっても停車する駅IDで到着する', () => {
+  const { store, receive, departureTime, nerima } = setup({
+    junctionPass: true,
+  });
+  receive(35.00168, 1414, departureTime + 220_000);
+  expect(store.get(stationAtom)).toBe(nerima);
+  expect(store.get(stationForHeaderAtom)).toBe(nerima);
+  expect(store.get(etaAnchorAtom)?.stationId).toBe(nerima.id);
+});
+
+it('後続ホームの路線別IDを特定できれば、手前の別ホームの駅グループ一致で保留しない', () => {
+  const { store, receive, departureTime, nerima, shinEgota } = setup({
+    priorPlatform: true,
+  });
+  receive(35.00168, 1414, departureTime + 220_000);
+  expect(store.get(stationAtom)).toBe(nerima);
+  receive(34.986, 1800, departureTime + 400_000);
+  expect(store.get(stationAtom)).toBe(shinEgota);
 });

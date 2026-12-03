@@ -65,31 +65,46 @@ export const getTimetableService = memoizeLastCalls(
     stations: Station[],
     travelsInStoredOrder: boolean
   ) => {
-    const timetable = indexVisits(
-      stops,
-      physicalVisitIndices(stops, samePhysicalStop),
-      (stop) => stop.stationId
-    );
-    const route = indexVisits(
+    const etaVisits = physicalVisitIndices(stops, samePhysicalStop);
+    const routeVisits = physicalVisitIndices(
       stations,
-      physicalVisitIndices(
-        stations,
-        (a, b) =>
-          (a.id != null && a.id === b.id) ||
-          (a.groupId != null && a.groupId === b.groupId)
-      ),
-      (station) => station.id
+      (a, b) =>
+        (a.id != null && a.id === b.id) ||
+        (a.groupId != null && a.groupId === b.groupId)
     );
-    const candidates = stops.map((stop, index) => {
-      if (stop.stationId == null) return undefined;
-      const visits = route.byId.get(stop.stationId);
-      if (!visits) return undefined;
-      if (visits.length !== timetable.byId.get(stop.stationId)?.length)
-        return visits.flat();
-      const ordinal = timetable.ordinal[index];
-      return visits[
-        travelsInStoredOrder ? ordinal : visits.length - 1 - ordinal
-      ];
+    const alignVisits = (
+      etaId: (s: RouteStop) => number | null | undefined,
+      routeId: (s: Station) => number | null | undefined
+    ) => {
+      const timetable = indexVisits(stops, etaVisits, etaId);
+      const route = indexVisits(stations, routeVisits, routeId);
+      return (stop: RouteStop, index: number) => {
+        const id = etaId(stop);
+        if (id == null) return undefined;
+        const visits = route.byId.get(id);
+        if (!visits || visits.length !== timetable.byId.get(id)?.length)
+          return undefined;
+        const ordinal = timetable.ordinal[index];
+        return visits[
+          travelsInStoredOrder ? ordinal : visits.length - 1 - ordinal
+        ];
+      };
+    };
+    const byGroup = alignVisits(
+      (s) => s.stationGroupId,
+      (s) => s.groupId
+    );
+    const byId = alignVisits(
+      (s) => s.stationId,
+      (s) => s.id
+    );
+    const candidates = stops.map((stop, i) => {
+      // An ID can belong to a different visit to this group. First locate the
+      // physical visit in travel order, then choose its line-specific row.
+      const visit = byGroup(stop, i);
+      if (!visit) return byId(stop, i);
+      const exact = visit.filter((row) => stations[row].id === stop.stationId);
+      return exact.length ? exact : visit;
     });
     const stationAt = (index: number) => {
       const row = candidates[index]?.find((i) => !getIsPass(stations[i]));

@@ -55,7 +55,9 @@ describe('IMU shadow route legs', () => {
   test('uses all track pairs and elapsed time across a service-day pass', () => {
     const weekday = stops.map((stop) => ({ ...stop, stopsHere: true }));
     expect(
-      buildLeg(weekday, 0, distance, (stop) => stop.stationId !== 2)
+      buildLeg(weekday, 0, distance, {
+        servesStop: (stop) => stop.stationId !== 2,
+      })
     ).toEqual({
       nextIndex: 2,
       leg: {

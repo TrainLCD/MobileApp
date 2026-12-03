@@ -2,7 +2,7 @@ import { useIsFocused } from '@react-navigation/native';
 import * as Application from 'expo-application';
 import * as Battery from 'expo-battery';
 import { useAtomValue, useStore } from 'jotai';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, StyleSheet, View } from 'react-native';
 import Typography from '~/components/Typography';
 import { useEstimateArrivalTimesRoute } from '~/hooks/useEstimateArrivalTimesRoute';
@@ -138,7 +138,18 @@ export const ImuShadowPanel = () => {
     arrivedThresholdRef.current = arrivedThreshold;
   }, [arrivedThreshold]);
   const stops: readonly RouteStop[] = route?.stops ?? [];
-  const routeKey = JSON.stringify([bound?.id, direction, route?.id, stops]);
+  const routeKey = useMemo(
+    () =>
+      JSON.stringify([
+        bound?.id,
+        direction,
+        route?.id,
+        stops,
+        travelsInStoredOrder,
+        stations.map((s) => [s.id, s.groupId, s.stopCondition]),
+      ]),
+    [bound?.id, direction, route?.id, stops, travelsInStoredOrder, stations]
+  );
   const [startIndex, setStartIndex] = useState<number | null>(null);
   const [running, setRunning] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -356,7 +367,6 @@ export const ImuShadowPanel = () => {
       index,
       getTrackDistance,
       getTimetableService(recording.stops, stations, travelsInStoredOrder)
-        .servesStop
     );
     if (!result) {
       return false;

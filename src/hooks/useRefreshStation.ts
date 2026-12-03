@@ -5,8 +5,10 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { Station } from '~/@types/graphql';
 import { ARRIVED_GRACE_PERIOD_MS } from '~/constants';
 import { LOCATION_TIME_INTERVAL } from '~/constants/location';
+import { resolveRecoveryPlatform } from '~/store/atoms/gpsProgress';
 import {
   applyGpsRecoveryAtom,
+  gpsRecoveryPlatformAtom,
   heldEtaArrivalStationAtom,
   holdingImuProgressAtom,
 } from '~/store/atoms/imuArrival';
@@ -71,7 +73,9 @@ export const useRefreshStation = (): void => {
 
   const etaApproachStation = useAtomValue(etaApproachStationAtom);
   const imuArrivalStation = useAtomValue(heldEtaArrivalStationAtom);
-  const nearestStation = useNearestStation();
+  const nearest = useNearestStation();
+  const platform = useAtomValue(gpsRecoveryPlatformAtom);
+  const nearestStation = resolveRecoveryPlatform(nearest, platform, location);
   const nextAfterNearest = useNextStation(true, nearestStation);
   // 到着圏を取りこぼしたまま通り過ぎた通過駅。現在駅が後方に取り残されたときの自己修復に使う
   const passedStation = usePassedStation();

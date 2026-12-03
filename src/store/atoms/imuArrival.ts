@@ -77,9 +77,11 @@ const classifyCoarseFix = (
       continue;
     }
     if (candidate && !sameStop(candidate, station)) return 'hold';
+    const passes = getIsPass(station);
     if (
-      distance < candidateDistance ||
-      (distance === candidateDistance && getIsPass(station))
+      !candidate ||
+      (getIsPass(candidate) && !passes) ||
+      (getIsPass(candidate) === passes && distance < candidateDistance)
     ) {
       candidate = station;
       candidateDistance = distance;
@@ -200,6 +202,18 @@ const departureFixAtom = atom((get): FixDecision => {
   return departure
     ? classifyDepartureFix(get(locationAtom), departure)
     : 'use-gps';
+});
+
+// A physical platform can have a passing alias at the same coordinates as its stop.
+export const gpsRecoveryPlatformAtom = atom((get) => {
+  const candidate = get(departureFixAtom);
+  if (typeof candidate === 'object') return candidate.arrived;
+  const previous = get(lastGpsRecoveryAtom);
+  return previous &&
+    previous.correction === get(manualStationCorrectionAtom) &&
+    !get(autoModeEnabledAtom)
+    ? previous.arrived
+    : null;
 });
 
 export const holdingImuProgressAtom = atom(
