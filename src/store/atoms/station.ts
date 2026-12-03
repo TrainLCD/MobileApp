@@ -3,6 +3,7 @@ import type { SetStateAction } from 'react';
 import { type Station, TransportType } from '~/@types/graphql';
 import type { Leg, RouteStop } from '~/lib/imuShadow';
 import type { HeaderTransitionState } from '~/models/HeaderTransitionState';
+import getIsPass from '~/utils/isPass';
 import type { LineDirection } from '../../models/Bound';
 import {
   lastGpsRecoveryAtom,
@@ -41,7 +42,11 @@ export const selectedBoundAtom = atom<Station | null>(null);
 export const wantedDestinationAtom = atom<Station | null>(null);
 
 export type ImuLegContext = {
-  etaRoute?: { stops: readonly RouteStop[]; targetIndex: number };
+  etaRoute?: {
+    stops: readonly RouteStop[];
+    targetIndex: number;
+    servesStop: (stop: RouteStop, index: number) => boolean;
+  };
   origin: Station;
   target: Station;
   stations: Station[];
@@ -73,6 +78,13 @@ export const holdingGpsRecoveryAtom = atom((get) => {
   if (!fix) return false;
   return wouldUndoGpsRecovery(fix, get(stationsAtom), recovery);
 });
+
+// During a rollback hold the display uses the last fix used by station guidance.
+export const heldApproachLocationAtom = atom((get) =>
+  get(holdingGpsRecoveryAtom)
+    ? get(lastGpsRecoveryAtom)?.lastUsableFix
+    : undefined
+);
 
 // Keep the confirmed departure separate from the GPS arrival state.
 // Its leg identifies fixes that cannot distinguish departure from arrival.
@@ -281,7 +293,8 @@ const stationState = atom(
         recovery &&
         (changedRoute ||
           !next.station ||
-          !sameStop(recovery.arrived, next.station))
+          (!getIsPass(next.station) &&
+            !sameStop(recovery.arrived, next.station)))
       )
         set(lastGpsRecoveryAtom, null);
     }

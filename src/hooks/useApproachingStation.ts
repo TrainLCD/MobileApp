@@ -7,6 +7,7 @@ import { locationAtom } from '~/store/atoms/location';
 import getCurrentStationIndex from '~/utils/currentStationIndex';
 import { memoizeLastCalls, memoizeWeak } from '~/utils/memoizeLastCalls';
 import {
+  heldApproachLocationAtom,
   selectedDirectionAtom,
   stationAtom,
   stationsAtom,
@@ -162,7 +163,9 @@ const isBehindDepartedStation = memoizeLastCalls(
  * 「まもなく」表示・接近判定の双方を現在地に追従させ、ずれを自己修復する。
  */
 export const useApproachingStation = (): Station | undefined => {
-  const location = useAtomValue(locationAtom);
+  const currentLocation = useAtomValue(locationAtom);
+  const heldLocation = useAtomValue(heldApproachLocationAtom);
+  const location = heldLocation ?? currentLocation;
   const stations = useAtomValue(stationsAtom);
   const departedStation = useAtomValue(stationAtom);
   const direction = useAtomValue(selectedDirectionAtom);

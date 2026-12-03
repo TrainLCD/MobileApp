@@ -53,7 +53,7 @@ import {
 } from '~/store/atoms/station';
 import { approachLeadMinutes } from '~/utils/etaFallback';
 import { isCanaryApp } from '~/utils/isDevApp';
-import { servesTimetableStop } from '~/utils/isPass';
+import { getTimetableStopMatcher } from '~/utils/isPass';
 import { monotonicNow } from '~/utils/monotonicNow';
 
 const observeDeparture = (sensorMs: number) => ({
@@ -144,7 +144,9 @@ export const DevImuArrival = () => {
     origin?.line?.transportType === TransportType.Rail &&
     target?.line?.transportType === TransportType.Rail &&
     (active || (tracking && supportsBackground));
-  const { route } = useEstimateArrivalTimesRoute({ skip: !enabled });
+  const { route, travelsInStoredOrder } = useEstimateArrivalTimesRoute({
+    skip: !enabled,
+  });
 
   useEffect(() => {
     if (
@@ -178,15 +180,24 @@ export const DevImuArrival = () => {
         origin.groupId
       );
       if (startIndex == null) return;
+      const servesStop = getTimetableStopMatcher(
+        route.stops,
+        stations,
+        travelsInStoredOrder
+      );
       const segment = buildLeg(
         route.stops,
         startIndex,
         getTrackDistance,
-        (stop) => servesTimetableStop(stop, stations)
+        servesStop
       );
       if (!segment) return;
       leg = segment.leg;
-      etaRoute = { stops: route.stops, targetIndex: segment.nextIndex };
+      etaRoute = {
+        stops: route.stops,
+        targetIndex: segment.nextIndex,
+        servesStop,
+      };
     } else if (
       origin.id !== target.id &&
       stations.filter((s) => s.id === origin.id).length === 1 &&
@@ -498,6 +509,7 @@ export const DevImuArrival = () => {
     recording,
     magneticGuidance,
     route,
+    travelsInStoredOrder,
     origin,
     target,
     bound,

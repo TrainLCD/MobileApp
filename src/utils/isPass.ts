@@ -1,7 +1,7 @@
 import { type Station, StopCondition } from '~/@types/graphql';
 import type { RouteStop } from '~/lib/imuShadow';
 import { getIsHoliday } from './isHoliday';
-import { memoizeWeak } from './memoizeLastCalls';
+import { memoizeLastCalls } from './memoizeLastCalls';
 
 // NOTE: 以前 lodash.memoize で Station オブジェクトを キャッシュキーにしていたが、
 //   1) Station の参照が常に新しくなるため LRU 無しのキャッシュが無限に膨張する
@@ -31,21 +31,42 @@ export const getIsPassFromStopCondition = (
   }
 };
 
-const indexTimetableStations = memoizeWeak((stations: Station[]) => {
-  const rows = new Map<number, Station[]>();
-  for (const station of stations) {
-    if (station.id == null) continue;
-    const visits = rows.get(station.id);
-    if (visits) visits.push(station);
-    else rows.set(station.id, [station]);
+// ETA rows follow travel order. The station list may run in the opposite
+// direction, and each occurrence of an ID can have its own stop condition.
+export const getTimetableStopMatcher = memoizeLastCalls(
+  (
+    stops: readonly RouteStop[],
+    stations: Station[],
+    travelsInStoredOrder: boolean
+  ) => {
+    const rows = new Map<number, Station[]>();
+    for (const station of stations) {
+      if (station.id == null) continue;
+      const visits = rows.get(station.id);
+      if (visits) visits.push(station);
+      else rows.set(station.id, [station]);
+    }
+    const counts = new Map<number, number>();
+    const occurrences = stops.map(({ stationId }) => {
+      if (stationId == null) return 0;
+      const index = counts.get(stationId) ?? 0;
+      counts.set(stationId, index + 1);
+      return index;
+    });
+    return (stop: RouteStop, index: number) => {
+      if (stop.stationId == null) return true;
+      const visits = rows.get(stop.stationId);
+      if (!visits) return true;
+      if (visits.length !== counts.get(stop.stationId))
+        return !visits.every(getIsPass);
+      const occurrence = occurrences[index];
+      const station =
+        visits[
+          travelsInStoredOrder ? occurrence : visits.length - 1 - occurrence
+        ];
+      return !getIsPass(station);
+    };
   }
-  return rows;
-});
-
-// Only skip a timetable row if every occurrence of its line-specific ID
-// passes today. Cache the route lookup, keeping service-day decisions live.
-export const servesTimetableStop = (stop: RouteStop, stations: Station[]) =>
-  stop.stationId == null ||
-  !indexTimetableStations(stations).get(stop.stationId)?.every(getIsPass);
+);
 
 export default getIsPass;

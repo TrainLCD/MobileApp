@@ -10,7 +10,7 @@ import {
 } from '~/constants/threshold';
 import { nextScheduledVisit } from '~/lib/imuShadow';
 import { getAccuracyBonus } from '~/utils/accuracyBonus';
-import getIsPass, { servesTimetableStop } from '~/utils/isPass';
+import getIsPass from '~/utils/isPass';
 import {
   lastGpsRecoveryAtom,
   locationAtom,
@@ -108,7 +108,7 @@ const classifyCoarseFix = (
     const { nextIndex } = nextScheduledVisit(
       etaRoute.stops,
       etaRoute.targetIndex,
-      (stop) => servesTimetableStop(stop, stations)
+      etaRoute.servesStop
     );
     const followingStop = etaRoute.stops[nextIndex];
     if (
@@ -232,10 +232,13 @@ export const applyGpsRecoveryAtom = atom(
     set(lastGpsRecoveryAtom, {
       ...candidate,
       arrived: station,
+      lastUsableFix: fix,
       // At the timetable boundary the displayed service can wrap to its first row.
       nextStation:
-        nextScheduledVisit(candidate.stops, candidate.index, (stop) =>
-          servesTimetableStop(stop, departure.stations)
+        nextScheduledVisit(
+          candidate.stops,
+          candidate.index,
+          departure.etaRoute?.servesStop
         ).nextIndex < 0
           ? nextStation
           : undefined,

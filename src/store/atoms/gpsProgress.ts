@@ -25,6 +25,7 @@ export type RecoveredVisit = {
 
 export const lastGpsRecoveryAtom = atom<
   | (RecoveredVisit & {
+      lastUsableFix: LocationObject;
       correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
     })
   | null

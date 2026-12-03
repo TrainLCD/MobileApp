@@ -176,6 +176,7 @@ describe('recovery from coarse fixes during an ETA leg', () => {
         stopsHere: id > 0,
       })),
       targetIndex: visits.indexOf(2),
+      servesStop: () => true,
     };
     store.set(arrivedAtom, true);
     const context = { ...ctx, etaRoute };

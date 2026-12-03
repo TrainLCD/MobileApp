@@ -17,6 +17,7 @@ import {
   stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
+import { getTimetableStopMatcher } from '~/utils/isPass';
 import { createStation } from '~/utils/test/factories';
 import { useDisplayNextStation } from './useDisplayNextStation';
 import { useEtaAnchor } from './useEtaAnchor';
@@ -34,6 +35,8 @@ const setup = ({
   junction = false,
   viaHolidayStop = false,
   repeatedStop = false,
+  returnServed = false,
+  viaPass = false,
   loop = false,
   stopCondition = StopCondition.All,
 } = {}) => {
@@ -56,9 +59,10 @@ const setup = ({
           {
             station: {
               ...stop(40, 35.04),
-              stopCondition: repeatedStop
-                ? StopCondition.All
-                : StopCondition.Holiday,
+              stopCondition:
+                repeatedStop && !returnServed
+                  ? StopCondition.All
+                  : StopCondition.Holiday,
             },
             seconds: 150,
           },
@@ -66,13 +70,23 @@ const setup = ({
       : []),
     { station: nerima, seconds: 220 },
     ...(junction ? [{ station: junctionExit, seconds: 220 }] : []),
+    ...(viaPass
+      ? [
+          {
+            station: { ...stop(38, 34.989), stopCondition: StopCondition.Not },
+            seconds: 300,
+          },
+        ]
+      : []),
     { station: shinEgota, seconds: 400 },
     ...(repeatedStop
       ? [
           {
             station: {
               ...stop(40, 35.04),
-              stopCondition: StopCondition.Holiday,
+              stopCondition: returnServed
+                ? StopCondition.All
+                : StopCondition.Holiday,
             },
             seconds: 600,
           },
@@ -82,6 +96,12 @@ const setup = ({
   if (loop) timetable.unshift(...timetable.splice(-1));
   const direction = loop ? 'INBOUND' : 'OUTBOUND';
   const stations = timetable.map(({ station }) => station).reverse();
+  const stops = timetable.map(({ station, seconds }) => ({
+    stationId: station.id,
+    stationGroupId: station.groupId,
+    stopsHere: true,
+    cumulativeMinutes: seconds / 60,
+  }));
   const store = createStore();
   store.set(stationsAtom, stations);
   store.set(stationAtom, kasugacho);
@@ -101,12 +121,8 @@ const setup = ({
     },
     etaDeparture: { observedAtMs: departureTime, clockMs: 0 },
     etaRoute: {
-      stops: timetable.map(({ station, seconds }) => ({
-        stationId: station.id,
-        stationGroupId: station.groupId,
-        stopsHere: true,
-        cumulativeMinutes: seconds / 60,
-      })),
+      stops,
+      servesStop: getTimetableStopMatcher(stops, stations, false),
       targetIndex: timetable.findIndex(({ station }) => station === toshimaen),
     },
   });
@@ -376,4 +392,38 @@ it('同じ駅IDの別の訪問が休日停車でも手前の毎日停車する�
   });
   receive(35.00168, 1414, departureTime + 220_000);
   expect(store.get(stationAtom)).toBe(kasugacho);
+});
+
+it('休日だけの停車を通過する平日は、同じ駅に毎日停車する帰路と区別する', () => {
+  jest.setSystemTime(new Date('2026-12-03T09:00:00Z'));
+  const { store, receive, departureTime, nerima } = setup({
+    repeatedStop: true,
+    returnServed: true,
+  });
+  receive(35.00168, 1414, departureTime + 220_000);
+  expect(store.get(stationAtom)).toBe(nerima);
+});
+
+it('復帰後に通過駅まで進んでもヘッダーを取りこぼした駅へ戻さない', () => {
+  const { store, receive, departureTime, nerima } = setup({ viaPass: true });
+  receive(35.00168, 1200, departureTime + 220_000);
+  expect(store.get(stationAtom)).toBe(nerima);
+  receive(34.989, 30, departureTime + 300_000);
+  expect(store.get(stationAtom)?.id).toBe(38);
+  receive(35.00635, 1414, departureTime + 340_000);
+  expect(store.get(stationAtom)?.id).toBe(38);
+  expect(store.get(stationForHeaderAtom)).toBe(nerima);
+});
+
+it('環状線で後ろの駅を示す測位を保留した間も、接近表示に前方の駅を出す', () => {
+  const { store, receive, result, departureTime, nerima, shinEgota } = setup({
+    loop: true,
+  });
+  receive(35.00168, 1414, departureTime + 220_000);
+  receive(34.9815, 100, departureTime + 251_000);
+  expect(store.get(displayApproachingAtom)).toBe(true);
+  expect(result.current).toBe(shinEgota);
+  receive(35.00635, 1414, departureTime + 300_000);
+  expect(store.get(stationAtom)).toBe(nerima);
+  expect(result.current).toBe(shinEgota);
 });

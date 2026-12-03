@@ -15,6 +15,7 @@ import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrecti
 import {
   activeImuDepartureAtom,
   etaApproachStationAtom,
+  lastGpsRecoveryAtom,
   markImuEtaApproachAtom,
   stationsAtom,
 } from '~/store/atoms/station';
@@ -338,6 +339,16 @@ export const useRefreshStation = (): void => {
       }
       return { ...prev, approaching, arrived: isArrived, station };
     });
+
+    const recovery = store.get(lastGpsRecoveryAtom);
+    if (
+      recovery &&
+      location &&
+      location === store.get(locationAtom) &&
+      recovery.lastUsableFix !== location
+    ) {
+      store.set(lastGpsRecoveryAtom, { ...recovery, lastUsableFix: location });
+    }
 
     if (isArrived && !getIsPass(nearestStation)) {
       setNavigation((prev) =>

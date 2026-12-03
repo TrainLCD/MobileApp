@@ -46,7 +46,7 @@ export const findImuOriginIndex = (
 export const nextScheduledVisit = (
   stops: readonly RouteStop[],
   fromIndex: number,
-  servesStop?: (stop: RouteStop) => boolean
+  servesStop?: (stop: RouteStop, index: number) => boolean
 ) => {
   let departureIndex = fromIndex;
   while (
@@ -59,7 +59,7 @@ export const nextScheduledVisit = (
     (stop, index) =>
       index > departureIndex &&
       stop.stopsHere === true &&
-      (servesStop?.(stop) ?? true)
+      (servesStop?.(stop, index) ?? true)
   );
   return { departureIndex, nextIndex };
 };
@@ -69,7 +69,7 @@ export const buildLeg = (
   stops: readonly RouteStop[],
   fromIndex: number,
   getDistance: (a: number, b: number) => number | null,
-  servesStop?: (stop: RouteStop) => boolean
+  servesStop?: (stop: RouteStop, index: number) => boolean
 ): { leg: Leg; nextIndex: number } | null => {
   const from = stops[fromIndex];
   if (from?.stationId == null || from.stopsHere !== true) {
