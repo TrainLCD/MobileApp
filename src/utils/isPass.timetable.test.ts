@@ -135,3 +135,35 @@ it('時刻表では通過行にだけ載っているアプリの接続駅IDも�
       ?.leg.toAliases
   ).toContain(20);
 });
+
+it.each([
+  [35, null],
+  [35.02, 0],
+] as const)(
+  '別のIDで再訪するホームの位置から発車区間を特定する (%s)',
+  (latitude, expected) => {
+    const origin = createStation(11, {
+      groupId: 1,
+      latitude: 35,
+      longitude: 139,
+    });
+    const stations = [
+      origin,
+      createStation(2),
+      createStation(12, {
+        groupId: 1,
+        latitude,
+        longitude: 139,
+        stopCondition: StopCondition.Not,
+      }),
+    ];
+    const stops = stations.map((station, i) => ({
+      stationId: i + 100,
+      stationGroupId: station.groupId,
+      stopsHere: i !== 2,
+    }));
+    expect(
+      getTimetableService(stops, stations, true).observedOriginIndex(origin)
+    ).toBe(expected);
+  }
+);

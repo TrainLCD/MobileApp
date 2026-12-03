@@ -11,7 +11,6 @@ import {
 import { nextScheduledVisit } from '~/lib/imuShadow';
 import { getAccuracyBonus } from '~/utils/accuracyBonus';
 import { getIsHoliday } from '~/utils/isHoliday';
-import { getIsPassFromStopCondition } from '~/utils/isPass';
 import { sameStop } from '~/utils/stationVisits';
 import {
   lastGpsRecoveryAtom,
@@ -24,7 +23,7 @@ import stationState, {
   activeImuDepartureAtom,
   approachingAtom,
   arrivedAtom,
-  confirmedGpsRecoveryPlatformAtom,
+  confirmedGpsRecoveryAtom,
   holdingGpsRecoveryAtom,
   type ImuLegContext,
   lastImuArrivalAtom,
@@ -65,12 +64,8 @@ const classifyCoarseFix = (
   if (accuracy < BAD_ACCURACY_THRESHOLD) return 'use-gps';
 
   const holiday = getIsHoliday(new Date(fix.timestamp));
-  const passesOnFixDate = (station: Station) =>
-    getIsPassFromStopCondition(station.stopCondition, holiday);
-  const possiblePlatforms: Station[] = [];
+  const possiblePlatforms: { station: Station; distance: number }[] = [];
   let targetDistance = Number.POSITIVE_INFINITY;
-  let candidate: Station | undefined;
-  let candidateDistance = Number.POSITIVE_INFINITY;
   for (const station of stations) {
     const { latitude, longitude } = station;
     if (latitude == null || longitude == null) return 'hold';
@@ -85,26 +80,24 @@ const classifyCoarseFix = (
       targetDistance = Math.min(targetDistance, distance);
       continue;
     }
-    if (candidate && !sameStop(candidate, station)) return 'hold';
-    possiblePlatforms.push(station);
-    const passes = passesOnFixDate(station);
     if (
-      !candidate ||
-      (passesOnFixDate(candidate) && !passes) ||
-      (passesOnFixDate(candidate) === passes && distance < candidateDistance)
-    ) {
-      candidate = station;
-      candidateDistance = distance;
-    }
+      possiblePlatforms.length &&
+      !sameStop(possiblePlatforms[0].station, station)
+    )
+      return 'hold';
+    possiblePlatforms.push({ station, distance });
   }
-  if (!candidate) return Number.isFinite(targetDistance) ? 'use-gps' : 'hold';
+  if (!possiblePlatforms.length)
+    return Number.isFinite(targetDistance) ? 'use-gps' : 'hold';
   if (recovery === 'target-only' || !etaRoute) return 'hold';
 
   // More than one visit inside the error circle is ambiguous. A separate
   // platform of the same group outside the circle cannot explain this fix.
   const visits = etaRoute.service.visits.filter((visit) =>
     visit.some((i) =>
-      possiblePlatforms.some((s) => etaRoute.service.matchesAt(s, i))
+      possiblePlatforms.some(({ station }) =>
+        etaRoute.service.matchesAt(station, i)
+      )
     )
   );
   const [visit] = visits;
@@ -120,12 +113,17 @@ const classifyCoarseFix = (
   if (Number.isFinite(targetDistance)) {
     // Require an arrival even with the smallest GPS arrival radius, and rule
     // out the old target even with the largest. The error circle can cover both.
+    const servesPlatform = (station: Station) =>
+      visit.some((i) => etaRoute.service.servesPlatformAt(station, i, holiday));
+    const candidate = possiblePlatforms
+      .filter(({ station }) => servesPlatform(station))
+      .sort((a, b) => a.distance - b.distance)[0];
     const bonus = getAccuracyBonus(accuracy);
     if (
       recovery === 'after-arrival' ||
-      passesOnFixDate(candidate) ||
+      !candidate ||
       targetDistance <= ARRIVED_MAX_THRESHOLD + bonus ||
-      candidateDistance >= ARRIVED_MIN_THRESHOLD + bonus
+      candidate.distance >= ARRIVED_MIN_THRESHOLD + bonus
     )
       return 'hold';
     const timings = etaRoute.service.timings(holiday);
@@ -151,6 +149,7 @@ const classifyCoarseFix = (
     )
       return 'hold';
     return {
+      servesPlatform,
       isRecoveredPlatform: (station) =>
         etaRoute.service.matchesAt(station, nextIndex),
       atTimetableEnd:
@@ -158,8 +157,8 @@ const classifyCoarseFix = (
           etaRoute.service.servesStop(stop, i, holiday)
         ).nextIndex < 0,
       indexOfStation: etaRoute.service.indexOfStation,
-      index: etaRoute.service.indexOfStation(candidate),
-      arrived: candidate,
+      index: etaRoute.service.indexOfStation(candidate.station),
+      arrived: candidate.station,
     };
   }
 
@@ -219,10 +218,10 @@ const departureFixAtom = atom((get): FixDecision => {
 });
 
 // A physical platform can have a passing alias at the same coordinates as its stop.
-export const gpsRecoveryPlatformAtom = atom((get) => {
+export const gpsRecoveryVisitAtom = atom((get) => {
   const candidate = get(departureFixAtom);
-  if (typeof candidate === 'object') return candidate.arrived;
-  return get(confirmedGpsRecoveryPlatformAtom);
+  if (typeof candidate === 'object') return candidate;
+  return get(confirmedGpsRecoveryAtom);
 });
 
 export const holdingImuProgressAtom = atom(
@@ -241,7 +240,7 @@ export const applyGpsRecoveryAtom = atom(
       !departure ||
       get(locationAtom) !== fix ||
       typeof candidate !== 'object' ||
-      !candidate.isRecoveredPlatform(station)
+      !candidate.servesPlatform(station)
     )
       return false;
 

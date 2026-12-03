@@ -1,5 +1,6 @@
 import { type Station, StopCondition } from '~/@types/graphql';
 import {
+  findImuOriginIndex,
   getVisitTimings,
   physicalVisitIndices,
   type RouteStop,
@@ -144,6 +145,57 @@ export const getTimetableService = memoizeLastCalls(
         (station.groupId != null && station.groupId === stop.stationGroupId)
       );
     };
+    const observedOriginIndex = (station: Station) => {
+      return findImuOriginIndex(
+        stops,
+        station.id,
+        station.groupId,
+        { servesStop },
+        (i) => {
+          if (matchesAt(station, i)) return true;
+          if (
+            station.groupId == null ||
+            stops[i].stationGroupId !== station.groupId
+          )
+            return false;
+          const rows = platforms[i];
+          return (
+            !rows?.length ||
+            rows.some((row) => {
+              const other = stations[row];
+              return (
+                station.latitude == null ||
+                station.longitude == null ||
+                other.latitude == null ||
+                other.longitude == null ||
+                (station.latitude === other.latitude &&
+                  station.longitude === other.longitude)
+              );
+            })
+          );
+        }
+      );
+    };
+    const servesPlatformAt = (
+      station: Station,
+      i: number,
+      holiday: boolean
+    ) => {
+      if (
+        !stops[i].stopsHere ||
+        getIsPassFromStopCondition(station.stopCondition, holiday)
+      )
+        return false;
+      if (candidates[i])
+        return candidates[i].some(
+          (row) =>
+            stations[row] === station ||
+            (station.id != null &&
+              stations[row].id === station.id &&
+              !getIsPassFromStopCondition(stations[row].stopCondition, holiday))
+        );
+      return station.id != null && station.id === stops[i].stationId;
+    };
     // The selected line includes pass platforms that the timetable can omit.
     const orderedVisits = travelsInStoredOrder
       ? routeVisits
@@ -174,7 +226,8 @@ export const getTimetableService = memoizeLastCalls(
       indexOfStation,
       matchesAt,
       platformIds,
-      platformRows: platforms,
+      observedOriginIndex,
+      servesPlatformAt,
       servesStop,
       timings,
     };

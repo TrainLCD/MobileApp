@@ -2,7 +2,7 @@ import { useAtomValue } from 'jotai';
 import type { Station } from '../@types/graphql';
 import type { LineDirection } from '../models/Bound';
 import {
-  currentStationIsRecoveredAtom,
+  confirmedGpsRecoveryAtom,
   observedStationAtom,
   selectedDirectionAtom,
   stationAtom,
@@ -115,7 +115,7 @@ export const useCurrentStation = (
   const timestamp = useObservationDay ? observedAt : undefined;
   const selectedDirection = useAtomValue(selectedDirectionAtom);
 
-  const recovered = useAtomValue(currentStationIsRecoveredAtom);
+  const recovered = useAtomValue(confirmedGpsRecoveryAtom);
   const scheduled = findBasicCurrentStation(
     stations,
     selectedDirection ?? null,
@@ -129,8 +129,9 @@ export const useCurrentStation = (
   // At a recovered junction the outgoing line can mark this very stop as a pass.
   if (
     stationFromState &&
-    recovered &&
-    getIsPass(basic) &&
+    recovered?.servesPlatform(stationFromState) &&
+    basic &&
+    !recovered.servesPlatform(basic) &&
     !getIsPass(stationFromState)
   )
     return stationFromState;

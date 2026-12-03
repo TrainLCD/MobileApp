@@ -5,7 +5,7 @@ import { StopCondition } from '~/@types/graphql';
 import * as remoteConfigModule from '~/lib/remoteConfig';
 import { store } from '~/store';
 import { etaAnchorAtom, etaStopsAtom } from '~/store/atoms/etaFallback';
-import { locationAtom } from '~/store/atoms/location';
+import { locationAtom, setLocation } from '~/store/atoms/location';
 import {
   approachingAtom,
   arrivedAtom,
@@ -223,6 +223,49 @@ describe('useEtaFallback / getEtaPhaseNow', () => {
       kind: 'RUNNING',
       targetStationId: 3,
     });
+  });
+
+  it('日曜に停車した駅から月曜に発車しても、当日の次駅と測位の進行上限を求める', () => {
+    const stations = [1, 2, 3, 4, 5, 6].map((id) =>
+      createStation(id, {
+        latitude: 35 + id * 0.01,
+        longitude: 139,
+        stopCondition:
+          id === 1 || id === 2 ? StopCondition.Holiday : StopCondition.All,
+      })
+    );
+    store.set(stationsAtom, stations);
+    mockRoute({
+      stops: stations.map((s, i) =>
+        routeStop(s.id as number, i * 2, i * 2 + 0.5)
+      ),
+    });
+    const midnight = Date.parse('2026-12-07T00:00:05Z');
+    store.set(etaAnchorAtom, {
+      stationId: 1,
+      kind: 'DEPARTED',
+      observedAtMs: midnight,
+      visitHoliday: true,
+    });
+    renderHook(() => useEtaFallback(), { wrapper });
+    expect(getEtaStopsAt(midnight).map((s) => s.stationId)).toEqual([
+      3, 4, 5, 6,
+    ]);
+    expect(getEtaPhaseNow(midnight + 1000)).toEqual({
+      kind: 'RUNNING',
+      targetStationId: 3,
+    });
+    const location = {
+      ...BASE_LOCATION,
+      timestamp: midnight + 1000,
+      coords: {
+        ...BASE_LOCATION.coords,
+        latitude: 35.06,
+        longitude: 139,
+        accuracy: 1500,
+      },
+    };
+    expect(setLocation(location)).toBe('rejectedByEta');
   });
 
   it('路線を再取得せずに測位日の停車順を使い、未照合の時刻表の駅を残す', () => {

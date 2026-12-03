@@ -86,24 +86,28 @@ export const getVisitTimings = (
 
 export const findImuOriginIndex = (
   stops: readonly RouteStop[],
-  id: number,
+  id: number | null | undefined,
   groupId?: number | null,
-  service?: TimetableService
+  service?: TimetableService,
+  matchesObservedRow?: (index: number) => boolean
 ): number | null => {
   const visits = physicalVisitIndices(stops, samePhysicalStop);
   const exact = visits.filter((visit) =>
-    visit.some(
-      (i) =>
-        service?.platformIds?.[i]?.includes(id) ?? stops[i].stationId === id
+    visit.some((i) =>
+      matchesObservedRow
+        ? matchesObservedRow(i)
+        : id != null &&
+          (service?.platformIds?.[i]?.includes(id) ?? stops[i].stationId === id)
     )
   );
-  const matches = exact.length
-    ? exact
-    : visits.filter(
-        (visit) =>
-          groupId != null &&
-          visit.some((i) => stops[i].stationGroupId === groupId)
-      );
+  const matches =
+    matchesObservedRow || exact.length
+      ? exact
+      : visits.filter(
+          (visit) =>
+            groupId != null &&
+            visit.some((i) => stops[i].stationGroupId === groupId)
+        );
   if (matches.length !== 1) return null;
   return (
     matches[0].find(

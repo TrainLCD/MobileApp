@@ -2,7 +2,6 @@ import type { LocationObject } from 'expo-location';
 import getDistance from 'geolib/es/getDistance';
 import { atom, type ExtractAtomValue } from 'jotai';
 import type { Station } from '~/@types/graphql';
-import getIsPass from '~/utils/isPass';
 import { sameStop } from '~/utils/stationVisits';
 import type { manualStationCorrectionAtom } from './manualStationCorrection';
 
@@ -13,17 +12,17 @@ export const locationAtom = atom<LocationObject | null>(null);
 // the served platform while the observation still covers that platform.
 export const resolveRecoveryPlatform = (
   nearest: Station | undefined,
-  platform: Station | null,
+  visit: RecoveredVisit | null,
   fix: LocationObject | null
 ) => {
   if (
     !nearest ||
-    !platform ||
-    !getIsPass(nearest, fix?.timestamp) ||
-    getIsPass(platform, fix?.timestamp) ||
-    !sameStop(nearest, platform)
+    !visit ||
+    visit.servesPlatform(nearest) ||
+    !visit.isRecoveredPlatform(nearest)
   )
     return nearest;
+  const platform = visit.arrived;
   const { latitude, longitude } = platform;
   if (latitude == null || longitude == null) return nearest;
   if (latitude === nearest.latitude && longitude === nearest.longitude)
@@ -40,6 +39,7 @@ export const resolveRecoveryPlatform = (
 
 export type RecoveredVisit = {
   atTimetableEnd: boolean;
+  servesPlatform: (station: Station) => boolean;
   isRecoveredPlatform: (station: Station) => boolean;
   index: number;
   indexOfStation: (station: Station, start?: number) => number;

@@ -28,6 +28,8 @@ export type EtaAnchor = {
   stationId: number;
   kind: 'AT_STATION' | 'DEPARTED';
   observedAtMs: number;
+  /** Date of arrival when a continued dwell or departure crosses a service day. */
+  visitHoliday?: boolean;
 };
 
 /** ETA仮想時計から推定した現在の走行フェーズ */

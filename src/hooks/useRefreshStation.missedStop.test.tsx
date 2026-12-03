@@ -40,6 +40,7 @@ const setup = ({
   missedLatitude = 35.00635,
   junction = false,
   junctionPass = false,
+  timetablePassAtExit = false,
   priorPlatform = false,
   priorNerimaPlatform = false,
   sharedStore = false,
@@ -72,7 +73,7 @@ const setup = ({
   const junctionExit = {
     ...nerima,
     id: 45,
-    latitude: junctionPass ? nerima.latitude : 34.9999,
+    latitude: junctionPass || timetablePassAtExit ? nerima.latitude : 34.9999,
     stopCondition: junctionArrivalOnIncoming
       ? StopCondition.All
       : junctionPass
@@ -138,7 +139,7 @@ const setup = ({
     .map(({ station, seconds }) => ({
       stationId: station.id,
       stationGroupId: station.groupId,
-      stopsHere: true,
+      stopsHere: !(timetablePassAtExit && station === junctionExit),
       cumulativeMinutes:
         junctionArrivalOnIncoming && station === junctionExit
           ? null
@@ -651,3 +652,16 @@ it.each([30, 1414])(
     expect(store.get(headerStateAtom)).toMatch(/^CURRENT/);
   }
 );
+
+it('接続駅のホームが同じ座標でも、時刻表が停車を指定した駅IDで案内する', () => {
+  const { store, receive, nerima, departureTime } = setup({
+    junction: true,
+    timetablePassAtExit: true,
+  });
+  receive(35.00168, 1414, departureTime + 220_000);
+  expect(store.get(stationAtom)).toBe(nerima);
+  expect(store.get(stationForHeaderAtom)).toBe(nerima);
+  receive(35, 30, departureTime + 250_000);
+  expect(store.get(etaAnchorAtom)?.stationId).toBe(nerima.id);
+  expect(store.get(headerStateAtom)).toMatch(/^CURRENT/);
+});

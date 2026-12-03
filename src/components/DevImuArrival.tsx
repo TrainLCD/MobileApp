@@ -10,7 +10,6 @@ import { useIsAppActive } from '~/hooks/useIsAppActive';
 import { useNextStation } from '~/hooks/useNextStation';
 import {
   buildLeg,
-  findImuOriginIndex,
   hasReachedImuArrivalTime,
   ImuShadowEstimator,
   type Leg,
@@ -179,12 +178,7 @@ export const DevImuArrival = () => {
         stations,
         travelsInStoredOrder
       );
-      const startIndex = findImuOriginIndex(
-        route.stops,
-        origin.id,
-        origin.groupId,
-        service
-      );
+      const startIndex = service.observedOriginIndex(origin);
       if (startIndex == null) return;
       const segment = buildLeg(
         route.stops,

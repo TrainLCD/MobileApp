@@ -18,10 +18,7 @@ import {
 import { store } from '..';
 import { etaAnchorAtom } from './etaFallback';
 import { locationAtom } from './gpsProgress';
-import stationState, {
-  confirmedGpsRecoveryPlatformAtom,
-  lastGpsRecoveryAtom,
-} from './station';
+import stationState, { confirmedGpsRecoveryAtom } from './station';
 
 const MAX_ACCURACY_HISTORY = 12;
 
@@ -288,9 +285,7 @@ const isImplausibleByEta = (location: Location.LocationObject): boolean => {
     scheduledStops: position.stops,
     anchorRouteIndex,
     targetRouteIndex,
-    nextAfterTerminal: store.get(confirmedGpsRecoveryPlatformAtom)
-      ? store.get(lastGpsRecoveryAtom)?.nextStation
-      : undefined,
+    nextAfterTerminal: store.get(confirmedGpsRecoveryAtom)?.nextStation,
   });
   if (!beyond) {
     // 範囲内の測位が届いた＝ETAと実測が再び噛み合った

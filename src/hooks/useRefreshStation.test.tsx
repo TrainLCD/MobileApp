@@ -610,11 +610,11 @@ describe('useRefreshStation', () => {
     });
     let currentLocation = location;
     mockUseAtomValue.mockImplementation((atom) =>
-      atom === require('~/store/atoms/location').locationAtom
+      atom === locationAtom
         ? currentLocation
-        : atom === holdingImuProgressAtom
-          ? false
-          : { targetStationIds: [] }
+        : atom === notifyState
+          ? { targetStationIds: [] }
+          : localStore.get(atom)
     );
     const setStation = jest.fn();
     const setNavigation = jest.fn();

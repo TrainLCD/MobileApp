@@ -4,13 +4,24 @@ import {
 } from '~/lib/remoteConfig';
 import { store } from '~/store';
 import { etaAnchorAtom, etaStopsAtom } from '~/store/atoms/etaFallback';
-import { type EtaPhase, estimateEtaPosition } from './etaFallback';
+import {
+  type EtaAnchor,
+  type EtaPhase,
+  estimateEtaPosition,
+} from './etaFallback';
 import { getIsHoliday } from './isHoliday';
 
-export const getEtaStopsAt = (nowMs: number) => {
+export const getEtaStopsAt = (nowMs: number, anchor?: EtaAnchor | null) => {
   const schedule = store.get(etaStopsAtom);
   if (Array.isArray(schedule)) return schedule;
-  return getIsHoliday(new Date(nowMs)) ? schedule.holiday : schedule.weekday;
+  const holiday = getIsHoliday(new Date(nowMs));
+  if (
+    anchor &&
+    (anchor.visitHoliday ?? getIsHoliday(new Date(anchor.observedAtMs))) !==
+      holiday
+  )
+    return schedule.fromPreviousDay(holiday, anchor.stationId);
+  return holiday ? schedule.holiday : schedule.weekday;
 };
 
 // ETAデータの分解能で発車分−到着分が0になる駅の停車時間の底上げ(分)。
@@ -30,7 +41,7 @@ export const getEtaPositionNow = (nowMs: number) => {
     return null;
   }
   const anchor = store.get(etaAnchorAtom);
-  const stops = getEtaStopsAt(nowMs);
+  const stops = getEtaStopsAt(nowMs, anchor);
   if (!anchor || stops.length === 0) {
     return null;
   }

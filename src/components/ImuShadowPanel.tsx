@@ -325,36 +325,8 @@ export const ImuShadowPanel = () => {
   const availableStarts = servedVisits.slice(0, -1);
   const findAutoStartIndex = (station: typeof currentStation) => {
     if (!station) return null;
-    const matches = service.visits.filter((visit) =>
-      visit.some((i) => {
-        if (service.matchesAt(station, i)) return true;
-        if (
-          station.groupId == null ||
-          stops[i].stationGroupId !== station.groupId
-        )
-          return false;
-        const rows = service.platformRows[i];
-        // A second visit to this group can only be excluded when its app platforms
-        // have known coordinates distinct from the observed platform.
-        return (
-          !rows?.length ||
-          rows.some((row) => {
-            const other = stations[row];
-            return (
-              station.latitude == null ||
-              station.longitude == null ||
-              other.latitude == null ||
-              other.longitude == null ||
-              (station.latitude === other.latitude &&
-                station.longitude === other.longitude)
-            );
-          })
-        );
-      })
-    );
-    return matches.length === 1
-      ? (matches[0].find((i) => availableStarts.includes(i)) ?? null)
-      : null;
+    const index = service.observedOriginIndex(station);
+    return index != null && availableStarts.includes(index) ? index : null;
   };
   const autoStartIndex = findAutoStartIndex(currentStation);
   const selected =

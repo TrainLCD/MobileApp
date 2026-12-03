@@ -67,22 +67,13 @@ export const lastImuArrivalAtom = atom<
 
 export { lastGpsRecoveryAtom };
 
-export const confirmedGpsRecoveryPlatformAtom = atom((get) => {
+export const confirmedGpsRecoveryAtom = atom((get) => {
   const previous = get(lastGpsRecoveryAtom);
   return previous &&
     previous.correction === get(manualStationCorrectionAtom) &&
     !get(autoModeEnabledAtom)
-    ? previous.arrived
+    ? previous
     : null;
-});
-
-export const currentStationIsRecoveredAtom = atom((get) => {
-  const station = get(stationAtom);
-  return (
-    !!station &&
-    !!get(confirmedGpsRecoveryPlatformAtom) &&
-    get(lastGpsRecoveryAtom)?.isRecoveredPlatform(station) === true
-  );
 });
 
 // Arrival classification belongs to the visit. GPS continues reporting positions
