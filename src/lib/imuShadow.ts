@@ -41,6 +41,29 @@ export const findImuOriginIndex = (
   return matches.size === 1 ? [...matches][0] : null;
 };
 
+// Only consecutive junction aliases belong to this visit. A later return to
+// the same platform is a new visit, even when only passing stations intervene.
+export const nextScheduledVisit = (
+  stops: readonly RouteStop[],
+  fromIndex: number,
+  servesStop?: (stop: RouteStop) => boolean
+) => {
+  let departureIndex = fromIndex;
+  while (
+    departureIndex + 1 < stops.length &&
+    samePhysicalStop(stops[departureIndex], stops[departureIndex + 1])
+  ) {
+    departureIndex++;
+  }
+  const nextIndex = stops.findIndex(
+    (stop, index) =>
+      index > departureIndex &&
+      stop.stopsHere === true &&
+      (servesStop?.(stop) ?? true)
+  );
+  return { departureIndex, nextIndex };
+};
+
 /** Use ETA's direction-ordered, unfiltered stops, including passing stations. */
 export const buildLeg = (
   stops: readonly RouteStop[],
@@ -53,16 +76,7 @@ export const buildLeg = (
   }
   // A through-service or connected route can list both line-specific IDs of a
   // junction. The outgoing row owns the departure ETA and the next track pair.
-  let departureIndex = fromIndex;
-  while (
-    departureIndex + 1 < stops.length &&
-    samePhysicalStop(stops[departureIndex], stops[departureIndex + 1])
-  ) {
-    departureIndex += 1;
-  }
-  const nextIndex = stops.findIndex(
-    (stop, i) => i > departureIndex && stop.stopsHere === true
-  );
+  const { departureIndex, nextIndex } = nextScheduledVisit(stops, fromIndex);
   const to = stops[nextIndex];
   if (to?.stationId == null) {
     return null;

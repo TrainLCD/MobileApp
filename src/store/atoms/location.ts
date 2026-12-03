@@ -17,6 +17,7 @@ import {
 } from '~/utils/locationPipelineStats';
 import { store } from '..';
 import { etaAnchorAtom, etaStopsAtom } from './etaFallback';
+import { locationAtom } from './gpsProgress';
 import stationState from './station';
 
 const MAX_ACCURACY_HISTORY = 12;
@@ -106,7 +107,7 @@ const isAccuracyStable = (history: number[]): boolean => {
   return stddev / mean < MAX_STABLE_CV;
 };
 
-export const locationAtom = atom<Location.LocationObject | null>(null);
+export { locationAtom };
 // MAX_PERMIT_ACCURACYフィルタで棄却される測位も含めた、継続測位の生の値。
 // handleTrackingLocation経由でwatch/background双方が更新し、DevOverlayの診断表示で
 // 「フィルタで棄却された精度」も確認できるようにする。

@@ -215,8 +215,11 @@ describe('recovery from coarse fixes during an ETA leg', () => {
     'requires one later scheduled visit to release a coarse fix ($visits)',
     ({ visits, held }) => {
       const { store, now } = depart(true, visits);
-      for (const accuracy of [366, 2400]) {
-        store.set(locationAtom, location(35.04, accuracy, now + 180_000));
+      for (const [accuracy, elapsedMs] of [
+        [366, 60_000],
+        [2400, 180_000],
+      ]) {
+        store.set(locationAtom, location(35.04, accuracy, now + elapsedMs));
         expect(store.get(holdingImuProgressAtom)).toBe(held);
       }
     }
@@ -232,6 +235,12 @@ describe('recovery from coarse fixes during an ETA leg', () => {
       expect(store.get(holdingImuProgressAtom)).toBe(false);
     }
   );
+
+  it('holds a fix that would skip a separate return to the target station', () => {
+    const { store, now } = depart(true, [1, 2, -4, 2, 3], 5);
+    store.set(locationAtom, location(35.04, 2400, now + 300_000));
+    expect(store.get(holdingImuProgressAtom)).toBe(true);
+  });
 
   it('only resolves overlapping fixes for the immediate scheduled successor of an overdue target', () => {
     const { store, now } = depart(true, [1, 2, 4, 3]);
