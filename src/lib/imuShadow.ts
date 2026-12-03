@@ -17,6 +17,8 @@ export type Leg = {
   fromId: number;
   toId: number;
   toAliases?: number[];
+  /** Served platform IDs when route aliases also include passing platforms. */
+  gpsTargetIds?: number[];
   distanceM: number | null;
   etaSeconds: number | null;
   missingPairs: [number | null, number | null][];
@@ -43,7 +45,7 @@ export const physicalVisitIndices = <T>(
   return visits;
 };
 
-/** Both platform rows at a junction share an arrival and a departure.
+/** Keep the visit endpoints and each platform's own transfer time.
  * When the service passes a timetable stop, remove its dwell from subsequent times.
  */
 export const getVisitTimings = (
@@ -54,6 +56,8 @@ export const getVisitTimings = (
   const timings: {
     cumulativeMinutes: number | null;
     departureCumulativeMinutes: number | null;
+    platformArrivalMinutes: number | null;
+    platformDepartureMinutes: number | null;
   }[] = [];
   let skippedMinutes = 0;
   for (const visit of visits) {
@@ -76,7 +80,19 @@ export const getVisitTimings = (
       departureCumulativeMinutes:
         departure == null ? null : departure - skippedMinutes,
     };
-    for (const i of visit) timings[i] = times;
+    for (const i of visit) {
+      const row = stops[i];
+      const platformArrival = row.cumulativeMinutes ?? arrival;
+      const platformDeparture =
+        row.departureCumulativeMinutes ?? platformArrival;
+      timings[i] = {
+        ...times,
+        platformArrivalMinutes:
+          platformArrival == null ? null : platformArrival - skippedMinutes,
+        platformDepartureMinutes:
+          platformDeparture == null ? null : platformDeparture - skippedMinutes,
+      };
+    }
     if (
       arrival != null &&
       departure != null &&
@@ -195,10 +211,16 @@ export const buildLeg = (
   const minutes =
     arrival != null && departure != null ? arrival - departure : null;
   const aliases = new Set<number>();
+  const gpsTargetIds = new Set<number>();
   for (const i of visits.find((rows) => rows.includes(nextIndex)) ?? []) {
     const stop = stops[i];
     if (stop.stationId != null) aliases.add(stop.stationId);
-    for (const id of service?.servedIdsAt?.(i) ?? []) aliases.add(id);
+    const servedIds = service?.servedIdsAt?.(i) ?? [];
+    for (const id of servedIds) aliases.add(id);
+    if (!stop.stopsHere || (service && !service.servesStop(stop, i))) continue;
+    if (servedIds.length) {
+      for (const id of servedIds) gpsTargetIds.add(id);
+    } else if (stop.stationId != null) gpsTargetIds.add(stop.stationId);
   }
   aliases.delete(to.stationId);
   const toAliases = [...aliases];
@@ -208,6 +230,9 @@ export const buildLeg = (
       fromId: from.stationId,
       toId: to.stationId,
       ...(toAliases.length ? { toAliases } : {}),
+      ...(gpsTargetIds.size < 1 + toAliases.length
+        ? { gpsTargetIds: [...gpsTargetIds] }
+        : {}),
       distanceM: missingPairs.length === 0 && sum > 0 ? sum : null,
       etaSeconds:
         minutes != null && Number.isFinite(minutes) && minutes > 0

@@ -56,18 +56,23 @@ const extractStops = (
     // A connected route includes the transfer walk between the two arrivals.
     // The clock starts at the platform actually observed by GPS.
     const platforms: EtaPlatformTime[] = [];
-    const firstArrival = scheduled
-      .map((i) => stops[i].cumulativeMinutes)
-      .find((time) => time != null);
     if (
-      firstArrival != null &&
       scheduled.some(
-        (i) => (stops[i].cumulativeMinutes ?? firstArrival) > firstArrival
+        (i) =>
+          (timings[i].platformArrivalMinutes ?? cumulativeMinutes) >
+          cumulativeMinutes
       )
     ) {
       for (const i of scheduled) {
         const row = stops[i];
-        if (row.stationId == null || row.cumulativeMinutes == null) continue;
+        const { platformArrivalMinutes, platformDepartureMinutes } = timings[i];
+        if (
+          row.stationId == null ||
+          row.cumulativeMinutes == null ||
+          platformArrivalMinutes == null ||
+          platformDepartureMinutes == null
+        )
+          continue;
         const mapped = service.platformRowAt(i, visitHoliday);
         const aliases = service
           .servedIdsAt(i, visitHoliday)
@@ -86,12 +91,8 @@ const extractStops = (
           stationId: id,
           aliases: [...platformAliases],
           routeIndex: mapped,
-          cumulativeMinutes:
-            cumulativeMinutes + (row.cumulativeMinutes - firstArrival),
-          departureCumulativeMinutes:
-            cumulativeMinutes +
-            ((row.departureCumulativeMinutes ?? row.cumulativeMinutes) -
-              firstArrival),
+          cumulativeMinutes: platformArrivalMinutes,
+          departureCumulativeMinutes: platformDepartureMinutes,
         });
       }
     }

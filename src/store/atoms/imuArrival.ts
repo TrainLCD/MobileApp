@@ -24,7 +24,6 @@ import stationState, {
   activeImuDepartureAtom,
   approachingAtom,
   arrivedAtom,
-  confirmedGpsRecoveryAtom,
   holdingGpsRecoveryAtom,
   type ImuLegContext,
   lastImuArrivalAtom,
@@ -146,12 +145,28 @@ const classifyCoarseFix = (
       (stop, i) => etaRoute.service.servesStop(stop, i, holiday),
       etaRoute.service.visits
     );
-    const followingStop = timings[nextIndex];
-    if (followingStop?.cumulativeMinutes == null || !visit.includes(nextIndex))
-      return 'hold';
+    const servedPlatformRow = (
+      station: Station,
+      rows: number[],
+      day: boolean
+    ) => {
+      const matches = rows.filter((i) =>
+        etaRoute.service.servesPlatformAt(station, i, day)
+      );
+      // An unlisted alias can match both ends of a transfer. Wait for the later row.
+      return (
+        matches.find(
+          (i) =>
+            station.id != null && etaRoute.stops[i].stationId === station.id
+        ) ?? matches.at(-1)
+      );
+    };
+    const platformRow = servedPlatformRow(candidate.station, visit, holiday);
+    if (platformRow == null || !visit.includes(nextIndex)) return 'hold';
+    const platformMinutes = timings[platformRow].platformArrivalMinutes;
+    if (platformMinutes == null) return 'hold';
     // Arrival-to-arrival includes the dwell at the missed stop.
-    const remainingMs =
-      (followingStop.cumulativeMinutes - targetMinutes) * 60_000;
+    const remainingMs = (platformMinutes - targetMinutes) * 60_000;
     if (
       !Number.isFinite(remainingMs) ||
       remainingMs <= 0 ||
@@ -176,18 +191,15 @@ const classifyCoarseFix = (
         const nextVisit = etaRoute.service.visits.find((rows) =>
           rows.includes(next)
         );
-        if (
-          !nextVisit?.some((i) =>
-            etaRoute.service.servesPlatformAt(station, i, day)
-          )
-        )
-          return false;
+        const returnRow =
+          nextVisit && servedPlatformRow(station, nextVisit, day);
+        if (returnRow == null) return false;
         const rows = etaRoute.service.timings(
           day,
           day === holiday ? undefined : visit
         );
-        const from = rows[nextIndex]?.cumulativeMinutes;
-        const to = rows[next]?.cumulativeMinutes;
+        const from = rows[platformRow].platformArrivalMinutes;
+        const to = rows[returnRow].platformArrivalMinutes;
         return (
           from != null &&
           to != null &&
@@ -256,11 +268,9 @@ const departureFixAtom = atom((get): FixDecision => {
     : 'use-gps';
 });
 
-// A physical platform can have a passing alias at the same coordinates as its stop.
-export const gpsRecoveryVisitAtom = atom((get) => {
-  const candidate = get(departureFixAtom);
-  if (typeof candidate === 'object') return candidate;
-  return get(confirmedGpsRecoveryAtom);
+export const gpsRecoveryStationAtom = atom((get) => {
+  const decision = get(departureFixAtom);
+  return typeof decision === 'object' ? decision.arrived : null;
 });
 
 export const holdingImuProgressAtom = atom(
@@ -279,7 +289,7 @@ export const applyGpsRecoveryAtom = atom(
       !departure ||
       get(locationAtom) !== fix ||
       typeof candidate !== 'object' ||
-      !candidate.servesPlatform(station)
+      candidate.arrived !== station
     )
       return false;
 
@@ -293,7 +303,6 @@ export const applyGpsRecoveryAtom = atom(
     set(lastUsableRecoveryFixAtom, fix);
     set(lastGpsRecoveryAtom, {
       ...candidate,
-      arrived: station,
       // At the timetable boundary the displayed service can wrap to its first row.
       nextStation: candidate.atTimetableEnd ? nextStation : undefined,
       correction: departure.correction,

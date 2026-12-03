@@ -44,6 +44,7 @@ const setup = ({
   missedHolidayStop = false,
   departureAgeMs = 300_000,
   junction = false,
+  transferWalk = false,
   junctionPass = false,
   timetablePassAtExit = false,
   priorPlatform = false,
@@ -80,7 +81,11 @@ const setup = ({
   const junctionExit = {
     ...nerima,
     id: 45,
-    latitude: junctionPass || timetablePassAtExit ? nerima.latitude : 34.9999,
+    latitude: transferWalk
+      ? 34.997
+      : junctionPass || timetablePassAtExit
+        ? nerima.latitude
+        : 34.9999,
     stopCondition: junctionArrivalOnIncoming
       ? StopCondition.All
       : junctionPass
@@ -112,8 +117,8 @@ const setup = ({
         ]
       : []),
     { station: nerima, seconds: 220 },
-    ...(junction || junctionPass
-      ? [{ station: junctionExit, seconds: 220 }]
+    ...(junction || junctionPass || transferWalk
+      ? [{ station: junctionExit, seconds: transferWalk ? 400 : 220 }]
       : []),
     ...(viaPass
       ? [
@@ -124,7 +129,7 @@ const setup = ({
         ]
       : []),
     ...(returnToMissedStop ? [{ station: toshimaen, seconds: 360 }] : []),
-    { station: shinEgota, seconds: 400 },
+    { station: shinEgota, seconds: transferWalk ? 550 : 400 },
     ...(repeatedStop
       ? [
           {
@@ -400,6 +405,20 @@ it('駅間が短い区間では200 m未満でも両駅を含む測位を保留�
   expect(store.get(stationAtom)).toBe(nerima);
   receive(35.0026, 30, departureTime + 282_000);
   expect(store.get(stationAtom)).toBe(toshimaen);
+});
+
+it('乗換先ホームでの測位は、徒歩乗換を含む到着予定時刻から案内に使う', () => {
+  const { store, receive, departureTime, kasugacho, junctionExit } = setup({
+    transferWalk: true,
+  });
+  receive(34.997, 1100, departureTime + 399_999);
+  expect(store.get(stationAtom)).toBe(kasugacho);
+  expect(store.get(displayApproachingAtom)).toBe(true);
+  expect(store.get(stationForHeaderAtom)).not.toBe(junctionExit);
+  receive(34.997, 1100, departureTime + 400_000);
+  expect(store.get(stationAtom)).toBe(junctionExit);
+  expect(store.get(stationForHeaderAtom)).toBe(junctionExit);
+  expect(store.get(etaAnchorAtom)?.stationId).toBe(junctionExit.id);
 });
 
 it('同一接続駅の路線別IDに切り替わっても後方への巻き戻しを防ぐ', () => {

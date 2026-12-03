@@ -11,7 +11,7 @@ import {
 } from '~/store/atoms/gpsProgress';
 import {
   applyGpsRecoveryAtom,
-  gpsRecoveryVisitAtom,
+  gpsRecoveryStationAtom,
   heldEtaArrivalStationAtom,
   holdingImuProgressAtom,
 } from '~/store/atoms/imuArrival';
@@ -19,6 +19,7 @@ import { locationAtom } from '~/store/atoms/location';
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
 import {
   activeImuDepartureAtom,
+  confirmedGpsRecoveryAtom,
   etaApproachStationAtom,
   lastGpsRecoveryAtom,
   markImuEtaApproachAtom,
@@ -78,12 +79,11 @@ export const useRefreshStation = (): void => {
   const etaApproachStation = useAtomValue(etaApproachStationAtom);
   const imuArrivalStation = useAtomValue(heldEtaArrivalStationAtom);
   const nearest = useNearestStation();
-  const recoveryVisit = useAtomValue(gpsRecoveryVisitAtom);
-  const nearestStation = resolveRecoveryPlatform(
-    nearest,
-    recoveryVisit,
-    location
-  );
+  const recoveryStation = useAtomValue(gpsRecoveryStationAtom);
+  const recoveryVisit = useAtomValue(confirmedGpsRecoveryAtom);
+  const nearestStation =
+    recoveryStation ??
+    resolveRecoveryPlatform(nearest, recoveryVisit, location);
   const nextAfterNearest = useNextStation(
     true,
     nearestStation,
