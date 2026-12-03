@@ -16,7 +16,6 @@ import { sameStop } from '~/utils/stationVisits';
 import {
   lastGpsRecoveryAtom,
   locationAtom,
-  matchesRouteStop,
   type RecoveredVisit,
 } from './gpsProgress';
 import { manualStationCorrectionAtom } from './manualStationCorrection';
@@ -68,6 +67,7 @@ const classifyCoarseFix = (
   const holiday = getIsHoliday(new Date(fix.timestamp));
   const passesOnFixDate = (station: Station) =>
     getIsPassFromStopCondition(station.stopCondition, holiday);
+  const possiblePlatforms: Station[] = [];
   let targetDistance = Number.POSITIVE_INFINITY;
   let candidate: Station | undefined;
   let candidateDistance = Number.POSITIVE_INFINITY;
@@ -77,11 +77,16 @@ const classifyCoarseFix = (
     const distance = getDistance(fix.coords, { latitude, longitude });
     if (!Number.isFinite(distance)) return 'hold';
     if (distance > accuracy) continue;
-    if (sameStop(station, target)) {
+    if (
+      etaRoute
+        ? etaRoute.service.matchesAt(station, etaRoute.targetIndex)
+        : sameStop(station, target)
+    ) {
       targetDistance = Math.min(targetDistance, distance);
       continue;
     }
     if (candidate && !sameStop(candidate, station)) return 'hold';
+    possiblePlatforms.push(station);
     const passes = passesOnFixDate(station);
     if (
       !candidate ||
@@ -95,7 +100,23 @@ const classifyCoarseFix = (
   if (!candidate) return Number.isFinite(targetDistance) ? 'use-gps' : 'hold';
   if (recovery === 'target-only' || !etaRoute) return 'hold';
 
-  let recoveredVisit: RecoveredVisit | undefined;
+  // More than one visit inside the error circle is ambiguous. A separate
+  // platform of the same group outside the circle cannot explain this fix.
+  const visits = etaRoute.service.visits.filter((visit) =>
+    visit.some((i) =>
+      possiblePlatforms.some((s) => etaRoute.service.matchesAt(s, i))
+    )
+  );
+  const [visit] = visits;
+  const serves = (i: number) =>
+    etaRoute.stops[i].stopsHere === true &&
+    etaRoute.service.servesStop(etaRoute.stops[i], i, holiday);
+  if (
+    visits.length !== 1 ||
+    visit[0] <= etaRoute.targetIndex ||
+    !visit.some(serves)
+  )
+    return 'hold';
   if (Number.isFinite(targetDistance)) {
     // Require an arrival even with the smallest GPS arrival radius, and rule
     // out the old target even with the largest. The error circle can cover both.
@@ -118,10 +139,7 @@ const classifyCoarseFix = (
       (stop, i) => etaRoute.service.servesStop(stop, i, holiday)
     );
     const followingStop = etaRoute.stops[nextIndex];
-    if (
-      followingStop?.cumulativeMinutes == null ||
-      !matchesRouteStop(candidate, followingStop)
-    )
+    if (followingStop?.cumulativeMinutes == null || !visit.includes(nextIndex))
       return 'hold';
     // Arrival-to-arrival includes the dwell at the missed stop.
     const remainingMs =
@@ -132,7 +150,9 @@ const classifyCoarseFix = (
       fix.timestamp < recovery.targetArrivalMs + remainingMs
     )
       return 'hold';
-    recoveredVisit = {
+    return {
+      isRecoveredPlatform: (station) =>
+        etaRoute.service.matchesAt(station, nextIndex),
       atTimetableEnd:
         nextScheduledVisit(etaRoute.stops, nextIndex, (stop, i) =>
           etaRoute.service.servesStop(stop, i, holiday)
@@ -143,22 +163,7 @@ const classifyCoarseFix = (
     };
   }
 
-  // A junction may have adjacent rows with different IDs. A separate visit to
-  // the same platform (including a pass) cannot be distinguished by its fix.
-  let lastIndex: number | undefined;
-  let stopsHere = false;
-  for (const [index, stop] of etaRoute.stops.entries()) {
-    if (!matchesRouteStop(candidate, stop)) continue;
-    if (
-      index <= etaRoute.targetIndex ||
-      (lastIndex != null && index !== lastIndex + 1)
-    )
-      return 'hold';
-    lastIndex = index;
-    stopsHere ||= stop.stopsHere === true;
-  }
-  if (!stopsHere) return 'hold';
-  return recoveredVisit ?? 'use-gps';
+  return 'use-gps';
 };
 
 type Departure = NonNullable<ExtractAtomValue<typeof activeImuDepartureAtom>>;
@@ -236,7 +241,7 @@ export const applyGpsRecoveryAtom = atom(
       !departure ||
       get(locationAtom) !== fix ||
       typeof candidate !== 'object' ||
-      !sameStop(candidate.arrived, station)
+      !candidate.isRecoveredPlatform(station)
     )
       return false;
 

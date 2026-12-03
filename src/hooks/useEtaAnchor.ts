@@ -5,8 +5,8 @@ import { etaAnchorAtom } from '../store/atoms/etaFallback';
 import { locationAtom } from '../store/atoms/location';
 import {
   arrivedAtom,
+  observedStationAtom,
   selectedBoundAtom,
-  stationAtom,
 } from '../store/atoms/station';
 import getIsPass from '../utils/isPass';
 import { useInterval } from './useInterval';
@@ -27,7 +27,7 @@ const AT_STATION_REFRESH_INTERVAL_MS = 5_000;
  */
 export const useEtaAnchor = (): void => {
   const arrived = useAtomValue(arrivedAtom);
-  const station = useAtomValue(stationAtom);
+  const station = useAtomValue(observedStationAtom);
   const selectedBound = useAtomValue(selectedBoundAtom);
   const setAnchor = useSetAtom(etaAnchorAtom);
   const store = useStore();

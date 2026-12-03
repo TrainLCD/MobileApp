@@ -13,7 +13,11 @@ import {
   stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
-import { getEtaPhaseNow, getEtaStopsAt } from '~/utils/etaPhaseNow';
+import {
+  getEtaPhaseNow,
+  getEtaPositionNow,
+  getEtaStopsAt,
+} from '~/utils/etaPhaseNow';
 import { isBeyondEtaProgress } from '~/utils/etaProgressBound';
 import { createStation } from '~/utils/test/factories';
 import { useEstimateArrivalTimesRoute } from './useEstimateArrivalTimesRoute';
@@ -300,6 +304,36 @@ describe('useEtaFallback / getEtaPhaseNow', () => {
       departureCumulativeMinutes: 2.5,
     });
   });
+  it('同じ駅に2回停車するときも仮想時計が選んだ訪問から許容範囲を測る', () => {
+    const stations = [1, 2, 3, 4, 2, 5, 6, 7].map((id) =>
+      createStation(id, { latitude: 35 + id * 0.01, longitude: 139 })
+    );
+    const stops = stations.map((s, i) =>
+      routeStop(s.id as number, i * 2, i * 2 + 0.5)
+    );
+    mockUseEstimateArrivalTimesRoute.mockReturnValue({
+      route: { stops },
+      travelsInStoredOrder: true,
+    } as never);
+    store.set(stationsAtom, stations);
+    renderHook(() => useEtaFallback(), { wrapper });
+    const pos = getEtaPositionNow(T0 + 1000);
+    expect(pos?.targetRouteIndex).toBe(1);
+    expect(
+      isBeyondEtaProgress({
+        stations,
+        anchorStationId: 1,
+        targetStationId: 2,
+        targetRouteIndex: pos?.targetRouteIndex,
+        anchorRouteIndex: pos?.anchorRouteIndex,
+        scheduledStops: pos?.stops,
+        toleranceStations: 1,
+        latitude: 35.07,
+        longitude: 139,
+      })
+    ).toBe(true);
+  });
+
   it('経過に応じて DWELLING など後続フェーズも返す', () => {
     renderHook(() => useEtaFallback(), { wrapper });
 

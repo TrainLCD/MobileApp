@@ -13,8 +13,18 @@ import { stationVisitIndices } from './stationVisits';
 //   2) 祝日/平日判定が初回呼び出し時点に固定され、日付跨ぎでステイル化する
 // という致命的な問題があった。中身は単純な enum スイッチで memoize 自体のコストの方が
 // 高いため、素直に毎回計算する。
-const getIsPass = (station: Station | undefined): boolean =>
-  getIsPassFromStopCondition(station?.stopCondition);
+const getIsPass = (
+  station: Station | undefined,
+  observedAt?: number
+): boolean => {
+  const condition = station?.stopCondition;
+  const holiday =
+    observedAt != null &&
+    (condition === StopCondition.Weekday || condition === StopCondition.Holiday)
+      ? getIsHoliday(new Date(observedAt))
+      : undefined;
+  return getIsPassFromStopCondition(condition, holiday);
+};
 
 export const getIsPassFromStopCondition = (
   stopCondition: StopCondition | undefined | null,
@@ -124,6 +134,15 @@ export const getTimetableService = memoizeLastCalls(
     const platformIds = platforms.map((visit) =>
       visit?.flatMap((i) => stations[i].id ?? [])
     );
+    const matchesAt = (station: Station, index: number) => {
+      const ids = platformIds[index];
+      if (station.id != null && ids?.length) return ids.includes(station.id);
+      const stop = stops[index];
+      return (
+        (station.id != null && station.id === stop.stationId) ||
+        (station.groupId != null && station.groupId === stop.stationGroupId)
+      );
+    };
     const indexOfStation = (station: Station, start = 0) => {
       const id = station.id;
       if (id != null) {
@@ -148,6 +167,7 @@ export const getTimetableService = memoizeLastCalls(
           getIsPass(stations[row]) ? [] : (stations[row].id ?? [])
         ) ?? [],
       indexOfStation,
+      matchesAt,
       platformIds,
       servesStop: (_stop: RouteStop, index: number, holiday?: boolean) =>
         candidates[index] == null || platformRowAt(index, holiday) != null,

@@ -1,7 +1,11 @@
 import getDistance from 'geolib/es/getDistance';
 import type { Station } from '~/@types/graphql';
 import type { EtaFallbackStop } from './etaFallback';
-import { stationVisitIndices, uniqueVisitIndex } from './stationVisits';
+import {
+  sameStop,
+  stationVisitIndices,
+  uniqueVisitIndex,
+} from './stationVisits';
 
 /**
  * indexから direction 方向へ「停車駅」を count 個ぶん進んだindexを返す。
@@ -54,6 +58,9 @@ export const isBeyondEtaProgress = ({
   longitude,
   toleranceStations,
   scheduledStops,
+  anchorRouteIndex,
+  targetRouteIndex,
+  nextAfterTerminal,
 }: {
   stations: Station[];
   anchorStationId: number;
@@ -61,6 +68,9 @@ export const isBeyondEtaProgress = ({
   latitude: number;
   longitude: number;
   toleranceStations: number;
+  anchorRouteIndex?: number;
+  targetRouteIndex?: number;
+  nextAfterTerminal?: Station;
   /**
    * 停車駅と対応するホームの位置(ETAのstops)。許容を「停車駅いくつぶん」で数えるために使う。
    * 省略時・空の場合は stations の全駅を停車駅として数える(=index差そのまま)。
@@ -91,14 +101,19 @@ export const isBeyondEtaProgress = ({
     );
 
   const isStopAt = (index: number) => servesVisit(visits[index]);
-  const visitOf = (id: number) =>
-    uniqueVisitIndex(
-      visits,
-      (visit) =>
-        servesVisit(visit) && visit.some((row) => stations[row].id === id)
-    );
-  const anchorIdx = visitOf(anchorStationId);
-  const targetIdx = visitOf(targetStationId);
+  const visitOf = (id: number, routeIndex?: number) => {
+    const matches = (visit: number[]) =>
+      servesVisit(visit) && visit.some((row) => stations[row].id === id);
+    if (routeIndex != null) {
+      const index = visits.findIndex(
+        (visit) => visit.includes(routeIndex) && matches(visit)
+      );
+      if (index >= 0) return index;
+    }
+    return uniqueVisitIndex(visits, matches);
+  };
+  const anchorIdx = visitOf(anchorStationId, anchorRouteIndex);
+  const targetIdx = visitOf(targetStationId, targetRouteIndex);
   if (anchorIdx === -1 || targetIdx === -1) {
     return false;
   }
@@ -144,5 +159,17 @@ export const isBeyondEtaProgress = ({
   const last = Math.max(ahead, behind);
   // A coordinate can also be visited on the return trip. Reject it only when
   // every equally close visit falls outside the allowed segment.
-  return ![...nearest].some((index) => first <= index && index <= last);
+  return ![...nearest].some(
+    (index) =>
+      (first <= index && index <= last) ||
+      (nextAfterTerminal &&
+        visits[index].some((row) => {
+          const station = stations[row];
+          return (
+            sameStop(station, nextAfterTerminal) &&
+            station.latitude === nextAfterTerminal.latitude &&
+            station.longitude === nextAfterTerminal.longitude
+          );
+        }))
+  );
 };

@@ -3,8 +3,8 @@ import type { Station } from '../@types/graphql';
 import type { LineDirection } from '../models/Bound';
 import {
   confirmedGpsRecoveryPlatformAtom,
+  observedStationAtom,
   selectedDirectionAtom,
-  stationAtom,
   stationsAtom,
 } from '../store/atoms/station';
 import getIsPass from '../utils/isPass';
@@ -103,7 +103,7 @@ export const useCurrentStation = (
   withTrainTypes = false
 ): Station | undefined => {
   const stations = useAtomValue(stationsAtom);
-  const stationFromState = useAtomValue(stationAtom);
+  const stationFromState = useAtomValue(observedStationAtom);
   const selectedDirection = useAtomValue(selectedDirectionAtom);
 
   const recovered = useAtomValue(confirmedGpsRecoveryPlatformAtom);
@@ -115,14 +115,15 @@ export const useCurrentStation = (
   );
 
   // At a recovered junction the outgoing line can mark this very stop as a pass.
-  const station =
+  if (
     recovered &&
     stationFromState &&
     recovered.id === stationFromState.id &&
     getIsPass(basic) &&
     !getIsPass(stationFromState)
-      ? stationFromState
-      : basic;
+  )
+    return stationFromState;
+  const station = basic;
 
   if (skipPassStation || withTrainTypes) {
     return findWithTrainTypeStation(

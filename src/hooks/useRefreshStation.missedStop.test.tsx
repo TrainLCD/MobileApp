@@ -2,8 +2,10 @@ import { act, renderHook } from '@testing-library/react-native';
 import type { LocationObject } from 'expo-location';
 import { createStore, Provider } from 'jotai';
 import { StopCondition, TransportType } from '~/@types/graphql';
-import { etaAnchorAtom } from '~/store/atoms/etaFallback';
-import { locationAtom } from '~/store/atoms/location';
+import * as remoteConfig from '~/lib/remoteConfig';
+import { store as appStore } from '~/store';
+import { etaAnchorAtom, etaStopsAtom } from '~/store/atoms/etaFallback';
+import { locationAtom, setLocation } from '~/store/atoms/location';
 import {
   headerStateAtom,
   stationForHeaderAtom,
@@ -39,6 +41,8 @@ const setup = ({
   junction = false,
   junctionPass = false,
   priorPlatform = false,
+  priorNerimaPlatform = false,
+  sharedStore = false,
   sharedTimetableId = false,
   viaHolidayStop = false,
   repeatedStop = false,
@@ -65,6 +69,9 @@ const setup = ({
   };
   const shinEgota = stop(34, 34.986);
   const timetable = [
+    ...(priorNerimaPlatform
+      ? [{ station: { ...nerima, id: 90, latitude: 35.05 }, seconds: -100 }]
+      : []),
     ...(priorPlatform
       ? [{ station: { ...shinEgota, id: 90, latitude: 35.05 }, seconds: -100 }]
       : []),
@@ -122,7 +129,16 @@ const setup = ({
   }));
   if (sharedTimetableId) stops[stops.length - 1].stationId = stops[0].stationId;
   if (duplicateTransfer) stops.push({ ...stops[stops.length - 1] });
-  const store = createStore();
+  const store = sharedStore ? appStore : createStore();
+  if (sharedStore)
+    store.set(
+      etaStopsAtom,
+      stops.map(({ stationId, cumulativeMinutes }) => ({
+        stationId: stationId as number,
+        cumulativeMinutes,
+        departureCumulativeMinutes: cumulativeMinutes,
+      }))
+    );
   store.set(stationsAtom, stations);
   store.set(stationAtom, kasugacho);
   store.set(selectedBoundAtom, shinEgota);
@@ -410,6 +426,59 @@ it('日をまたいで届いた休日の測位で当日の途中停車駅を飛�
     Date.parse('2026-12-07T00:00:10Z')
   );
   expect(store.get(stationAtom)).toBe(kasugacho);
+});
+
+it('離れた別ホームの過去の訪問は、練馬の到着圏にいる測位を保留しない', () => {
+  const { store, receive, departureTime, nerima } = setup({
+    priorNerimaPlatform: true,
+  });
+  receive(35.00168, 1414, departureTime + 220000);
+  expect(store.get(lastGpsRecoveryAtom)?.arrived).toBe(nerima);
+  receive(35.00635, 1414, departureTime + 251000);
+  expect(store.get(stationAtom)).toBe(nerima);
+});
+
+it('休日に観測した休日停車駅は翌日の配信でも到着・表示・ETAの観測を記録する', () => {
+  jest.setSystemTime(new Date('2026-12-07T00:00:59Z'));
+  const { store, receive, departureTime, nerima } = setup({
+    stopCondition: StopCondition.Holiday,
+  });
+  receive(
+    35.00168,
+    1414,
+    departureTime + 220000,
+    139,
+    Date.parse('2026-12-07T00:00:05Z')
+  );
+  expect(store.get(lastGpsRecoveryAtom)?.arrived).toBe(nerima);
+  expect(store.get(stationForHeaderAtom)).toBe(nerima);
+  expect(store.get(headerStateAtom)).toMatch(/^CURRENT/);
+  expect(store.get(etaAnchorAtom)?.stationId).toBe(nerima.id);
+});
+
+it('環状線の継ぎ目でETAの測位フィルターを通って次駅に進む', () => {
+  const enabled = jest
+    .spyOn(remoteConfig, 'isEtaAssistEnabled')
+    .mockReturnValue(true);
+  try {
+    const { store, receive, departureTime, nerima, shinEgota } = setup({
+      loop: true,
+      sharedStore: true,
+    });
+    receive(35.00168, 1414, departureTime + 220000);
+    expect(store.get(lastGpsRecoveryAtom)?.arrived).toBe(nerima);
+    act(() => {
+      expect(
+        setLocation({
+          timestamp: departureTime + 400000,
+          coords: { latitude: 34.986, longitude: 139, accuracy: 30, speed: -1 },
+        } as LocationObject)
+      ).toBe('accepted');
+    });
+    expect(store.get(stationAtom)).toBe(shinEgota);
+  } finally {
+    enabled.mockRestore();
+  }
 });
 
 it('環状線の時刻表末尾で復帰した後は先頭の次駅へ進む', () => {

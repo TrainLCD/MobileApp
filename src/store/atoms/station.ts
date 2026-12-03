@@ -1,10 +1,10 @@
 import { atom, type ExtractAtomValue, type Getter } from 'jotai';
 import type { SetStateAction } from 'react';
-import { type Station, TransportType } from '~/@types/graphql';
+import { type Station, StopCondition, TransportType } from '~/@types/graphql';
 import type { Leg, RouteStop } from '~/lib/imuShadow';
 import type { HeaderTransitionState } from '~/models/HeaderTransitionState';
 import getIsPass, { type getTimetableService } from '~/utils/isPass';
-import { sameStop } from '~/utils/stationVisits';
+import { memoizeWeak } from '~/utils/memoizeLastCalls';
 import type { LineDirection } from '../../models/Bound';
 import {
   lastGpsRecoveryAtom,
@@ -73,6 +73,29 @@ export const confirmedGpsRecoveryPlatformAtom = atom((get) => {
     !get(autoModeEnabledAtom)
     ? previous.arrived
     : null;
+});
+
+// A delayed fix can confirm a Sunday-only stop after midnight on Monday.
+const asObservedStop = memoizeWeak(
+  (station: Station): Station => ({
+    ...station,
+    stopCondition: StopCondition.All,
+  })
+);
+export const observedStationAtom = atom((get) => {
+  const station = get(stationAtom);
+  if (
+    station?.stopCondition !== StopCondition.Holiday &&
+    station?.stopCondition !== StopCondition.Weekday
+  )
+    return station;
+  const recovery = get(lastGpsRecoveryAtom);
+  return recovery &&
+    get(confirmedGpsRecoveryPlatformAtom) &&
+    recovery.isRecoveredPlatform(station) &&
+    !getIsPass(station, recovery.lastUsableFix.timestamp)
+    ? asObservedStop(station)
+    : station;
 });
 
 export const holdingGpsRecoveryAtom = atom((get) => {
@@ -314,7 +337,7 @@ const stationState = atom(
         (changedRoute ||
           !next.station ||
           (!getIsPass(next.station) &&
-            !sameStop(recovery.arrived, next.station)))
+            !recovery.isRecoveredPlatform(next.station)))
       )
         set(lastGpsRecoveryAtom, null);
     }

@@ -78,12 +78,12 @@ export const approachLeadMinutes = (travelMinutes: number): number =>
  *
  * @returns 推定フェーズ。アンカー駅が stops に無い場合は発動不可として null。
  */
-export const estimateEtaPhase = (
+export const estimateEtaPosition = (
   stops: EtaFallbackStop[],
   anchor: EtaAnchor,
   nowMs: number,
   options: EstimateEtaPhaseOptions
-): EtaPhase | null => {
+) => {
   const { arrivalConfirmMarginMin, minDwellMin } = options;
 
   // アンカー駅の位置。空配列や未収録データはここで null になり発動不可。
@@ -101,6 +101,11 @@ export const estimateEtaPhase = (
   // DEPARTED: 発車分を基準に次駅から評価。
   // AT_STATION: 到着分を基準に自駅から評価(観測喪失時点を到着直後とみなす保守的モデル)。
   const anchorStop = stops[i0];
+  const position = (phase: EtaPhase, target: EtaFallbackStop) => ({
+    phase,
+    anchorRouteIndex: anchorStop.routeIndex,
+    targetRouteIndex: target.routeIndex,
+  });
   const base =
     anchor.kind === 'DEPARTED'
       ? anchorStop.departureCumulativeMinutes
@@ -110,7 +115,7 @@ export const estimateEtaPhase = (
   // 現在の仮想累積分(基準分 + アンカー観測からの経過分)。
   const m = base + (nowMs - anchor.observedAtMs) / 60_000;
 
-  const terminalStationId = stops[stops.length - 1].stationId;
+  const terminal = stops[stops.length - 1];
 
   // 直前停車駅の生の発車累積分。走査先頭では base を用いる。
   let prevDep = base;
@@ -127,7 +132,10 @@ export const estimateEtaPhase = (
         arr + minDwellMin
       );
       if (m < effDep) {
-        return { kind: 'DWELLING', stationId: anchor.stationId };
+        return position(
+          { kind: 'DWELLING', stationId: anchor.stationId },
+          stop
+        );
       }
       prevDep = stop.departureCumulativeMinutes;
       continue;
@@ -144,13 +152,19 @@ export const estimateEtaPhase = (
     const lead = approachLeadMinutes(arr - prevDep);
 
     if (m < arr - lead) {
-      return { kind: 'RUNNING', targetStationId: stop.stationId };
+      return position(
+        { kind: 'RUNNING', targetStationId: stop.stationId },
+        stop
+      );
     }
     if (m < effArr) {
-      return { kind: 'APPROACHING', targetStationId: stop.stationId };
+      return position(
+        { kind: 'APPROACHING', targetStationId: stop.stationId },
+        stop
+      );
     }
     if (m < effDep) {
-      return { kind: 'DWELLING', stationId: stop.stationId };
+      return position({ kind: 'DWELLING', stationId: stop.stationId }, stop);
     }
 
     // この駅は発車済み。前進のみで評価するため単調でないデータでもクラッシュしない。
@@ -158,5 +172,12 @@ export const estimateEtaPhase = (
   }
 
   // 終端を過ぎても該当なし → 終端で停止(突き抜けない)。
-  return { kind: 'DWELLING', stationId: terminalStationId };
+  return position(
+    { kind: 'DWELLING', stationId: terminal.stationId },
+    terminal
+  );
 };
+
+export const estimateEtaPhase = (
+  ...args: Parameters<typeof estimateEtaPosition>
+): EtaPhase | null => estimateEtaPosition(...args)?.phase ?? null;

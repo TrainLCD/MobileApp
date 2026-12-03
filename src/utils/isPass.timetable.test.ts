@@ -118,3 +118,20 @@ it('時刻表が出発側のIDにまとめた接続駅で入線側の停車ホ�
       ?.leg
   ).toMatchObject({ toId: 2, toAliases: [20] });
 });
+
+it('時刻表では通過行にだけ載っているアプリの接続駅IDも停車する区間の別名に含める', () => {
+  const stations = [
+    createStation(1),
+    createStation(20, { groupId: 2 }),
+    createStation(3),
+  ];
+  const stops = [1, 2, 20, 3].map((id) => ({
+    stationId: id,
+    stationGroupId: id === 20 ? 2 : id,
+    stopsHere: id !== 20,
+  }));
+  expect(
+    buildLeg(stops, 0, () => 500, getTimetableService(stops, stations, true))
+      ?.leg.toAliases
+  ).toContain(20);
+});

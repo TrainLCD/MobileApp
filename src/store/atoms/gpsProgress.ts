@@ -2,17 +2,12 @@ import type { LocationObject } from 'expo-location';
 import getDistance from 'geolib/es/getDistance';
 import { atom, type ExtractAtomValue } from 'jotai';
 import type { Station } from '~/@types/graphql';
-import type { RouteStop } from '~/lib/imuShadow';
 import getIsPass from '~/utils/isPass';
 import { sameStop } from '~/utils/stationVisits';
 import type { manualStationCorrectionAtom } from './manualStationCorrection';
 
 // Shared by the location pipeline and station transitions without importing the pipeline.
 export const locationAtom = atom<LocationObject | null>(null);
-
-export const matchesRouteStop = (station: Station, stop: RouteStop) =>
-  (station.id != null && station.id === stop.stationId) ||
-  (station.groupId != null && station.groupId === stop.stationGroupId);
 
 // GPS can pick a passing line-specific alias at a shared station. Only use
 // the served platform while the observation still covers that platform.
@@ -24,8 +19,8 @@ export const resolveRecoveryPlatform = (
   if (
     !nearest ||
     !platform ||
-    !getIsPass(nearest) ||
-    getIsPass(platform) ||
+    !getIsPass(nearest, fix?.timestamp) ||
+    getIsPass(platform, fix?.timestamp) ||
     !sameStop(nearest, platform)
   )
     return nearest;
@@ -45,6 +40,7 @@ export const resolveRecoveryPlatform = (
 
 export type RecoveredVisit = {
   atTimetableEnd: boolean;
+  isRecoveredPlatform: (station: Station) => boolean;
   index: number;
   indexOfStation: (station: Station, start?: number) => number;
   arrived: Station;
@@ -75,7 +71,7 @@ export const wouldUndoGpsRecovery = (
     const { latitude, longitude } = station;
     if (latitude == null || longitude == null) continue;
     const distance = getDistance(fix.coords, { latitude, longitude });
-    if (sameStop(station, visit.arrived)) {
+    if (visit.isRecoveredPlatform(station)) {
       recoveredDistance = Math.min(recoveredDistance, distance);
     }
     if (current && sameStop(station, current))
@@ -98,7 +94,7 @@ export const wouldUndoGpsRecovery = (
   // The GPS cursor can pass additional platforms before the next confirmed stop.
   // Protect both the recovered stop and the newer cursor when a fix overlaps either.
   const currentIndex =
-    current && !sameStop(current, visit.arrived)
+    current && !visit.isRecoveredPlatform(current)
       ? visit.indexOfStation(current, visit.index + 1)
       : -1;
   return nearest.some((station) => {
@@ -113,7 +109,7 @@ export const wouldUndoGpsRecovery = (
       return false;
     const index = visit.indexOfStation(station);
     return (
-      (!sameStop(station, visit.arrived) &&
+      (!visit.isRecoveredPlatform(station) &&
         index < visit.index &&
         covers(recoveredDistance)) ||
       (current &&

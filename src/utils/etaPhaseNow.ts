@@ -4,7 +4,7 @@ import {
 } from '~/lib/remoteConfig';
 import { store } from '~/store';
 import { etaAnchorAtom, etaStopsAtom } from '~/store/atoms/etaFallback';
-import { type EtaPhase, estimateEtaPhase } from './etaFallback';
+import { type EtaPhase, estimateEtaPosition } from './etaFallback';
 import { getIsHoliday } from './isHoliday';
 
 export const getEtaStopsAt = (nowMs: number) => {
@@ -25,7 +25,7 @@ const MIN_DWELL_MIN = 0.5;
  * 必要になった瞬間に純関数で求める方式に変更した。評価時点のnowMsで計算するので、
  * タイマー方式(最大1秒古い値)より鮮度はむしろ高く、推定結果は同一である。
  */
-export const getEtaPhaseNow = (nowMs: number = Date.now()): EtaPhase | null => {
+export const getEtaPositionNow = (nowMs: number) => {
   if (!isEtaAssistEnabled()) {
     return null;
   }
@@ -34,8 +34,12 @@ export const getEtaPhaseNow = (nowMs: number = Date.now()): EtaPhase | null => {
   if (!anchor || stops.length === 0) {
     return null;
   }
-  return estimateEtaPhase(stops, anchor, nowMs, {
+  const position = estimateEtaPosition(stops, anchor, nowMs, {
     arrivalConfirmMarginMin: getEtaFallbackArrivalConfirmMarginSec() / 60,
     minDwellMin: MIN_DWELL_MIN,
   });
+  return position && { ...position, stops };
 };
+
+export const getEtaPhaseNow = (nowMs = Date.now()): EtaPhase | null =>
+  getEtaPositionNow(nowMs)?.phase ?? null;

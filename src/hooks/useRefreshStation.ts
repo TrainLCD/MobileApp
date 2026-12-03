@@ -289,7 +289,7 @@ export const useRefreshStation = (): void => {
       Date.now() - location.timestamp <= LOCATION_TIME_INTERVAL &&
       isApproaching &&
       !isArrived &&
-      !getIsPass(nearestStation) &&
+      !getIsPass(nearestStation, location?.timestamp) &&
       approachingStation?.id != null &&
       (approachingStation.id === departure.target.id ||
         (departure.target.groupId != null &&
@@ -306,7 +306,7 @@ export const useRefreshStation = (): void => {
       isArrived &&
       departure &&
       location &&
-      !getIsPass(nearestStation) &&
+      !getIsPass(nearestStation, location?.timestamp) &&
       store.set(
         applyGpsRecoveryAtom,
         nearestStation,
@@ -320,7 +320,9 @@ export const useRefreshStation = (): void => {
     // 全購読者への不要な再レンダー通知を避ける
     setStation((prev) => {
       const approaching =
-        !isArrived && !getIsPass(nearestStation) && isApproaching;
+        !isArrived &&
+        !getIsPass(nearestStation, location?.timestamp) &&
+        isApproaching;
       // 到着していない間に、到着圏を取りこぼした通過駅を通り過ぎていたら現在駅を進める。
       // 到着は扱わない(arrivedはfalseのまま)ので、到着通知・ETAの基準駅は動かない。
       const station = (() => {
@@ -354,7 +356,7 @@ export const useRefreshStation = (): void => {
       store.set(lastGpsRecoveryAtom, { ...recovery, lastUsableFix: location });
     }
 
-    if (isArrived && !getIsPass(nearestStation)) {
+    if (isArrived && !getIsPass(nearestStation, location?.timestamp)) {
       setNavigation((prev) =>
         prev.stationForHeader?.id !== nearestStation.id
           ? { ...prev, stationForHeader: nearestStation }

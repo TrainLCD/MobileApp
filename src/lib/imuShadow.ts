@@ -139,11 +139,15 @@ export const buildLeg = (
       ? to.cumulativeMinutes - departure.departureCumulativeMinutes
       : null;
   const aliases = new Set<number>();
-  for (let i = nextIndex; i < stops.length; i++) {
-    if (i > nextIndex && !samePhysicalStop(stops[i - 1], stops[i])) break;
+  let firstTargetRow = nextIndex;
+  while (
+    firstTargetRow > 0 &&
+    samePhysicalStop(stops[firstTargetRow - 1], stops[firstTargetRow])
+  )
+    firstTargetRow--;
+  for (let i = firstTargetRow; i < stops.length; i++) {
+    if (i > firstTargetRow && !samePhysicalStop(stops[i - 1], stops[i])) break;
     const stop = stops[i];
-    if (stop.stopsHere !== true || (service && !service.servesStop(stop, i)))
-      continue;
     if (stop.stationId != null) aliases.add(stop.stationId);
     for (const id of service?.servedIdsAt?.(i) ?? []) aliases.add(id);
   }
