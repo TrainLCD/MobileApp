@@ -6,6 +6,7 @@ import type { Station } from '~/@types/graphql';
 import { ARRIVED_GRACE_PERIOD_MS } from '~/constants';
 import { LOCATION_TIME_INTERVAL } from '~/constants/location';
 import {
+  applyGpsRecoveryAtom,
   heldEtaArrivalStationAtom,
   holdingImuProgressAtom,
 } from '~/store/atoms/imuArrival';
@@ -295,6 +296,14 @@ export const useRefreshStation = (): void => {
       lastArrivedTimeRef.current = arrival.observedAtMs;
       lastArrivedStationIdRef.current = nearestStation.id ?? null;
     }
+    if (
+      isArrived &&
+      departure &&
+      location &&
+      !getIsPass(nearestStation) &&
+      store.set(applyGpsRecoveryAtom, nearestStation, location)
+    )
+      return;
 
     // 値が変わらない場合はprevをそのまま返し、新オブジェクト生成による
     // 全購読者への不要な再レンダー通知を避ける

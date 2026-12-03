@@ -53,6 +53,13 @@ export const lastImuArrivalAtom = atom<
   | null
 >(null);
 
+// A one-fix GPS recovery can be followed by more fixes covering the stop we missed.
+export const lastGpsRecoveryAtom = atom<{
+  missed: Station;
+  arrived: Station;
+  correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
+} | null>(null);
+
 // Keep the confirmed departure separate from the GPS arrival state.
 // Its leg identifies fixes that cannot distinguish departure from arrival.
 const displayDepartureAtom = atom<
@@ -189,6 +196,7 @@ export const showImuDepartureAtom = atom(
     )
       return false;
     set(lastImuArrivalAtom, null);
+    set(lastGpsRecoveryAtom, null);
     set(displayDepartureAtom, {
       leg,
       etaDeparture: previous?.etaDeparture ?? etaDeparture,
@@ -239,16 +247,23 @@ const stationState = atom(
     const next = typeof update === 'function' ? update(prev) : update;
     // Once positioning takes over, a later stop at the same station is a new visit.
     const departure = get(displayDepartureAtom);
-    if (
-      departure &&
-      ((prev.arrived !== next.arrived &&
-        (next.arrived || departure.etaDeparture == null)) ||
+    const recovery = get(lastGpsRecoveryAtom);
+    if (departure || recovery) {
+      const changedVisit =
         !sameRouteStation(prev.station, next.station) ||
         !sameRouteStation(prev.selectedBound, next.selectedBound) ||
         prev.selectedDirection !== next.selectedDirection ||
-        !sameRouteStops(prev.stations, next.stations))
-    ) {
-      set(displayDepartureAtom, null);
+        !sameRouteStops(prev.stations, next.stations);
+      if (
+        departure &&
+        (changedVisit ||
+          (prev.arrived !== next.arrived &&
+            (next.arrived || departure.etaDeparture == null)))
+      ) {
+        set(displayDepartureAtom, null);
+      }
+      // A coarse fix between the two stations can toggle arrived on the same visit.
+      if (recovery && changedVisit) set(lastGpsRecoveryAtom, null);
     }
     if (!Object.is(prev.arrived, next.arrived)) {
       set(arrivedAtom, next.arrived);

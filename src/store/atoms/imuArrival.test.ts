@@ -154,7 +154,11 @@ describe('recovery from coarse fixes during an ETA leg', () => {
       timestamp,
       coords: { latitude, longitude: 139, accuracy },
     }) as LocationObject;
-  const depart = (withEta: boolean, visits = [1, 2, 3]) => {
+  const depart = (
+    withEta: boolean,
+    visits = [1, 2, 3],
+    followingMinutes: number | null = 2
+  ) => {
     const { store, ctx } = setup();
     const line = { transportType: TransportType.Rail };
     Object.assign(ctx.origin, { latitude: 35, longitude: 139, line });
@@ -164,7 +168,9 @@ describe('recovery from coarse fixes during an ETA leg', () => {
     ctx.bound = later;
     store.set(selectedBoundAtom, later);
     const etaRoute = {
-      stops: visits.map((id) => ({
+      stops: visits.map((id, index) => ({
+        cumulativeMinutes:
+          Math.abs(id) === 3 || Math.abs(id) === 30 ? followingMinutes : index,
         stationId: Math.abs(id),
         stationGroupId: Math.abs(id) === 30 ? 3 : Math.abs(id),
         stopsHere: id > 0,
@@ -210,18 +216,29 @@ describe('recovery from coarse fixes during an ETA leg', () => {
     ({ visits, held }) => {
       const { store, now } = depart(true, visits);
       for (const accuracy of [366, 2400]) {
-        store.set(locationAtom, location(35.04, accuracy, now + 60_000));
+        store.set(locationAtom, location(35.04, accuracy, now + 180_000));
         expect(store.get(holdingImuProgressAtom)).toBe(held);
       }
     }
   );
 
+  it.each([null, Number.NaN, Number.POSITIVE_INFINITY, 1, 0])(
+    'holds overlapping fixes if the following arrival time is unavailable or invalid (%s)',
+    (minutes) => {
+      const { store, now } = depart(true, [1, 2, 3], minutes);
+      store.set(locationAtom, location(35.04, 2400, now + 180_000));
+      expect(store.get(holdingImuProgressAtom)).toBe(true);
+      store.set(locationAtom, location(35.04, 366, now + 180_000));
+      expect(store.get(holdingImuProgressAtom)).toBe(false);
+    }
+  );
+
   it('only resolves overlapping fixes for the immediate scheduled successor of an overdue target', () => {
     const { store, now } = depart(true, [1, 2, 4, 3]);
-    store.set(locationAtom, location(35.04, 2400, now + 60_000));
+    store.set(locationAtom, location(35.04, 2400, now + 300_000));
     expect(store.get(holdingImuProgressAtom)).toBe(true);
     // A fix identifying only the later stop can still recover multiple missed stops.
-    store.set(locationAtom, location(35.04, 366, now + 60_000));
+    store.set(locationAtom, location(35.04, 366, now + 300_000));
     expect(store.get(holdingImuProgressAtom)).toBe(false);
   });
 

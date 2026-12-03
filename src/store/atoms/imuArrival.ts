@@ -13,11 +13,12 @@ import { getAccuracyBonus } from '~/utils/accuracyBonus';
 import { locationAtom } from './location';
 import { manualStationCorrectionAtom } from './manualStationCorrection';
 import { autoModeEnabledAtom, stationForHeaderAtom } from './navigation';
-import {
+import stationState, {
   activeImuDepartureAtom,
   approachingAtom,
   arrivedAtom,
   type ImuLegContext,
+  lastGpsRecoveryAtom,
   lastImuArrivalAtom,
   sameRouteStation,
   selectedBoundAtom,
@@ -50,55 +51,73 @@ const matchesRouteStop = (station: Station, stop: RouteStop) =>
   (station.id != null && station.id === stop.stationId) ||
   (station.groupId != null && station.groupId === stop.stationGroupId);
 
-// Only an overdue departure can use a fix whose error circle still includes the missed target.
-const holdCoarseFix = (
+// A station result identifies the overlapping fix that needs rollback protection.
+type FixDecision = 'hold' | 'use-gps' | Station;
+
+const classifyCoarseFix = (
   fix: LocationObject | null,
   { target, stations, etaRoute }: ImuLegContext,
-  recovery: 'target-only' | 'overdue-leg' | 'after-arrival'
-) => {
+  recovery: 'target-only' | 'after-arrival' | { targetArrivalMs: number }
+): FixDecision => {
   const accuracy = fix?.coords?.accuracy;
   if (!fix || accuracy == null || !Number.isFinite(accuracy) || accuracy <= 0)
-    return true;
-  if (accuracy < BAD_ACCURACY_THRESHOLD) return false;
+    return 'hold';
+  if (accuracy < BAD_ACCURACY_THRESHOLD) return 'use-gps';
 
   let targetDistance = Number.POSITIVE_INFINITY;
   let candidate: Station | undefined;
   let candidateDistance = Number.POSITIVE_INFINITY;
   for (const station of stations) {
     const { latitude, longitude } = station;
-    if (latitude == null || longitude == null) return true;
+    if (latitude == null || longitude == null) return 'hold';
     const distance = getDistance(fix.coords, { latitude, longitude });
-    if (!Number.isFinite(distance)) return true;
+    if (!Number.isFinite(distance)) return 'hold';
     if (distance > accuracy) continue;
     if (sameStop(station, target)) {
       targetDistance = Math.min(targetDistance, distance);
       continue;
     }
-    if (candidate && !sameStop(candidate, station)) return true;
+    if (candidate && !sameStop(candidate, station)) return 'hold';
     candidate ??= station;
     candidateDistance = Math.min(candidateDistance, distance);
   }
-  if (!candidate) return targetDistance === Number.POSITIVE_INFINITY;
-  if (recovery === 'target-only' || !etaRoute) return true;
+  if (!candidate) return Number.isFinite(targetDistance) ? 'use-gps' : 'hold';
+  if (recovery === 'target-only' || !etaRoute) return 'hold';
 
-  if (targetDistance !== Number.POSITIVE_INFINITY) {
+  const overlapsTarget = Number.isFinite(targetDistance);
+  if (overlapsTarget) {
     // Require an arrival even with the smallest GPS arrival radius, and rule
     // out the old target even with the largest. The error circle can cover both.
     const bonus = getAccuracyBonus(accuracy);
     if (
-      recovery !== 'overdue-leg' ||
+      recovery === 'after-arrival' ||
       targetDistance <= ARRIVED_MAX_THRESHOLD + bonus ||
       candidateDistance >= ARRIVED_MIN_THRESHOLD + bonus
     )
-      return true;
+      return 'hold';
     const followingStop = etaRoute.stops.find(
       (stop, i) =>
         i > etaRoute.targetIndex &&
         stop.stopsHere &&
         !matchesRouteStop(target, stop)
     );
-    if (!followingStop || !matchesRouteStop(candidate, followingStop))
-      return true;
+    const targetMinutes =
+      etaRoute.stops[etaRoute.targetIndex]?.cumulativeMinutes;
+    if (
+      followingStop?.cumulativeMinutes == null ||
+      targetMinutes == null ||
+      !matchesRouteStop(candidate, followingStop)
+    )
+      return 'hold';
+    // Arrival-to-arrival includes the dwell at the missed stop.
+    const remainingMs =
+      (followingStop.cumulativeMinutes - targetMinutes) * 60_000;
+    if (
+      !Number.isFinite(remainingMs) ||
+      remainingMs <= 0 ||
+      fix.timestamp < recovery.targetArrivalMs + remainingMs
+    )
+      return 'hold';
   }
 
   // A junction may have adjacent rows with different IDs. A separate visit to
@@ -111,27 +130,31 @@ const holdCoarseFix = (
       index <= etaRoute.targetIndex ||
       (lastIndex != null && index !== lastIndex + 1)
     )
-      return true;
+      return 'hold';
     lastIndex = index;
     stopsHere ||= stop.stopsHere === true;
   }
-  return !stopsHere;
+  if (!stopsHere) return 'hold';
+  return overlapsTarget ? candidate : 'use-gps';
 };
 
 type Departure = NonNullable<ExtractAtomValue<typeof activeImuDepartureAtom>>;
-const holdFixAfterDeparture = (
+const classifyDepartureFix = (
   fix: LocationObject | null,
   departure: Departure
-) => {
+): FixDecision => {
+  if (coversBothStops(fix, departure)) return 'hold';
   const eta = departure.etaDeparture;
-  if (!eta) return false;
-  if (!fix || fix.timestamp <= eta.observedAtMs) return true;
+  if (!eta) return 'use-gps';
+  if (!fix || fix.timestamp <= eta.observedAtMs) return 'hold';
   const seconds = departure.leg.etaSeconds;
-  return holdCoarseFix(
+  const targetArrivalMs =
+    seconds == null ? null : eta.observedAtMs + seconds * 1000;
+  return classifyCoarseFix(
     fix,
     departure,
-    seconds != null && fix.timestamp >= eta.observedAtMs + seconds * 1000
-      ? 'overdue-leg'
+    targetArrivalMs != null && fix.timestamp >= targetArrivalMs
+      ? { targetArrivalMs }
       : 'target-only'
   );
 };
@@ -144,7 +167,8 @@ export const holdingImuArrivalAtom = atom((get) => {
     !!last &&
     ((fix?.timestamp ?? Number.NEGATIVE_INFINITY) <= last.arrivedAtMs ||
       coversBothStops(fix, last) ||
-      (last.usedLegEta && holdCoarseFix(fix, last, 'after-arrival'))) &&
+      (last.usedLegEta &&
+        classifyCoarseFix(fix, last, 'after-arrival') === 'hold')) &&
     last.correction === get(manualStationCorrectionAtom) &&
     last.stations === get(stationsAtom) &&
     last.target === get(stationAtom) &&
@@ -159,15 +183,83 @@ export const heldEtaArrivalStationAtom = atom((get) => {
   return last?.usedLegEta && get(holdingImuArrivalAtom) ? last.target : null;
 });
 
-export const holdingImuProgressAtom = atom((get) => {
-  if (get(holdingImuArrivalAtom)) return true;
+const departureFixAtom = atom((get): FixDecision => {
   const departure = get(activeImuDepartureAtom);
-  if (!departure) return false;
-  const fix = get(locationAtom);
-  return (
-    coversBothStops(fix, departure) || holdFixAfterDeparture(fix, departure)
-  );
+  return departure
+    ? classifyDepartureFix(get(locationAtom), departure)
+    : 'use-gps';
 });
+
+// Let GPS confirm the recovery fix and refresh its ETA anchor. Hold subsequent
+// coarse fixes only when the nearest station is the missed stop and both stops
+// are still inside the error circle. Forward fixes remain available to GPS.
+const wouldUndoGpsRecovery = (get: Getter) => {
+  const recovery = get(lastGpsRecoveryAtom);
+  if (
+    !recovery ||
+    get(autoModeEnabledAtom) ||
+    recovery.correction !== get(manualStationCorrectionAtom)
+  )
+    return false;
+  const fix = get(locationAtom);
+  const accuracy = fix?.coords?.accuracy;
+  if (
+    !fix ||
+    accuracy == null ||
+    !Number.isFinite(accuracy) ||
+    accuracy < BAD_ACCURACY_THRESHOLD
+  )
+    return false;
+  let missed = Number.POSITIVE_INFINITY;
+  let arrived = Number.POSITIVE_INFINITY;
+  let nearest = Number.POSITIVE_INFINITY;
+  for (const station of get(stationsAtom)) {
+    const { latitude, longitude } = station;
+    if (latitude == null || longitude == null) continue;
+    const distance = getDistance(fix.coords, { latitude, longitude });
+    nearest = Math.min(nearest, distance);
+    if (sameStop(station, recovery.missed)) missed = Math.min(missed, distance);
+    if (sameStop(station, recovery.arrived))
+      arrived = Math.min(arrived, distance);
+  }
+  return missed === nearest && missed <= accuracy && arrived <= accuracy;
+};
+
+export const holdingImuProgressAtom = atom(
+  (get) =>
+    get(holdingImuArrivalAtom) ||
+    get(departureFixAtom) === 'hold' ||
+    wouldUndoGpsRecovery(get)
+);
+
+export const applyGpsRecoveryAtom = atom(
+  null,
+  (get, set, station: Station, fix: LocationObject) => {
+    const departure = get(activeImuDepartureAtom);
+    const candidate = get(departureFixAtom);
+    if (
+      !departure ||
+      get(locationAtom) !== fix ||
+      typeof candidate !== 'object' ||
+      !sameStop(candidate, station)
+    )
+      return false;
+
+    set(stationState, (prev) => ({
+      ...prev,
+      station,
+      arrived: true,
+      approaching: false,
+    }));
+    set(stationForHeaderAtom, station);
+    set(lastGpsRecoveryAtom, {
+      missed: departure.target,
+      arrived: station,
+      correction: departure.correction,
+    });
+    return true;
+  }
+);
 
 const mayUseImu = (
   get: Getter,
@@ -189,7 +281,7 @@ const mayUseImu = (
     (fix &&
       atMs - fix.timestamp <= LOCATION_TIME_INTERVAL &&
       !coversBothStops(fix, ctx) &&
-      !(departure && holdFixAfterDeparture(fix, departure)))
+      !(departure && get(departureFixAtom) === 'hold'))
   );
 };
 
@@ -203,6 +295,7 @@ export const applyImuArrivalAtom = atom(
         ? departure
         : null;
     if (!mayUseImu(get, ctx, arrivedAtMs, matchingDeparture)) return false;
+    set(lastGpsRecoveryAtom, null);
     set(lastImuArrivalAtom, {
       ...ctx,
       arrivedAtMs,
