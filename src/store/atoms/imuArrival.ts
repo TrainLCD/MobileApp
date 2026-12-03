@@ -3,7 +3,13 @@ import getDistance from 'geolib/es/getDistance';
 import { atom, type ExtractAtomValue, type Getter } from 'jotai';
 import type { Station } from '~/@types/graphql';
 import { LOCATION_TIME_INTERVAL } from '~/constants/location';
-import { BAD_ACCURACY_THRESHOLD } from '~/constants/threshold';
+import {
+  ARRIVED_MAX_THRESHOLD,
+  ARRIVED_MIN_THRESHOLD,
+  BAD_ACCURACY_THRESHOLD,
+} from '~/constants/threshold';
+import type { RouteStop } from '~/lib/imuShadow';
+import { getAccuracyBonus } from '~/utils/accuracyBonus';
 import { locationAtom } from './location';
 import { manualStationCorrectionAtom } from './manualStationCorrection';
 import { autoModeEnabledAtom, stationForHeaderAtom } from './navigation';
@@ -40,40 +46,67 @@ const sameStop = (a: Station, b: Station) =>
   (a.id != null && a.id === b.id) ||
   (a.groupId != null && a.groupId === b.groupId);
 
-// A newer fix must identify one physical stop. After the scheduled arrival it
-// can also recover a missed stop from the service's direction-ordered ETA route.
+const matchesRouteStop = (station: Station, stop: RouteStop) =>
+  (station.id != null && station.id === stop.stationId) ||
+  (station.groupId != null && station.groupId === stop.stationGroupId);
+
+// Only an overdue departure can use a fix whose error circle still includes the missed target.
 const holdCoarseFix = (
   fix: LocationObject | null,
   { target, stations, etaRoute }: ImuLegContext,
-  allowLaterStop: boolean
+  recovery: 'target-only' | 'overdue-leg' | 'after-arrival'
 ) => {
   const accuracy = fix?.coords?.accuracy;
   if (!fix || accuracy == null || !Number.isFinite(accuracy) || accuracy <= 0)
     return true;
   if (accuracy < BAD_ACCURACY_THRESHOLD) return false;
 
+  let targetDistance = Number.POSITIVE_INFINITY;
   let candidate: Station | undefined;
+  let candidateDistance = Number.POSITIVE_INFINITY;
   for (const station of stations) {
     const { latitude, longitude } = station;
     if (latitude == null || longitude == null) return true;
-    if (getDistance(fix.coords, { latitude, longitude }) > accuracy) continue;
+    const distance = getDistance(fix.coords, { latitude, longitude });
+    if (!Number.isFinite(distance)) return true;
+    if (distance > accuracy) continue;
+    if (sameStop(station, target)) {
+      targetDistance = Math.min(targetDistance, distance);
+      continue;
+    }
     if (candidate && !sameStop(candidate, station)) return true;
     candidate ??= station;
+    candidateDistance = Math.min(candidateDistance, distance);
   }
-  if (!candidate) return true;
-  if (sameStop(candidate, target)) return false;
-  if (!allowLaterStop || !etaRoute) return true;
+  if (!candidate) return targetDistance === Number.POSITIVE_INFINITY;
+  if (recovery === 'target-only' || !etaRoute) return true;
+
+  if (targetDistance !== Number.POSITIVE_INFINITY) {
+    // Require an arrival even with the smallest GPS arrival radius, and rule
+    // out the old target even with the largest. The error circle can cover both.
+    const bonus = getAccuracyBonus(accuracy);
+    if (
+      recovery !== 'overdue-leg' ||
+      targetDistance <= ARRIVED_MAX_THRESHOLD + bonus ||
+      candidateDistance >= ARRIVED_MIN_THRESHOLD + bonus
+    )
+      return true;
+    const followingStop = etaRoute.stops.find(
+      (stop, i) =>
+        i > etaRoute.targetIndex &&
+        stop.stopsHere &&
+        !matchesRouteStop(target, stop)
+    );
+    if (!followingStop || !matchesRouteStop(candidate, followingStop))
+      return true;
+  }
 
   // A junction may have adjacent rows with different IDs. A separate visit to
   // the same platform (including a pass) cannot be distinguished by its fix.
   let lastIndex: number | undefined;
   let stopsHere = false;
   for (const [index, stop] of etaRoute.stops.entries()) {
-    if (
-      !(candidate.id != null && candidate.id === stop.stationId) &&
-      !(candidate.groupId != null && candidate.groupId === stop.stationGroupId)
-    )
-      continue;
+    if (!matchesRouteStop(candidate, stop)) continue;
     if (
       index <= etaRoute.targetIndex ||
       (lastIndex != null && index !== lastIndex + 1)
@@ -98,6 +131,8 @@ const holdFixAfterDeparture = (
     fix,
     departure,
     seconds != null && fix.timestamp >= eta.observedAtMs + seconds * 1000
+      ? 'overdue-leg'
+      : 'target-only'
   );
 };
 
@@ -109,7 +144,7 @@ export const holdingImuArrivalAtom = atom((get) => {
     !!last &&
     ((fix?.timestamp ?? Number.NEGATIVE_INFINITY) <= last.arrivedAtMs ||
       coversBothStops(fix, last) ||
-      (last.usedLegEta && holdCoarseFix(fix, last, true))) &&
+      (last.usedLegEta && holdCoarseFix(fix, last, 'after-arrival'))) &&
     last.correction === get(manualStationCorrectionAtom) &&
     last.stations === get(stationsAtom) &&
     last.target === get(stationAtom) &&

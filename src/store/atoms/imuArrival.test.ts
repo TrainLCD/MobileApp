@@ -209,10 +209,28 @@ describe('recovery from coarse fixes during an ETA leg', () => {
     'requires one later scheduled visit to release a coarse fix ($visits)',
     ({ visits, held }) => {
       const { store, now } = depart(true, visits);
-      store.set(locationAtom, location(35.04, 366, now + 60_000));
-      expect(store.get(holdingImuProgressAtom)).toBe(held);
+      for (const accuracy of [366, 2400]) {
+        store.set(locationAtom, location(35.04, accuracy, now + 60_000));
+        expect(store.get(holdingImuProgressAtom)).toBe(held);
+      }
     }
   );
+
+  it('only resolves overlapping fixes for the immediate scheduled successor of an overdue target', () => {
+    const { store, now } = depart(true, [1, 2, 4, 3]);
+    store.set(locationAtom, location(35.04, 2400, now + 60_000));
+    expect(store.get(holdingImuProgressAtom)).toBe(true);
+    // A fix identifying only the later stop can still recover multiple missed stops.
+    store.set(locationAtom, location(35.04, 366, now + 60_000));
+    expect(store.get(holdingImuProgressAtom)).toBe(false);
+  });
+
+  it('holds an overlapping fix after a confirmed arrival until there is a new departure', () => {
+    const { store, context, now } = depart(true);
+    expect(store.set(applyImuArrivalAtom, context)).toBe(true);
+    store.set(locationAtom, location(35.04, 2400, now + 60_000));
+    expect(store.get(holdingImuArrivalAtom)).toBe(true);
+  });
 
   it.each([
     { withEta: true, lat: 35, accuracy: 366, held: true },
