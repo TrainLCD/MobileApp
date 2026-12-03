@@ -23,6 +23,23 @@ jest.mock('react-native-app-clip', () => ({
   isClip: () => false,
 }));
 
+let mockBuildNo: string | null = '3074';
+
+jest.mock('expo-application', () => ({
+  nativeApplicationVersion: '10.20.4',
+  get nativeBuildVersion() {
+    return mockBuildNo;
+  },
+}));
+
+let mockIsBetaBuild = false;
+
+jest.mock('~/utils/isBetaBuild', () => ({
+  get isBetaBuild() {
+    return mockIsBetaBuild;
+  },
+}));
+
 let mockIsDevApp = false;
 
 jest.mock('~/utils/isDevApp', () => ({
@@ -151,6 +168,8 @@ describe('AppSettingsScreen', () => {
   afterEach(() => {
     mockCurrentStepId = null;
     mockIsDevApp = false;
+    mockIsBetaBuild = false;
+    mockBuildNo = '3074';
     jest.clearAllMocks();
     jest.restoreAllMocks();
   });
@@ -257,6 +276,7 @@ describe('AppSettingsScreen', () => {
       'aboutApp',
       'faq',
       'license',
+      'v10.20.4(3074)',
     ]);
   });
 
@@ -268,6 +288,27 @@ describe('AppSettingsScreen', () => {
     expect(
       queryByTestId('new-feature-dot-personalize_color_scheme')
     ).toBeNull();
+  });
+
+  it.each([
+    [true, true, 'canaryNotice'],
+    [false, true, 'betaNotice'],
+  ] as const)(
+    '%s / %s の告知の直下にバージョンを表示する',
+    (dev, beta, notice) => {
+      mockIsDevApp = dev;
+      mockIsBetaBuild = beta;
+      const { getByText } = render(<AppSettingsScreen />);
+      expect(getByText(`${notice}\nv10.20.4(3074)`)).toBeTruthy();
+    }
+  );
+
+  it('ビルド番号を取得できない場合は告知だけを表示する', async () => {
+    mockBuildNo = null;
+    mockIsDevApp = true;
+    const { findByText, queryByText } = render(<AppSettingsScreen />);
+    expect(await findByText('canaryNotice')).toBeTruthy();
+    expect(queryByText(/v10\.20/)).toBeNull();
   });
 
   it('カナリアリリースでは「その他」の見出しの下に試験的機能を出す', async () => {
