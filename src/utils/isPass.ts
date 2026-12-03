@@ -98,20 +98,46 @@ export const getTimetableService = memoizeLastCalls(
       (s) => s.stationId,
       (s) => s.id
     );
-    const candidates = stops.map((stop, i) => {
+    const platforms = stops.map((stop, i) => byGroup(stop, i) ?? byId(stop, i));
+    const candidates = platforms.map((visit, i) => {
       // An ID can belong to a different visit to this group. First locate the
       // physical visit in travel order, then choose its line-specific row.
-      const visit = byGroup(stop, i);
-      if (!visit) return byId(stop, i);
-      const exact = visit.filter((row) => stations[row].id === stop.stationId);
+      if (!visit) return undefined;
+      const exact = visit.filter(
+        (row) => stations[row].id === stops[i].stationId
+      );
       return exact.length ? exact : visit;
     });
-    const stationAt = (index: number) => {
-      const row = candidates[index]?.find((i) => !getIsPass(stations[i]));
+    const stationAt = (index: number, includePassing = false) => {
+      const rows = candidates[index];
+      const row =
+        rows?.find((i) => !getIsPass(stations[i])) ??
+        (includePassing ? rows?.[0] : undefined);
       return row == null ? undefined : stations[row];
+    };
+    // Route order, including passing platforms, is independent of today's stops.
+    const platformIds = platforms.map((visit) =>
+      visit?.flatMap((i) => stations[i].id ?? [])
+    );
+    const indexOfStation = (station: Station, start = 0) => {
+      const id = station.id;
+      if (id != null) {
+        const matches = (i: number) =>
+          platformIds[i]?.includes(id) ?? stops[i].stationId === id;
+        if (stops.some((_, i) => matches(i)))
+          return stops.findIndex((_, i) => i >= start && matches(i));
+      }
+      return stops.findIndex(
+        (stop, i) =>
+          i >= start &&
+          station.groupId != null &&
+          stop.stationGroupId === station.groupId
+      );
     };
     return {
       stationAt,
+      indexOfStation,
+      platformIds,
       servesStop: (_stop: RouteStop, index: number) =>
         candidates[index] == null || stationAt(index) != null,
     };

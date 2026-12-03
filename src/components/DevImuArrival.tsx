@@ -197,7 +197,7 @@ export const DevImuArrival = () => {
       etaRoute = {
         stops: route.stops,
         targetIndex: segment.nextIndex,
-        servesStop: service.servesStop,
+        service,
       };
     } else if (
       origin.id !== target.id &&

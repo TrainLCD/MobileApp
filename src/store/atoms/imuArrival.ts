@@ -24,6 +24,7 @@ import stationState, {
   activeImuDepartureAtom,
   approachingAtom,
   arrivedAtom,
+  confirmedGpsRecoveryPlatformAtom,
   holdingGpsRecoveryAtom,
   type ImuLegContext,
   lastImuArrivalAtom,
@@ -110,7 +111,7 @@ const classifyCoarseFix = (
     const { nextIndex } = nextScheduledVisit(
       etaRoute.stops,
       etaRoute.targetIndex,
-      etaRoute.servesStop
+      etaRoute.service.servesStop
     );
     const followingStop = etaRoute.stops[nextIndex];
     if (
@@ -129,6 +130,7 @@ const classifyCoarseFix = (
       return 'hold';
     recoveredVisit = {
       stops: etaRoute.stops,
+      indexOfStation: etaRoute.service.indexOfStation,
       index: nextIndex,
       arrived: candidate,
     };
@@ -208,12 +210,7 @@ const departureFixAtom = atom((get): FixDecision => {
 export const gpsRecoveryPlatformAtom = atom((get) => {
   const candidate = get(departureFixAtom);
   if (typeof candidate === 'object') return candidate.arrived;
-  const previous = get(lastGpsRecoveryAtom);
-  return previous &&
-    previous.correction === get(manualStationCorrectionAtom) &&
-    !get(autoModeEnabledAtom)
-    ? previous.arrived
-    : null;
+  return get(confirmedGpsRecoveryPlatformAtom);
 });
 
 export const holdingImuProgressAtom = atom(
@@ -252,7 +249,7 @@ export const applyGpsRecoveryAtom = atom(
         nextScheduledVisit(
           candidate.stops,
           candidate.index,
-          departure.etaRoute?.servesStop
+          departure.etaRoute?.service.servesStop
         ).nextIndex < 0
           ? nextStation
           : undefined,

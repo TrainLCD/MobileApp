@@ -3,7 +3,7 @@ import type { SetStateAction } from 'react';
 import { type Station, TransportType } from '~/@types/graphql';
 import type { Leg, RouteStop } from '~/lib/imuShadow';
 import type { HeaderTransitionState } from '~/models/HeaderTransitionState';
-import getIsPass from '~/utils/isPass';
+import getIsPass, { type getTimetableService } from '~/utils/isPass';
 import type { LineDirection } from '../../models/Bound';
 import {
   lastGpsRecoveryAtom,
@@ -45,7 +45,7 @@ export type ImuLegContext = {
   etaRoute?: {
     stops: readonly RouteStop[];
     targetIndex: number;
-    servesStop: (stop: RouteStop, index: number) => boolean;
+    service: ReturnType<typeof getTimetableService>;
   };
   origin: Station;
   target: Station;
@@ -65,6 +65,15 @@ export const lastImuArrivalAtom = atom<
 >(null);
 
 export { lastGpsRecoveryAtom };
+
+export const confirmedGpsRecoveryPlatformAtom = atom((get) => {
+  const previous = get(lastGpsRecoveryAtom);
+  return previous &&
+    previous.correction === get(manualStationCorrectionAtom) &&
+    !get(autoModeEnabledAtom)
+    ? previous.arrived
+    : null;
+});
 
 export const holdingGpsRecoveryAtom = atom((get) => {
   const recovery = get(lastGpsRecoveryAtom);

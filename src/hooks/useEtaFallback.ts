@@ -1,8 +1,12 @@
+import { useAtomValue } from 'jotai';
 import { useEffect } from 'react';
+import type { Station } from '~/@types/graphql';
 import { isEtaAssistEnabled } from '~/lib/remoteConfig';
 import { store } from '~/store';
 import { etaStopsAtom } from '~/store/atoms/etaFallback';
+import { stationsAtom } from '~/store/atoms/station';
 import type { EtaFallbackStop } from '~/utils/etaFallback';
+import { getTimetableService } from '~/utils/isPass';
 import { useEstimateArrivalTimesRoute } from './useEstimateArrivalTimesRoute';
 
 /**
@@ -10,14 +14,17 @@ import { useEstimateArrivalTimesRoute } from './useEstimateArrivalTimesRoute';
  * 進行方向順のまま estimateEtaPhase 用の配列へ変換する。
  */
 const extractStops = (
-  route: ReturnType<typeof useEstimateArrivalTimesRoute>['route']
+  route: ReturnType<typeof useEstimateArrivalTimesRoute>['route'],
+  stations: Station[],
+  travelsInStoredOrder: boolean
 ): EtaFallbackStop[] => {
   const stops = route?.stops;
   if (!stops) {
     return [];
   }
   const result: EtaFallbackStop[] = [];
-  for (const s of stops) {
+  const service = getTimetableService(stops, stations, travelsInStoredOrder);
+  for (const [index, s] of stops.entries()) {
     if (
       s.stopsHere !== true ||
       s.stationId == null ||
@@ -26,8 +33,14 @@ const extractStops = (
     ) {
       continue;
     }
+    // The GPS anchor and progress limit both use platform IDs from the app's station list.
+    const stationId = service.stationAt(index, true)?.id ?? s.stationId;
+    const aliases = service.platformIds[index]?.filter(
+      (id) => id !== stationId
+    );
     result.push({
-      stationId: s.stationId,
+      stationId,
+      ...(aliases?.length ? { aliases } : {}),
       cumulativeMinutes: s.cumulativeMinutes,
       departureCumulativeMinutes: s.departureCumulativeMinutes,
     });
@@ -54,14 +67,18 @@ const extractStops = (
 export const useEtaFallback = (): void => {
   // 機能が無効な間はETAルートのGraphQL取得自体を止める(LineBoard表示側が
   // 取得しないテーマでも、無効時に不要なフェッチを走らせない)。
-  const { route } = useEstimateArrivalTimesRoute({
+  const stations = useAtomValue(stationsAtom);
+  const { route, travelsInStoredOrder } = useEstimateArrivalTimesRoute({
     skip: !isEtaAssistEnabled(),
   });
 
   useEffect(() => {
-    store.set(etaStopsAtom, extractStops(route));
+    store.set(
+      etaStopsAtom,
+      extractStops(route, stations, travelsInStoredOrder)
+    );
     return () => {
       store.set(etaStopsAtom, []);
     };
-  }, [route]);
+  }, [route, stations, travelsInStoredOrder]);
 };

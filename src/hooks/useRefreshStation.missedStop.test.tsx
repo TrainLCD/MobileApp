@@ -4,7 +4,10 @@ import { createStore, Provider } from 'jotai';
 import { StopCondition, TransportType } from '~/@types/graphql';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import { locationAtom } from '~/store/atoms/location';
-import { stationForHeaderAtom } from '~/store/atoms/navigation';
+import {
+  headerStateAtom,
+  stationForHeaderAtom,
+} from '~/store/atoms/navigation';
 import {
   activeImuDepartureAtom,
   displayApproachingAtom,
@@ -22,6 +25,7 @@ import { createStation } from '~/utils/test/factories';
 import { useDisplayNextStation } from './useDisplayNextStation';
 import { useEtaAnchor } from './useEtaAnchor';
 import { useRefreshStation } from './useRefreshStation';
+import { useTransitionHeaderState } from './useTransitionHeaderState';
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -35,6 +39,7 @@ const setup = ({
   junction = false,
   junctionPass = false,
   priorPlatform = false,
+  sharedTimetableId = false,
   viaHolidayStop = false,
   repeatedStop = false,
   returnServed = false,
@@ -115,6 +120,7 @@ const setup = ({
     stopsHere: true,
     cumulativeMinutes: seconds / 60,
   }));
+  if (sharedTimetableId) stops[stops.length - 1].stationId = stops[0].stationId;
   if (duplicateTransfer) stops.push({ ...stops[stops.length - 1] });
   const store = createStore();
   store.set(stationsAtom, stations);
@@ -136,17 +142,19 @@ const setup = ({
     etaDeparture: { observedAtMs: departureTime, clockMs: 0 },
     etaRoute: {
       stops,
-      servesStop: getTimetableService(stops, stations, false).servesStop,
+      service: getTimetableService(stops, stations, false),
       targetIndex: timetable.findIndex(({ station }) => station === toshimaen),
     },
   });
   const departure = store.get(activeImuDepartureAtom);
   if (!departure) throw new Error('Expected an active ETA leg');
   store.set(markImuEtaApproachAtom, departure);
+  store.set(headerStateAtom, 'ARRIVING');
   const { result } = renderHook(
     () => {
       useRefreshStation();
       useEtaAnchor();
+      useTransitionHeaderState();
       return useDisplayNextStation();
     },
     { wrapper: ({ children }) => <Provider store={store}>{children}</Provider> }
@@ -460,14 +468,21 @@ it('接続駅の同一座標に通過扱いの駅IDがあっても停車する�
   expect(store.get(stationAtom)).toBe(nerima);
   expect(store.get(stationForHeaderAtom)).toBe(nerima);
   expect(store.get(etaAnchorAtom)?.stationId).toBe(nerima.id);
+  expect(store.get(headerStateAtom)).toMatch(/^CURRENT/);
+  act(() => jest.advanceTimersByTime(5_000));
+  expect(store.get(headerStateAtom)).toMatch(/^CURRENT/);
 });
 
-it('後続ホームの路線別IDを特定できれば、手前の別ホームの駅グループ一致で保留しない', () => {
-  const { store, receive, departureTime, nerima, shinEgota } = setup({
-    priorPlatform: true,
-  });
-  receive(35.00168, 1414, departureTime + 220_000);
-  expect(store.get(stationAtom)).toBe(nerima);
-  receive(34.986, 1800, departureTime + 400_000);
-  expect(store.get(stationAtom)).toBe(shinEgota);
-});
+it.each([true, false])(
+  '後続ホームの路線別IDを特定できれば、手前の別ホームの駅グループ一致で保留しない（時刻表ID共通 %s）',
+  (sharedTimetableId) => {
+    const { store, receive, departureTime, nerima, shinEgota } = setup({
+      priorPlatform: true,
+      sharedTimetableId,
+    });
+    receive(35.00168, 1414, departureTime + 220_000);
+    expect(store.get(stationAtom)).toBe(nerima);
+    receive(34.986, 1800, departureTime + 400_000);
+    expect(store.get(stationAtom)).toBe(shinEgota);
+  }
+);

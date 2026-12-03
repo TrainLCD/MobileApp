@@ -2,6 +2,7 @@ import { useAtomValue } from 'jotai';
 import type { Station } from '../@types/graphql';
 import type { LineDirection } from '../models/Bound';
 import {
+  confirmedGpsRecoveryPlatformAtom,
   selectedDirectionAtom,
   stationAtom,
   stationsAtom,
@@ -105,12 +106,23 @@ export const useCurrentStation = (
   const stationFromState = useAtomValue(stationAtom);
   const selectedDirection = useAtomValue(selectedDirectionAtom);
 
-  const station = findBasicCurrentStation(
+  const recovered = useAtomValue(confirmedGpsRecoveryPlatformAtom);
+  const basic = findBasicCurrentStation(
     stations,
     selectedDirection ?? null,
     stationFromState?.id,
     stationFromState?.groupId
   );
+
+  // At a recovered junction the outgoing line can mark this very stop as a pass.
+  const station =
+    recovered &&
+    stationFromState &&
+    recovered.id === stationFromState.id &&
+    getIsPass(basic) &&
+    !getIsPass(stationFromState)
+      ? stationFromState
+      : basic;
 
   if (skipPassStation || withTrainTypes) {
     return findWithTrainTypeStation(

@@ -8,6 +8,7 @@
  */
 export type EtaFallbackStop = {
   stationId: number;
+  aliases?: number[];
   /** from駅基準の累積到着分(絶対値) */
   cumulativeMinutes: number;
   /** from駅基準の累積発車分(絶対値) */
@@ -82,7 +83,11 @@ export const estimateEtaPhase = (
   const { arrivalConfirmMarginMin, minDwellMin } = options;
 
   // アンカー駅の位置。空配列や未収録データはここで null になり発動不可。
-  const i0 = stops.findIndex((s) => s.stationId === anchor.stationId);
+  const exact = stops.findIndex((s) => s.stationId === anchor.stationId);
+  const i0 =
+    exact >= 0
+      ? exact
+      : stops.findIndex((s) => s.aliases?.includes(anchor.stationId));
   if (i0 === -1) {
     return null;
   }
@@ -117,7 +122,7 @@ export const estimateEtaPhase = (
         arr + minDwellMin
       );
       if (m < effDep) {
-        return { kind: 'DWELLING', stationId: stop.stationId };
+        return { kind: 'DWELLING', stationId: anchor.stationId };
       }
       prevDep = stop.departureCumulativeMinutes;
       continue;

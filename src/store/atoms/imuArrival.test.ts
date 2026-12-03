@@ -1,6 +1,7 @@
 import type { LocationObject } from 'expo-location';
 import { createStore } from 'jotai';
 import { type Station, TransportType } from '~/@types/graphql';
+import { getTimetableService } from '~/utils/isPass';
 import {
   applyImuArrivalAtom,
   holdingImuArrivalAtom,
@@ -167,16 +168,17 @@ describe('recovery from coarse fixes during an ETA leg', () => {
     ctx.stations.push(later);
     ctx.bound = later;
     store.set(selectedBoundAtom, later);
+    const stops = visits.map((id, index) => ({
+      cumulativeMinutes:
+        Math.abs(id) === 3 || Math.abs(id) === 30 ? followingMinutes : index,
+      stationId: Math.abs(id),
+      stationGroupId: Math.abs(id) === 30 ? 3 : Math.abs(id),
+      stopsHere: id > 0,
+    }));
     const etaRoute = {
-      stops: visits.map((id, index) => ({
-        cumulativeMinutes:
-          Math.abs(id) === 3 || Math.abs(id) === 30 ? followingMinutes : index,
-        stationId: Math.abs(id),
-        stationGroupId: Math.abs(id) === 30 ? 3 : Math.abs(id),
-        stopsHere: id > 0,
-      })),
+      stops,
       targetIndex: visits.indexOf(2),
-      servesStop: () => true,
+      service: getTimetableService(stops, ctx.stations, true),
     };
     store.set(arrivedAtom, true);
     const context = { ...ctx, etaRoute };

@@ -142,6 +142,35 @@ describe('useEtaFallback / getEtaPhaseNow', () => {
     });
   });
 
+  it.each([2, 20])(
+    '時刻表にないホームID %s への到着後もETAの時計が次駅まで進む',
+    (platformId) => {
+      mockRoute({
+        stops: [STOPS[0], { ...STOPS[1], stationId: 900 }, STOPS[2]],
+      });
+      store.set(stationsAtom, [
+        STATIONS[0],
+        STATIONS[1],
+        createStation(20, { groupId: 2 }),
+        STATIONS[2],
+      ]);
+      store.set(etaAnchorAtom, {
+        stationId: platformId,
+        kind: 'AT_STATION',
+        observedAtMs: T0,
+      });
+      renderHook(() => useEtaFallback(), { wrapper });
+      expect(getEtaPhaseNow(T0)).toEqual({
+        kind: 'DWELLING',
+        stationId: platformId,
+      });
+      expect(getEtaPhaseNow(T0 + 60_000)).toEqual({
+        kind: 'RUNNING',
+        targetStationId: 3,
+      });
+    }
+  );
+
   it('経過に応じて DWELLING など後続フェーズも返す', () => {
     renderHook(() => useEtaFallback(), { wrapper });
 

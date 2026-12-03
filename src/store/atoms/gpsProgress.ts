@@ -49,6 +49,7 @@ export const resolveRecoveryPlatform = (
 export type RecoveredVisit = {
   stops: readonly RouteStop[];
   index: number;
+  indexOfStation: (station: Station, start?: number) => number;
   arrived: Station;
   nextStation?: Station;
 };
@@ -99,21 +100,9 @@ export const wouldUndoGpsRecovery = (
     );
   // The GPS cursor can pass additional platforms before the next confirmed stop.
   // Protect both the recovered stop and the newer cursor when a fix overlaps either.
-  const visitIndexOf = (station: Station, start = 0) => {
-    const exact =
-      station.id != null &&
-      visit.stops.some((stop) => stop.stationId === station.id);
-    return visit.stops.findIndex(
-      (stop, i) =>
-        i >= start &&
-        (exact
-          ? stop.stationId === station.id
-          : matchesRouteStop(station, stop))
-    );
-  };
   const currentIndex =
     current && !sameStop(current, visit.arrived)
-      ? visitIndexOf(current, visit.index + 1)
+      ? visit.indexOfStation(current, visit.index + 1)
       : -1;
   return nearest.some((station) => {
     const next = visit.nextStation;
@@ -125,7 +114,7 @@ export const wouldUndoGpsRecovery = (
           station.longitude === next.longitude))
     )
       return false;
-    const index = visitIndexOf(station);
+    const index = visit.indexOfStation(station);
     return (
       (!sameStop(station, visit.arrived) &&
         index < visit.index &&
