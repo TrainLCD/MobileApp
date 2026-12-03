@@ -1,4 +1,4 @@
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useAtom, useAtomValue } from 'jotai';
 import React, { useCallback, useRef, useState } from 'react';
 import {
@@ -31,8 +31,11 @@ import { consoleLogOptInAtom } from '~/store/atoms/telemetry';
 import { isLEDThemeAtom } from '~/store/atoms/theme';
 import tuningState from '~/store/atoms/tuning';
 import { isJapanese, translate } from '~/translation';
-import { showDialog } from '~/utils/dialogPresentation';
-import { isCanaryApp, isDevApp } from '~/utils/isDevApp';
+import {
+  showDialog,
+  showDialogWhilePresenting,
+} from '~/utils/dialogPresentation';
+import { isDevApp } from '~/utils/isDevApp';
 import { STORAGE_KEYS } from '../constants';
 import { storage } from '../lib/storage';
 
@@ -185,6 +188,16 @@ const ExperimentalSettingsScreen: React.FC = () => {
 
   const navigation = useNavigation();
 
+  useFocusEffect(
+    useCallback(() => {
+      showDialogWhilePresenting(
+        'experimental-settings-notice',
+        translate('experimentalSettings'),
+        translate('experimentalSettingsWarning')
+      );
+    }, [])
+  );
+
   const handleSelectRemoteTTSOverride = useCallback(
     (value: RemoteTTSOverride) => {
       try {
@@ -299,29 +312,36 @@ const ExperimentalSettingsScreen: React.FC = () => {
           onScroll={handleScroll}
           scrollEventThrottle={16}
         >
-          <ToggleItem
-            title={translate('optInTelemetryTitle')}
-            state={tuning.telemetryEnabled}
-            onToggle={handleToggleTelemetry}
-          />
-          <Typography
-            style={[styles.description, { color: colors.secondaryText }]}
-          >
-            {translate('telemetryDescription')}
-          </Typography>
-          {telemetryEnabled && (
-            <View style={styles.toggleSpacer}>
+          {isDevApp && (
+            <>
               <ToggleItem
-                title={translate('consoleLogTelemetryTitle')}
-                state={consoleLogOptIn}
-                onToggle={handleToggleConsoleLogs}
+                title={translate('optInTelemetryTitle')}
+                state={tuning.telemetryEnabled}
+                onToggle={handleToggleTelemetry}
               />
               <Typography
                 style={[styles.description, { color: colors.secondaryText }]}
               >
-                {translate('consoleLogTelemetryDescription')}
+                {translate('telemetryDescription')}
               </Typography>
-            </View>
+              {telemetryEnabled && (
+                <View style={styles.toggleSpacer}>
+                  <ToggleItem
+                    title={translate('consoleLogTelemetryTitle')}
+                    state={consoleLogOptIn}
+                    onToggle={handleToggleConsoleLogs}
+                  />
+                  <Typography
+                    style={[
+                      styles.description,
+                      { color: colors.secondaryText },
+                    ]}
+                  >
+                    {translate('consoleLogTelemetryDescription')}
+                  </Typography>
+                </View>
+              )}
+            </>
           )}
           <View style={styles.toggleSpacer}>
             <ToggleItem
@@ -335,24 +355,20 @@ const ExperimentalSettingsScreen: React.FC = () => {
           >
             {translate('untouchableModeDescription')}
           </Typography>
-          {isCanaryApp && (
-            <>
-              <View style={styles.toggleSpacer}>
-                <ToggleItem
-                  title={translate('servicePatternDetectionTitle')}
-                  state={servicePatternDetectionEnabled}
-                  onToggle={handleToggleServicePatternDetection}
-                />
-              </View>
-              <Typography
-                style={[styles.description, { color: colors.secondaryText }]}
-              >
-                {translate('servicePatternDetectionDescription')}
-              </Typography>
-            </>
-          )}
-          {isDevApp &&
-            !isClip() &&
+
+          <View style={styles.toggleSpacer}>
+            <ToggleItem
+              title={translate('servicePatternDetectionTitle')}
+              state={servicePatternDetectionEnabled}
+              onToggle={handleToggleServicePatternDetection}
+            />
+          </View>
+          <Typography
+            style={[styles.description, { color: colors.secondaryText }]}
+          >
+            {translate('servicePatternDetectionDescription')}
+          </Typography>
+          {!isClip() &&
             (Platform.OS === 'ios' || Platform.OS === 'android') && (
               <>
                 <View style={styles.toggleSpacer}>

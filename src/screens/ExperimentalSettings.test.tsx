@@ -13,6 +13,8 @@ import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePattern
 import { consoleLogOptInAtom } from '~/store/atoms/telemetry';
 import tuningState from '~/store/atoms/tuning';
 import {
+  completePresentedDialogDismissal,
+  dismissPresentedDialog,
   getDialogPresentationSnapshot,
   resetDialogPresentationForTests,
 } from '~/utils/dialogPresentation';
@@ -21,6 +23,8 @@ import * as telemetryConfig from '~/utils/telemetryConfig';
 import ExperimentalSettingsScreen from './ExperimentalSettings';
 
 jest.mock('@react-navigation/native', () => ({
+  useFocusEffect: (effect: () => void) =>
+    require('react').useEffect(effect, [effect]),
   useNavigation: () => ({
     goBack: jest.fn(),
   }),
@@ -64,7 +68,10 @@ const renderWithStore = (
     </Provider>
   );
 
-  return { ...screen, store };
+  const notice = getDialogPresentationSnapshot().request;
+  dismissPresentedDialog(0);
+  completePresentedDialogDismissal();
+  return { ...screen, store, notice };
 };
 
 describe('ExperimentalSettingsScreen', () => {
@@ -78,10 +85,21 @@ describe('ExperimentalSettingsScreen', () => {
     resetRemoteTTSOverrideForTests();
   });
 
-  it('種別違いの検知設定を通常版に表示しない', () => {
-    expect(
-      renderWithStore().queryByLabelText('servicePatternDetectionTitle')
-    ).toBeNull();
+  it('本番で注意を表示し、テレメトリ関連以外の設定を開放する', () => {
+    jest.replaceProperty(appVariant, 'isDevApp', false);
+    const { notice, getByLabelText, queryByLabelText } = renderWithStore(true);
+    expect(notice?.message).toBe('experimentalSettingsWarning');
+    for (const label of [
+      'untouchableModeTitle',
+      'servicePatternDetectionTitle',
+      'IMU shadow mode',
+      'Use magnetic field for stop detection',
+      'remoteTTSOverrideAuto',
+    ]) {
+      expect(getByLabelText(label)).toBeTruthy();
+    }
+    expect(queryByLabelText('optInTelemetryTitle')).toBeNull();
+    expect(queryByLabelText('consoleLogTelemetryTitle')).toBeNull();
   });
 
   it('カナリア版で種別違いの検知を明示的に有効化し、オフに戻せる', () => {
@@ -118,11 +136,6 @@ describe('ExperimentalSettingsScreen', () => {
         screen.getByLabelText(label).props.accessibilityState.checked
       ).toBe(enabled);
     }
-  });
-
-  it('IMUシャドーモードを通常版に表示しない', () => {
-    jest.replaceProperty(appVariant, 'isDevApp', false);
-    expect(renderWithStore().queryByLabelText('IMU shadow mode')).toBeNull();
   });
 
   it('開発版で設定したIMUシャドーモードのオン・オフを次回起動時にも反映する', () => {

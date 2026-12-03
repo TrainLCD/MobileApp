@@ -2,15 +2,24 @@ import * as Application from 'expo-application';
 import * as Crypto from 'expo-crypto';
 import * as Device from 'expo-device';
 import * as Localization from 'expo-localization';
-import { useAtomValue } from 'jotai';
+import { useAtomValue, useStore } from 'jotai';
 import { useCallback } from 'react';
+import { Platform } from 'react-native';
 import { isClip } from 'react-native-app-clip';
+import { getRemoteTTSOverride } from '~/lib/remoteTTSOverride';
+import {
+  imuMagneticGuidanceAtom,
+  imuShadowEnabledAtom,
+} from '~/store/atoms/imuShadow';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
+import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
+import { consoleLogOptInAtom } from '~/store/atoms/telemetry';
+import tuningState from '~/store/atoms/tuning';
 import { getSessionToken } from '../lib/session';
 import { workerUrl } from '../lib/workerApi';
 import type { Report, ReportType } from '../models/Report';
 import type { AppUser } from '../store/atoms/auth';
-import { isJapanese } from '../translation';
+import { isJapanese, translate } from '../translation';
 import { isDevApp } from '../utils/isDevApp';
 
 const {
@@ -48,6 +57,7 @@ export const useFeedback = (
     sentryEventId?: string;
   }) => Promise<void>;
 } => {
+  const store = useStore();
   const autoModeEnabled = useAtomValue(autoModeEnabledAtom);
 
   const sendReport = useCallback(
@@ -111,10 +121,57 @@ export const useFeedback = (
           }
         }
 
+        let reportDescription = description.trim();
+        if (reportType === 'feedback') {
+          const tuning = store.get(tuningState);
+          const toggle = (name: string, value: boolean) =>
+            `${name}: ${value ? 'ON' : 'OFF'}`;
+          const settings = [
+            toggle(
+              translate('untouchableModeTitle'),
+              tuning.untouchableModeEnabled
+            ),
+            toggle(
+              translate('servicePatternDetectionTitle'),
+              store.get(servicePatternDetectionEnabledAtom)
+            ),
+          ];
+          if (
+            !isClip() &&
+            (Platform.OS === 'ios' || Platform.OS === 'android')
+          ) {
+            settings.push(
+              toggle(
+                isJapanese
+                  ? '停車判定に磁気を併用'
+                  : 'Use magnetic field for stop detection',
+                store.get(imuMagneticGuidanceAtom)
+              ),
+              toggle(
+                isJapanese ? 'IMUシャドーモード' : 'IMU shadow mode',
+                store.get(imuShadowEnabledAtom)
+              )
+            );
+          }
+          settings.push(
+            `${translate('remoteTTSOverrideTitle')}: ${getRemoteTTSOverride()}`
+          );
+          if (isDevApp) {
+            settings.push(
+              toggle(translate('optInTelemetryTitle'), tuning.telemetryEnabled),
+              toggle(
+                translate('consoleLogTelemetryTitle'),
+                store.get(consoleLogOptInAtom)
+              )
+            );
+          }
+          reportDescription += `\n\n${translate('experimentalSettings')}\n${settings.join('\n')}`;
+        }
+
         const report: Report = {
           id: feedbackId,
           reportType,
-          description: description.trim(),
+          description: reportDescription,
           stacktrace: stacktrace ?? '',
           resolved: false,
           reporterUid: user.uid,
@@ -165,7 +222,7 @@ export const useFeedback = (
         throw new Error(`フィードバックの送信に失敗しました: ${err}`);
       }
     },
-    [user, autoModeEnabled]
+    [user, autoModeEnabled, store]
   );
 
   return { sendReport };

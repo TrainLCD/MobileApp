@@ -110,7 +110,7 @@ export const locationAtom = atom<Location.LocationObject | null>(null);
 // MAX_PERMIT_ACCURACYフィルタで棄却される測位も含めた、継続測位の生の値。
 // handleTrackingLocation経由でwatch/background双方が更新し、DevOverlayの診断表示で
 // 「フィルタで棄却された精度」も確認できるようにする。
-// DevOverlayはisDevApp時しか描画されないので、更新もそのとき（isDevApp）だけ行えば十分。
+// 本番では系統検知またはIMU記録に必要な間だけ更新する。
 export const rawLocationAtom = atom<Location.LocationObject | null>(null);
 export const accuracyHistoryAtom = atom<number[]>([]);
 const undergroundLocationAtom = atom(false);
@@ -204,7 +204,7 @@ export const setLocationAccuracyOutlier = (isOutlier: boolean) => {
 // MAX_PERMIT_ACCURACYフィルタで棄却される測位も含め、生の測位値を記録する。
 // startLocationUpdatesAsync経路ではフィルタがsetLocation到達前に値を捨てるため、
 // フィルタ前に本関数を呼ぶことで生の精度をDevOverlayから観測できるようにする。
-// 呼び出し側でisDevApp判定を行い、本番ビルドでは更新しないこと。
+// 走行画面の診断表示・系統検知・IMU記録で使う。
 export const setRawLocation = (location: Location.LocationObject) => {
   store.set(rawLocationAtom, location);
 };

@@ -113,7 +113,7 @@ const Action = ({
   </Pressable>
 );
 
-/** Opt-in ride recording and departure display in developer builds. */
+/** Opt-in ride recording and departure display. */
 export const ImuShadowPanel = () => {
   const store = useStore();
   const focused = useIsFocused();

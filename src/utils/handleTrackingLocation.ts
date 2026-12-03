@@ -1,10 +1,13 @@
 import type * as Location from 'expo-location';
 import { getMaxPermitAccuracy } from '~/lib/remoteConfig';
+import { store } from '~/store';
+import { imuRecordingActiveAtom } from '~/store/atoms/imuShadow';
 import {
   setLocation,
   setLocationAccuracyOutlier,
   setRawLocation,
 } from '~/store/atoms/location';
+import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
 import { isDevApp } from './isDevApp';
 import { beginLocationDelivery } from './locationDeliveryDiagnostics';
 import {
@@ -138,8 +141,12 @@ const processTrackingLocation = (location: Location.LocationObject) => {
   recordLocationInput(location);
 
   // DevOverlayの診断表示用に、フィルタで棄却される測位も生の値として記録する。
-  // DevOverlayはisDevApp時しか描画されないため、本番ビルドでは記録しない。
-  if (isDevApp) {
+  // 本番版では系統違いの検知とIMU記録の比較用に必要な間だけ更新する。
+  if (
+    isDevApp ||
+    store.get(servicePatternDetectionEnabledAtom) ||
+    store.get(imuRecordingActiveAtom)
+  ) {
     setRawLocation(location);
   }
 
