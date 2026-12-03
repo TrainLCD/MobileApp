@@ -10,7 +10,6 @@ import { useIsAppActive } from '~/hooks/useIsAppActive';
 import { useNextStation } from '~/hooks/useNextStation';
 import {
   buildLeg,
-  findImuOriginIndex,
   hasReachedImuArrivalTime,
   ImuShadowEstimator,
   type Leg,
@@ -21,7 +20,11 @@ import {
   readMotionSample,
   subscribeImuTrialField,
 } from '~/lib/imuShadowSensor';
-import type { ImuStopTrial, StopTrialPhase } from '~/lib/imuStopTrial';
+import type {
+  ImuStopTrial,
+  StopTrialObservation,
+  StopTrialPhase,
+} from '~/lib/imuStopTrial';
 import { getTrackDistance } from '~/lib/trackDistances';
 import type { LineDirection } from '~/models/Bound';
 import { applyImuArrivalAtom } from '~/store/atoms/imuArrival';
@@ -49,10 +52,13 @@ import {
   selectedDirectionAtom,
   showImuDepartureAtom,
   stationAtom,
+  stationObservationTimeAtom,
   stationsAtom,
 } from '~/store/atoms/station';
 import { approachLeadMinutes } from '~/utils/etaFallback';
+import { recordImuDecision } from '~/utils/imuDecisionDiagnostics';
 import { isCanaryApp } from '~/utils/isDevApp';
+import { getTimetableService } from '~/utils/isPass';
 import { monotonicNow } from '~/utils/monotonicNow';
 
 const observeDeparture = (sensorMs: number) => ({
@@ -75,7 +81,9 @@ export const DevImuArrival = () => {
     Platform.OS === 'ios' || !!nativeMotion?.setRideBackgroundEnabled;
   const store = useStore();
   const origin = useAtomValue(stationAtom);
-  const target = useNextStation(true, origin ?? undefined);
+  const originObservedAt = useAtomValue(stationObservationTimeAtom);
+  // The displayed stop list can combine separately numbered stations in one group.
+  const appTarget = useNextStation(true, origin ?? undefined, undefined, true);
   const stations = useAtomValue(stationsAtom);
   const direction = useAtomValue(selectedDirectionAtom);
   const bound = useAtomValue(selectedBoundAtom);
@@ -141,9 +149,11 @@ export const DevImuArrival = () => {
   const enabled =
     onRideScreen &&
     origin?.line?.transportType === TransportType.Rail &&
-    target?.line?.transportType === TransportType.Rail &&
+    appTarget?.line?.transportType === TransportType.Rail &&
     (active || (tracking && supportsBackground));
-  const { route } = useEstimateArrivalTimesRoute({ skip: !enabled });
+  const { route, travelsInStoredOrder } = useEstimateArrivalTimesRoute({
+    skip: !enabled,
+  });
 
   useEffect(() => {
     if (
@@ -161,26 +171,38 @@ export const DevImuArrival = () => {
     if (
       !enabled ||
       !origin ||
-      !target ||
+      !appTarget ||
       !bound ||
       !direction ||
-      target.id == null ||
+      appTarget.id == null ||
       origin.id == null
     )
       return;
+    let target = appTarget;
     let leg: Leg | undefined;
     let etaRoute: ImuLegContext['etaRoute'];
     if (route?.stops) {
-      const startIndex = findImuOriginIndex(
+      const service = getTimetableService(
         route.stops,
-        origin.id,
-        origin.groupId
+        stations,
+        travelsInStoredOrder
       );
+      const startIndex = service.observedOriginIndex(origin, originObservedAt);
       if (startIndex == null) return;
-      const segment = buildLeg(route.stops, startIndex, getTrackDistance);
+      const segment = buildLeg(
+        route.stops,
+        startIndex,
+        getTrackDistance,
+        service
+      );
       if (!segment) return;
       leg = segment.leg;
-      etaRoute = { stops: route.stops, targetIndex: segment.nextIndex };
+      target = service.stationAt(segment.nextIndex) ?? appTarget;
+      etaRoute = {
+        stops: route.stops,
+        targetIndex: segment.nextIndex,
+        service,
+      };
     } else if (
       origin.id !== target.id &&
       stations.filter((s) => s.id === origin.id).length === 1 &&
@@ -189,13 +211,16 @@ export const DevImuArrival = () => {
       // useNextStation already resolves the next scheduled stop and skips passes.
       leg = {
         fromId: origin.id,
-        toId: target.id,
+        toId: appTarget.id,
         distanceM: null,
         etaSeconds: null,
         missingPairs: [],
       };
     }
-    if (!leg || (leg.toId !== target.id && !leg.toAliases?.includes(target.id)))
+    if (
+      !leg ||
+      (leg.toId !== appTarget.id && !leg.toAliases?.includes(appTarget.id))
+    )
       return;
 
     const context = { origin, target, stations, direction, bound, etaRoute };
@@ -237,6 +262,7 @@ export const DevImuArrival = () => {
         store.set(showImuDepartureAtom, {
           leg,
           originGroupId: origin.groupId,
+          targetVisit: target,
           etaRoute,
           etaDeparture:
             isCanaryApp && leg.etaSeconds != null
@@ -255,10 +281,48 @@ export const DevImuArrival = () => {
       (ride.target == null ||
         (isCanaryApp &&
           leg.etaSeconds != null &&
-          displayedLeg.current?.etaSeconds !== leg.etaSeconds))
+          (displayedLeg.current?.etaSeconds !== leg.etaSeconds ||
+            store.get(activeImuDepartureAtom)?.leg === displayedLeg.current)))
     )
       showDeparture();
     ride.target = target;
+    let observation: StopTrialObservation | null = null;
+    const record = (
+      outcome: Parameters<typeof recordImuDecision>[0]['outcome'],
+      sensorMs: number
+    ) => {
+      const fix = store.get(locationAtom);
+      recordImuDecision({
+        originId: origin.id ?? null,
+        targetId: target.id ?? null,
+        source: recording ? 'recording' : 'sensor',
+        sensorMs,
+        phase: ride.phase,
+        outcome,
+        etaSeconds: leg.etaSeconds,
+        elapsedSeconds: ride.firstDeparture
+          ? (sensorMs - ride.firstDeparture.sensorMs) / 1000
+          : null,
+        observation: observation?.timeMs === sensorMs ? observation : null,
+        magneticGuidance,
+        fixAccuracy: fix?.coords?.accuracy ?? null,
+        fixAgeMs: fix ? Date.now() - fix.timestamp : null,
+      });
+    };
+    const applyArrival = (timeMs: number, distance = false) => {
+      const applied = store.set(applyImuArrivalAtom, context);
+      record(
+        distance
+          ? applied
+            ? 'distance-arrival-applied'
+            : 'distance-arrival-held'
+          : applied
+            ? 'arrival-applied'
+            : 'arrival-held',
+        timeMs
+      );
+      return applied;
+    };
     const applyPhase = (phase: StopTrialPhase | null, timeMs: number) => {
       // Retry an eligible stop while waiting for a fresh GPS fix to expire.
       if (
@@ -268,13 +332,14 @@ export const DevImuArrival = () => {
         return;
       const previousPhase = ride.phase;
       ride.phase = phase ?? 'waiting';
+      if (previousPhase !== ride.phase) record('phase', timeMs);
       if (phase === 'running') {
         if (
           previousPhase === 'stop' &&
           ride.pendingStopArrival &&
           ride.heldAtTarget &&
           ride.correction === store.get(manualStationCorrectionAtom) &&
-          store.set(applyImuArrivalAtom, context)
+          applyArrival(timeMs)
         ) {
           session.current = {
             ...ride,
@@ -314,11 +379,9 @@ export const DevImuArrival = () => {
               leg.etaSeconds,
               (timeMs - ride.firstDeparture.sensorMs) / 1000
             );
+          if (!ride.pendingStopArrival) record('before-arrival-window', timeMs);
         }
-        if (
-          ride.pendingStopArrival &&
-          store.set(applyImuArrivalAtom, context)
-        ) {
+        if (ride.pendingStopArrival && applyArrival(timeMs)) {
           // Keep the 24-second sensor history and restart guard across the station change.
           session.current = {
             ...ride,
@@ -359,6 +422,7 @@ export const DevImuArrival = () => {
         // Resubscribing reads the last published decision again.
         if (change && ride.timeMs != null && change.timeMs <= ride.timeMs)
           return;
+        observation = change?.observation ?? null;
         if (change) ride.timeMs = change.timeMs;
         applyPhase(change?.phase ?? null, change?.timeMs ?? 0);
       };
@@ -453,6 +517,7 @@ export const DevImuArrival = () => {
             ) {
               ride.trial = new Trial();
               ride.phase = 'waiting';
+              record('gap-reset', sample.timeMs);
               ride.pendingStopArrival = false;
               ride.firstDeparture = null;
             }
@@ -460,11 +525,12 @@ export const DevImuArrival = () => {
           ride.awaitingHandoffSample = false;
           ride.timeMs = sample.timeMs;
           const decision = ride.trial?.step(sample, magneticGuidance);
+          observation = decision ?? null;
           if (decision) applyPhase(decision.guardedRestart, decision.timeMs);
           if (
             session.current === ride &&
             estimator?.step(sample, performance.now()).arrivalCandidate &&
-            store.set(applyImuArrivalAtom, context)
+            applyArrival(sample.timeMs, true)
           )
             session.current = null;
         });
@@ -492,8 +558,10 @@ export const DevImuArrival = () => {
     recording,
     magneticGuidance,
     route,
+    travelsInStoredOrder,
     origin,
-    target,
+    originObservedAt,
+    appTarget,
     bound,
     direction,
     stations,

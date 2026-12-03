@@ -2,6 +2,7 @@ import type * as Location from 'expo-location';
 import type { Station } from '~/@types/graphql';
 import type { BackgroundLocationDiagnostics } from './backgroundLocationDiagnostics';
 import type { EtaAnchor, EtaPhase } from './etaFallback';
+import type { getImuDecisionDiagnostics } from './imuDecisionDiagnostics';
 import type { getLocationDeliveryDiagnostics } from './locationDeliveryDiagnostics';
 import type { LocationHeartbeatStats } from './locationHeartbeatStats';
 import type { LocationPipelineCounts } from './locationPipelineStats';
@@ -81,6 +82,7 @@ export type DevDiagnosticsInput = {
   heartbeat: LocationHeartbeatStats;
   /** iOSネイティブの背景補完。前景JSのheartbeatとは別集計です。 */
   backgroundHeartbeat: BackgroundLocationDiagnostics;
+  imuDecisions: ReturnType<typeof getImuDecisionDiagnostics>;
   locationDelivery: ReturnType<typeof getLocationDeliveryDiagnostics>;
   /** 表示に使っている速度(m/s)と、それが実測かどうか */
   effectiveSpeedMps: number;
@@ -196,6 +198,7 @@ export const buildDevDiagnosticsSnapshot = (input: DevDiagnosticsInput) => ({
   // (あちらは継続測位の配信も含む)、合計は一致しない。
   heartbeat: input.heartbeat,
   backgroundHeartbeat: input.backgroundHeartbeat,
+  imuDecisions: input.imuDecisions,
   locationDelivery: input.locationDelivery,
   eta: {
     phase: input.etaPhase,

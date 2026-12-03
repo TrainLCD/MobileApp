@@ -1,6 +1,7 @@
 import type { LocationObject } from 'expo-location';
 import { createStore } from 'jotai';
-import { type Station, TransportType } from '~/@types/graphql';
+import { type Station, StopCondition, TransportType } from '~/@types/graphql';
+import { getTimetableService } from '~/utils/isPass';
 import {
   applyImuArrivalAtom,
   holdingImuArrivalAtom,
@@ -12,10 +13,13 @@ import { autoModeEnabledAtom, stationForHeaderAtom } from './navigation';
 import {
   arrivedAtom,
   clearImuDepartureAtom,
+  observedStationAtom,
+  observeStationVisitAtom,
   selectedBoundAtom,
   selectedDirectionAtom,
   showImuDepartureAtom,
   stationAtom,
+  stationObservationTimeAtom,
   stationsAtom,
 } from './station';
 
@@ -154,7 +158,11 @@ describe('recovery from coarse fixes during an ETA leg', () => {
       timestamp,
       coords: { latitude, longitude: 139, accuracy },
     }) as LocationObject;
-  const depart = (withEta: boolean, visits = [1, 2, 3]) => {
+  const depart = (
+    withEta: boolean,
+    visits = [1, 2, 3],
+    followingMinutes: number | null = 2
+  ) => {
     const { store, ctx } = setup();
     const line = { transportType: TransportType.Rail };
     Object.assign(ctx.origin, { latitude: 35, longitude: 139, line });
@@ -163,13 +171,17 @@ describe('recovery from coarse fixes during an ETA leg', () => {
     ctx.stations.push(later);
     ctx.bound = later;
     store.set(selectedBoundAtom, later);
+    const stops = visits.map((id, index) => ({
+      cumulativeMinutes:
+        Math.abs(id) === 3 || Math.abs(id) === 30 ? followingMinutes : index,
+      stationId: Math.abs(id),
+      stationGroupId: Math.abs(id) === 30 ? 3 : Math.abs(id),
+      stopsHere: id > 0,
+    }));
     const etaRoute = {
-      stops: visits.map((id) => ({
-        stationId: Math.abs(id),
-        stationGroupId: Math.abs(id) === 30 ? 3 : Math.abs(id),
-        stopsHere: id > 0,
-      })),
+      stops,
       targetIndex: visits.indexOf(2),
+      service: getTimetableService(stops, ctx.stations, true),
     };
     store.set(arrivedAtom, true);
     const context = { ...ctx, etaRoute };
@@ -209,10 +221,48 @@ describe('recovery from coarse fixes during an ETA leg', () => {
     'requires one later scheduled visit to release a coarse fix ($visits)',
     ({ visits, held }) => {
       const { store, now } = depart(true, visits);
-      store.set(locationAtom, location(35.04, 366, now + 60_000));
-      expect(store.get(holdingImuProgressAtom)).toBe(held);
+      for (const [accuracy, elapsedMs] of [
+        [366, 60_000],
+        [2400, 180_000],
+      ]) {
+        store.set(locationAtom, location(35.04, accuracy, now + elapsedMs));
+        expect(store.get(holdingImuProgressAtom)).toBe(held);
+      }
     }
   );
+
+  it.each([null, Number.NaN, Number.POSITIVE_INFINITY, 1, 0])(
+    'holds overlapping fixes if the following arrival time is unavailable or invalid (%s)',
+    (minutes) => {
+      const { store, now } = depart(true, [1, 2, 3], minutes);
+      store.set(locationAtom, location(35.04, 2400, now + 180_000));
+      expect(store.get(holdingImuProgressAtom)).toBe(true);
+      store.set(locationAtom, location(35.04, 366, now + 180_000));
+      expect(store.get(holdingImuProgressAtom)).toBe(false);
+    }
+  );
+
+  it('holds a fix that would skip a separate return to the target station', () => {
+    const { store, now } = depart(true, [1, 2, -4, 2, 3], 5);
+    store.set(locationAtom, location(35.04, 2400, now + 300_000));
+    expect(store.get(holdingImuProgressAtom)).toBe(true);
+  });
+
+  it('only resolves overlapping fixes for the immediate scheduled successor of an overdue target', () => {
+    const { store, now } = depart(true, [1, 2, 4, 3]);
+    store.set(locationAtom, location(35.04, 2400, now + 300_000));
+    expect(store.get(holdingImuProgressAtom)).toBe(true);
+    // A fix identifying only the later stop can still recover multiple missed stops.
+    store.set(locationAtom, location(35.04, 366, now + 300_000));
+    expect(store.get(holdingImuProgressAtom)).toBe(false);
+  });
+
+  it('holds an overlapping fix after a confirmed arrival until there is a new departure', () => {
+    const { store, context, now } = depart(true);
+    expect(store.set(applyImuArrivalAtom, context)).toBe(true);
+    store.set(locationAtom, location(35.04, 2400, now + 60_000));
+    expect(store.get(holdingImuArrivalAtom)).toBe(true);
+  });
 
   it.each([
     { withEta: true, lat: 35, accuracy: 366, held: true },
@@ -229,4 +279,38 @@ describe('recovery from coarse fixes during an ETA leg', () => {
       expect(store.get(holdingImuArrivalAtom)).toBe(held);
     }
   );
+});
+
+it('金曜のIMU到着後、土曜にセンサーが再起動しても平日停車駅から発車できる', () => {
+  const arrival = new Date(2026, 11, 4, 23, 59, 59).getTime();
+  jest.useFakeTimers().setSystemTime(arrival);
+  try {
+    const { store, ctx } = setup();
+    ctx.target.stopCondition = StopCondition.Weekday;
+    expect(store.set(applyImuArrivalAtom, ctx)).toBe(true);
+    jest.setSystemTime(arrival + 2000);
+    const service = getTimetableService(
+      ctx.stations.map((s) => ({
+        stationId: s.id,
+        stationGroupId: s.groupId,
+        stopsHere: true,
+      })),
+      ctx.stations,
+      true
+    );
+    expect(service.observedOriginIndex(ctx.target)).toBeNull();
+    expect(
+      service.observedOriginIndex(
+        ctx.target,
+        store.get(stationObservationTimeAtom)
+      )
+    ).toBe(1);
+    store.set(observeStationVisitAtom, ctx.target, Date.now(), 'gps');
+    expect(store.get(stationObservationTimeAtom)).toBe(arrival);
+    expect(store.get(observedStationAtom)?.stopCondition).toBe(
+      StopCondition.All
+    );
+  } finally {
+    jest.useRealTimers();
+  }
 });

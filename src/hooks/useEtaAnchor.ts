@@ -5,9 +5,12 @@ import { etaAnchorAtom } from '../store/atoms/etaFallback';
 import { locationAtom } from '../store/atoms/location';
 import {
   arrivedAtom,
+  observedStationAtom,
   selectedBoundAtom,
-  stationAtom,
+  stationObservationTimeAtom,
 } from '../store/atoms/station';
+import type { EtaAnchor } from '../utils/etaFallback';
+import { getIsHoliday } from '../utils/isHoliday';
 import getIsPass from '../utils/isPass';
 import { useInterval } from './useInterval';
 
@@ -27,10 +30,37 @@ const AT_STATION_REFRESH_INTERVAL_MS = 5_000;
  */
 export const useEtaAnchor = (): void => {
   const arrived = useAtomValue(arrivedAtom);
-  const station = useAtomValue(stationAtom);
+  const station = useAtomValue(observedStationAtom);
   const selectedBound = useAtomValue(selectedBoundAtom);
-  const setAnchor = useSetAtom(etaAnchorAtom);
+  const writeAnchor = useSetAtom(etaAnchorAtom);
   const store = useStore();
+
+  const setAnchor = useCallback(
+    (anchor: EtaAnchor | null) => {
+      if (!anchor) {
+        writeAnchor(null);
+        return;
+      }
+      const previous = store.get(etaAnchorAtom);
+      const visitAt =
+        store.get(observedStationAtom)?.id === anchor.stationId
+          ? store.get(stationObservationTimeAtom)
+          : undefined;
+      const day = getIsHoliday(new Date(anchor.observedAtMs));
+      const visitDay =
+        visitAt != null
+          ? getIsHoliday(new Date(visitAt))
+          : previous?.stationId === anchor.stationId &&
+              previous.kind === 'AT_STATION'
+            ? (previous.visitHoliday ??
+              getIsHoliday(new Date(previous.observedAtMs)))
+            : day;
+      writeAnchor(
+        visitDay === day ? anchor : { ...anchor, visitHoliday: visitDay }
+      );
+    },
+    [store, writeAnchor]
+  );
 
   // 観測時刻は「最後に受理した測位の時刻」を使う。棄却判定(isImplausibleByEta)は
   // getEtaPhaseNow(location.timestamp)で測位の時刻軸のまま仮想時計を回すため、基準側を

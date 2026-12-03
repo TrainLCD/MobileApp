@@ -3,7 +3,7 @@ import * as Battery from 'expo-battery';
 import type { DeviceMotionMeasurement } from 'expo-sensors';
 import { createStore, Provider } from 'jotai';
 import { AppState, Platform } from 'react-native';
-import { type Station, TransportType } from '~/@types/graphql';
+import { type Station, StopCondition, TransportType } from '~/@types/graphql';
 import type { RouteStop } from '~/lib/imuShadow';
 import { getLastImuShadowRecording } from '~/lib/imuShadowRecording';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
@@ -65,6 +65,7 @@ jest.mock('~/components/Typography', () => ({
 }));
 jest.mock('~/hooks/useEstimateArrivalTimesRoute', () => ({
   useEstimateArrivalTimesRoute: () => ({
+    travelsInStoredOrder: true,
     route: {
       id: 1,
       stops: mockRouteStops ?? [
@@ -409,6 +410,41 @@ test('retains ten seconds after a manually labelled arrival and resets the depar
   }
 });
 
+test('ends the active recording when a refetch changes a stop condition', async () => {
+  const previous = AppState.currentState;
+  AppState.currentState = 'active';
+  const store = createStore();
+  const stations = [1, 2, 3].map(
+    (id) => ({ id, stopCondition: StopCondition.All }) as Station
+  );
+  store.set(stationsAtom, stations);
+  store.set(stationAtom, stations[0]);
+  store.set(selectedBoundAtom, stations[2]);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  const screen = render(
+    <Provider store={store}>
+      <ImuShadowPanel />
+    </Provider>
+  );
+  try {
+    await act(async () => {});
+    const recording = getLastImuShadowRecording();
+    expect(recording?.endReason).toBeNull();
+    await act(async () =>
+      store.set(
+        stationsAtom,
+        stations.map((s) =>
+          s.id === 2 ? { ...s, stopCondition: StopCondition.Not } : s
+        )
+      )
+    );
+    expect(recording?.endReason).toBe('route-changed');
+  } finally {
+    screen.unmount();
+    AppState.currentState = previous;
+  }
+});
+
 test('waits for a known stopped station instead of starting on the wrong leg', async () => {
   const originalState = AppState.currentState;
   AppState.currentState = 'active';
@@ -642,9 +678,14 @@ test('export after terminal auto-stop waits for the final battery sample', async
   }
 });
 
-test.each([1, 2, 3])(
-  'circular route only auto-starts at the unambiguous intermediate station: %s',
-  async (stationId) => {
+test.each([
+  [1, false],
+  [2, false],
+  [3, false],
+  [1, true],
+] as const)(
+  'circular route only auto-starts at the unambiguous intermediate station: %s (return passes: %s)',
+  async (stationId, returnPass) => {
     const originalState = AppState.currentState;
     AppState.currentState = 'active';
     mockReceive = undefined;
@@ -671,6 +712,18 @@ test.each([1, 2, 3])(
       },
     ];
     const store = createStore();
+    if (returnPass) {
+      // A pass at the same platform later in the service still makes GPS ambiguous.
+      mockRouteStops.push({
+        stationId: 4,
+        stationGroupId: 40,
+        stopsHere: true,
+        cumulativeMinutes: 3,
+      });
+      store.set(stationsAtom, [
+        { id: 3, groupId: 10, stopCondition: StopCondition.Not } as Station,
+      ]);
+    }
     store.set(stationAtom, {
       id: stationId,
       groupId: stationId === 2 ? 20 : 10,
@@ -894,5 +947,46 @@ test('republishes running after a gap and clears stale comparison results on mis
     clock.mockRestore();
     AppState.currentState = previousState;
     jest.useRealTimers();
+  }
+});
+
+test('starts recording at a distinct platform when the return visit passes another platform in its group returning platform does not prevent auto-recording', async () => {
+  const previousAppState = AppState.currentState;
+  AppState.currentState = 'active';
+  mockRequestPermissions.mockClear();
+  const store = createStore();
+  const stations = [1, 2, 3, 4].map(
+    (id) =>
+      ({
+        id,
+        groupId: id === 3 ? 1 : id,
+        latitude: 35 + id * 0.01,
+        longitude: 139,
+        stopCondition: id === 3 ? StopCondition.Not : StopCondition.All,
+      }) as Station
+  );
+  mockRouteStops = stations.map((s, i) => ({
+    stationId: s.id,
+    stationGroupId: s.groupId,
+    stopsHere: i !== 2,
+    cumulativeMinutes: i,
+    departureCumulativeMinutes: i,
+  }));
+  store.set(stationsAtom, stations);
+  store.set(stationAtom, stations[0]);
+  store.set(selectedBoundAtom, stations[3]);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  const screen = render(
+    <Provider store={store}>
+      <ImuShadowPanel />
+    </Provider>
+  );
+  try {
+    await act(async () => {});
+    expect(mockRequestPermissions).toHaveBeenCalledTimes(1);
+  } finally {
+    screen.unmount();
+    AppState.currentState = previousAppState;
+    mockRouteStops = undefined;
   }
 });

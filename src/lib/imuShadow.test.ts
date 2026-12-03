@@ -52,6 +52,103 @@ describe('IMU shadow route legs', () => {
       missingPairs: [],
     });
   });
+  test('uses all track pairs and elapsed time across a service-day pass', () => {
+    const weekday = stops.map((stop) => ({ ...stop, stopsHere: true }));
+    expect(
+      buildLeg(weekday, 0, distance, {
+        servesStop: (stop) => stop.stationId !== 2,
+      })
+    ).toEqual({
+      nextIndex: 2,
+      leg: {
+        fromId: 1,
+        toId: 3,
+        distanceM: 1000,
+        etaSeconds: 120,
+        missingPairs: [],
+      },
+    });
+  });
+  test('uses the visit arrival and excludes intermediate dwell on a service-day pass', () => {
+    const route = [
+      { stationId: 1, stopsHere: true, departureCumulativeMinutes: 0 },
+      {
+        stationId: 2,
+        stopsHere: true,
+        cumulativeMinutes: 1,
+        departureCumulativeMinutes: 3,
+      },
+      {
+        stationId: 3,
+        stationGroupId: 3,
+        stopsHere: false,
+        cumulativeMinutes: 4,
+      },
+      {
+        stationId: 4,
+        stationGroupId: 3,
+        stopsHere: true,
+        departureCumulativeMinutes: 5,
+      },
+    ];
+    expect(
+      buildLeg(route, 0, distance, { servesStop: (s) => s.stationId !== 2 })
+        ?.leg.etaSeconds
+    ).toBe(120);
+  });
+  test('only subtracts scheduled dwell at a skipped junction between passing platforms', () => {
+    const route = [
+      { stationId: 1, stopsHere: true, departureCumulativeMinutes: 0 },
+      {
+        stationId: 20,
+        stationGroupId: 2,
+        stopsHere: false,
+        cumulativeMinutes: 1,
+      },
+      {
+        stationId: 2,
+        stationGroupId: 2,
+        stopsHere: true,
+        cumulativeMinutes: 3,
+        departureCumulativeMinutes: 5,
+      },
+      {
+        stationId: 21,
+        stationGroupId: 2,
+        stopsHere: false,
+        cumulativeMinutes: 6,
+        departureCumulativeMinutes: 6,
+      },
+      { stationId: 3, stopsHere: true, cumulativeMinutes: 8 },
+    ];
+    expect(
+      buildLeg(route, 0, () => 500, { servesStop: (s) => s.stationId !== 2 })
+        ?.leg.etaSeconds
+    ).toBe(360);
+  });
+
+  test('uses Matsuda arrival after passing Shin-Matsuda in the same group', () => {
+    const stops = [
+      { stationId: 2500139, stopsHere: true, departureCumulativeMinutes: 1 },
+      {
+        stationId: 2500141,
+        stationGroupId: 1150505,
+        stopsHere: false,
+        cumulativeMinutes: 10,
+      },
+      {
+        stationId: 1150505,
+        stationGroupId: 1150505,
+        stopsHere: true,
+        cumulativeMinutes: 12,
+        departureCumulativeMinutes: 13,
+      },
+    ];
+    expect(buildLeg(stops, 0, () => 1000)?.leg).toMatchObject({
+      toId: 1150505,
+      etaSeconds: 660,
+    });
+  });
   test('uses the reverse route and unordered distance pairs', () => {
     const reverse = [...stops].reverse();
     expect(buildLeg(reverse, 0, distance)?.leg.distanceM).toBe(1000);

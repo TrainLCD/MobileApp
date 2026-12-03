@@ -39,8 +39,9 @@ jest.mock('~/utils/dropJunctionStation', () => ({
 const TestComponent: React.FC<{
   ignorePass?: boolean;
   originStation?: Station;
-}> = ({ ignorePass = true, originStation }) => {
-  const station = useNextStation(ignorePass, originStation);
+  observedAt?: number;
+}> = ({ ignorePass = true, originStation, observedAt }) => {
+  const station = useNextStation(ignorePass, originStation, observedAt);
   return <Text testID="station">{JSON.stringify(station)}</Text>;
 };
 
@@ -258,6 +259,33 @@ describe('useNextStation', () => {
     expect(result).toBeDefined();
     expect(result.id).toBeDefined();
   });
+
+  it.each([
+    ['OUTBOUND', 4, 2],
+    ['INBOUND', 2, 4],
+  ] as const)(
+    '環状線の配列端を越えて測位日の次の停車駅を返す（%s）',
+    (direction, origin, next) => {
+      const stations = [1, 2, 3, 4].map((id) =>
+        createStation(id, {
+          stopCondition: id === 1 ? StopCondition.Weekday : StopCondition.All,
+        })
+      );
+      mockUseLoopLine.mockReturnValue({
+        ...mockUseLoopLine(),
+        isLoopLine: true,
+      });
+      mockUseCurrentStation.mockReturnValue(stations[origin - 1]);
+      mockGetIsPass.mockImplementation(
+        jest.requireActual('../utils/isPass').default
+      );
+      mockAtomValues({ stations, selectedDirection: direction });
+      const { getByTestId } = render(
+        <TestComponent observedAt={Date.parse('2026-12-06T12:00:00Z')} />
+      );
+      expect(JSON.parse(getByTestId('station').props.children).id).toBe(next);
+    }
+  );
 
   it('originStationが指定された場合、それを基準にする', () => {
     const station1 = createStation(1, { groupId: 1 });

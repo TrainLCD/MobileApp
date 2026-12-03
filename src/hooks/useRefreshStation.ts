@@ -6,6 +6,12 @@ import type { Station } from '~/@types/graphql';
 import { ARRIVED_GRACE_PERIOD_MS } from '~/constants';
 import { LOCATION_TIME_INTERVAL } from '~/constants/location';
 import {
+  lastUsableRecoveryFixAtom,
+  resolveRecoveryPlatform,
+} from '~/store/atoms/gpsProgress';
+import {
+  applyGpsRecoveryAtom,
+  gpsRecoveryStationAtom,
   heldEtaArrivalStationAtom,
   holdingImuProgressAtom,
 } from '~/store/atoms/imuArrival';
@@ -13,8 +19,11 @@ import { locationAtom } from '~/store/atoms/location';
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
 import {
   activeImuDepartureAtom,
+  confirmedGpsRecoveryAtom,
   etaApproachStationAtom,
+  lastGpsRecoveryAtom,
   markImuEtaApproachAtom,
+  observeStationVisitAtom,
   stationsAtom,
 } from '~/store/atoms/station';
 import navigationState from '../store/atoms/navigation';
@@ -69,7 +78,17 @@ export const useRefreshStation = (): void => {
 
   const etaApproachStation = useAtomValue(etaApproachStationAtom);
   const imuArrivalStation = useAtomValue(heldEtaArrivalStationAtom);
-  const nearestStation = useNearestStation();
+  const nearest = useNearestStation();
+  const recoveryStation = useAtomValue(gpsRecoveryStationAtom);
+  const recoveryVisit = useAtomValue(confirmedGpsRecoveryAtom);
+  const nearestStation =
+    recoveryStation ??
+    resolveRecoveryPlatform(nearest, recoveryVisit, location);
+  const nextAfterNearest = useNextStation(
+    true,
+    nearestStation,
+    location?.timestamp
+  );
   // 到着圏を取りこぼしたまま通り過ぎた通過駅。現在駅が後方に取り残されたときの自己修復に使う
   const passedStation = usePassedStation();
   const canGoForward = useCanGoForward();
@@ -179,7 +198,10 @@ export const useRefreshStation = (): void => {
 
   useEffect(() => {
     const gpsAvailable =
-      canGoForward && !holdingImuProgress && !store.get(holdingImuProgressAtom);
+      canGoForward &&
+      location === store.get(locationAtom) &&
+      !holdingImuProgress &&
+      !store.get(holdingImuProgressAtom);
     const approach =
       etaApproachStation ??
       (gpsAvailable &&
@@ -209,6 +231,7 @@ export const useRefreshStation = (): void => {
     }
   }, [
     canGoForward,
+    location,
     etaApproachStation,
     imuArrivalStation,
     holdingImuProgress,
@@ -257,6 +280,7 @@ export const useRefreshStation = (): void => {
   useEffect(() => {
     if (
       !nearestStation ||
+      location !== store.get(locationAtom) ||
       holdingImuProgress ||
       store.get(holdingImuProgressAtom)
     ) {
@@ -277,12 +301,11 @@ export const useRefreshStation = (): void => {
       departure?.etaDeparture &&
       !departure.etaApproaching &&
       location &&
-      location === store.get(locationAtom) &&
       location.timestamp > departure.etaDeparture.observedAtMs &&
       Date.now() - location.timestamp <= LOCATION_TIME_INTERVAL &&
       isApproaching &&
       !isArrived &&
-      !getIsPass(nearestStation) &&
+      !getIsPass(nearestStation, location?.timestamp) &&
       approachingStation?.id != null &&
       (approachingStation.id === departure.target.id ||
         (departure.target.groupId != null &&
@@ -295,12 +318,35 @@ export const useRefreshStation = (): void => {
       lastArrivedTimeRef.current = arrival.observedAtMs;
       lastArrivedStationIdRef.current = nearestStation.id ?? null;
     }
+    const observedStation = isArrived ? nearestStation : passedStation;
+    if (observedStation && location)
+      store.set(
+        observeStationVisitAtom,
+        observedStation,
+        location.timestamp,
+        'gps'
+      );
+    if (
+      isArrived &&
+      departure &&
+      location &&
+      !getIsPass(nearestStation, location?.timestamp) &&
+      store.set(
+        applyGpsRecoveryAtom,
+        nearestStation,
+        location,
+        nextAfterNearest
+      )
+    )
+      return;
 
     // 値が変わらない場合はprevをそのまま返し、新オブジェクト生成による
     // 全購読者への不要な再レンダー通知を避ける
     setStation((prev) => {
       const approaching =
-        !isArrived && !getIsPass(nearestStation) && isApproaching;
+        !isArrived &&
+        !getIsPass(nearestStation, location?.timestamp) &&
+        isApproaching;
       // 到着していない間に、到着圏を取りこぼした通過駅を通り過ぎていたら現在駅を進める。
       // 到着は扱わない(arrivedはfalseのまま)ので、到着通知・ETAの基準駅は動かない。
       const station = (() => {
@@ -324,7 +370,12 @@ export const useRefreshStation = (): void => {
       return { ...prev, approaching, arrived: isArrived, station };
     });
 
-    if (isArrived && !getIsPass(nearestStation)) {
+    const recovery = store.get(lastGpsRecoveryAtom);
+    if (recovery && location && location === store.get(locationAtom)) {
+      store.set(lastUsableRecoveryFixAtom, location);
+    }
+
+    if (isArrived && !getIsPass(nearestStation, location?.timestamp)) {
       setNavigation((prev) =>
         prev.stationForHeader?.id !== nearestStation.id
           ? { ...prev, stationForHeader: nearestStation }
@@ -335,6 +386,7 @@ export const useRefreshStation = (): void => {
     isApproaching,
     isArrived,
     nearestStation,
+    nextAfterNearest,
     passedStation,
     approachingStation,
     arrival,

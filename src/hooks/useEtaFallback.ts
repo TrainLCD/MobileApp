@@ -1,8 +1,15 @@
+import { useAtomValue } from 'jotai';
 import { useEffect } from 'react';
+import { type Station, StopCondition } from '~/@types/graphql';
+import type { RouteStop } from '~/lib/imuShadow';
 import { isEtaAssistEnabled } from '~/lib/remoteConfig';
 import { store } from '~/store';
 import { etaStopsAtom } from '~/store/atoms/etaFallback';
-import type { EtaFallbackStop } from '~/utils/etaFallback';
+import { stationsAtom } from '~/store/atoms/station';
+import type { EtaFallbackStop, EtaPlatformTime } from '~/utils/etaFallback';
+import { getTimetableService } from '~/utils/isPass';
+import { memoizeLastCalls } from '~/utils/memoizeLastCalls';
+import { uniqueVisitIndex } from '~/utils/stationVisits';
 import { useEstimateArrivalTimesRoute } from './useEstimateArrivalTimesRoute';
 
 /**
@@ -10,26 +17,94 @@ import { useEstimateArrivalTimesRoute } from './useEstimateArrivalTimesRoute';
  * 進行方向順のまま estimateEtaPhase 用の配列へ変換する。
  */
 const extractStops = (
-  route: ReturnType<typeof useEstimateArrivalTimesRoute>['route']
+  stops: readonly RouteStop[],
+  stations: Station[],
+  service: ReturnType<typeof getTimetableService>,
+  holiday: boolean,
+  retainedVisit?: number[]
 ): EtaFallbackStop[] => {
-  const stops = route?.stops;
-  if (!stops) {
-    return [];
-  }
   const result: EtaFallbackStop[] = [];
-  for (const s of stops) {
+  const timings = service.timings(holiday, retainedVisit);
+  for (const visit of service.visits) {
+    const visitHoliday = visit === retainedVisit ? !holiday : holiday;
+    const scheduled = visit.filter(
+      (i) =>
+        stops[i].stopsHere &&
+        stops[i].stationId != null &&
+        service.servesStop(stops[i], i, visitHoliday)
+    );
+    if (!scheduled.length) continue;
+    const platformIndex =
+      scheduled.find((i) => service.platformRowAt(i, visitHoliday) != null) ??
+      scheduled[0];
+    const routeIndex = service.platformRowAt(platformIndex, visitHoliday);
+    const platformId = routeIndex == null ? undefined : stations[routeIndex].id;
+    const stationId = platformId ?? stops[platformIndex].stationId;
+    const { cumulativeMinutes, departureCumulativeMinutes } =
+      timings[platformIndex];
     if (
-      s.stopsHere !== true ||
-      s.stationId == null ||
-      s.cumulativeMinutes == null ||
-      s.departureCumulativeMinutes == null
-    ) {
+      stationId == null ||
+      cumulativeMinutes == null ||
+      departureCumulativeMinutes == null
+    )
       continue;
+    // The clock has one arrival/departure per physical visit. Either line's
+    // platform ID can be recorded by the GPS anchor at the interchange.
+    const ids = new Set(
+      scheduled.flatMap((i) => service.anchorIdsAt(i, visitHoliday))
+    );
+    // A connected route includes the transfer walk between the two arrivals.
+    // The clock starts at the platform actually observed by GPS.
+    const platforms: EtaPlatformTime[] = [];
+    if (
+      scheduled.some(
+        (i) =>
+          (timings[i].platformArrivalMinutes ?? cumulativeMinutes) >
+          cumulativeMinutes
+      )
+    ) {
+      for (const i of scheduled) {
+        const row = stops[i];
+        const { platformArrivalMinutes, platformDepartureMinutes } = timings[i];
+        if (
+          row.stationId == null ||
+          row.cumulativeMinutes == null ||
+          platformArrivalMinutes == null ||
+          platformDepartureMinutes == null
+        )
+          continue;
+        const mapped = service.platformRowAt(i, visitHoliday);
+        const aliases = service
+          .servedIdsAt(i, visitHoliday)
+          .filter(
+            (id) =>
+              id !== row.stationId &&
+              !scheduled.some((j) => stops[j].stationId === id)
+          );
+        const id =
+          mapped == null
+            ? row.stationId
+            : (stations[mapped].id ?? row.stationId);
+        const platformAliases = new Set([row.stationId, ...aliases]);
+        platformAliases.delete(id);
+        platforms.push({
+          stationId: id,
+          aliases: [...platformAliases],
+          routeIndex: mapped,
+          cumulativeMinutes: platformArrivalMinutes,
+          departureCumulativeMinutes: platformDepartureMinutes,
+        });
+      }
     }
+    ids.delete(stationId);
     result.push({
-      stationId: s.stationId,
-      cumulativeMinutes: s.cumulativeMinutes,
-      departureCumulativeMinutes: s.departureCumulativeMinutes,
+      stationId,
+      ...(visit === retainedVisit ? { retainedAnchorVisit: true } : {}),
+      ...(platformId != null ? { routeIndex } : {}),
+      ...(ids.size ? { aliases: [...ids] } : {}),
+      ...(platforms.length > 1 ? { platforms } : {}),
+      cumulativeMinutes,
+      departureCumulativeMinutes,
     });
   }
   return result;
@@ -54,14 +129,51 @@ const extractStops = (
 export const useEtaFallback = (): void => {
   // 機能が無効な間はETAルートのGraphQL取得自体を止める(LineBoard表示側が
   // 取得しないテーマでも、無効時に不要なフェッチを走らせない)。
-  const { route } = useEstimateArrivalTimesRoute({
+  const stations = useAtomValue(stationsAtom);
+  const { route, travelsInStoredOrder } = useEstimateArrivalTimesRoute({
     skip: !isEtaAssistEnabled(),
   });
 
   useEffect(() => {
-    store.set(etaStopsAtom, extractStops(route));
+    const stops = route?.stops ?? [];
+    const service = getTimetableService(stops, stations, travelsInStoredOrder);
+    const weekday = extractStops(stops, stations, service, false);
+    const variesByDay = stations.some(
+      ({ stopCondition }) =>
+        stopCondition === StopCondition.Weekday ||
+        stopCondition === StopCondition.Holiday
+    );
+    if (variesByDay) {
+      const holidayStops = extractStops(stops, stations, service, true);
+      // A train can still be at yesterday's stop when today's service skips it.
+      // Restore only that observed visit, including its dwell, on today's clock.
+      const fromPreviousDay = memoizeLastCalls(
+        (holiday: boolean, stationId: number) => {
+          const index = uniqueVisitIndex(service.visits, (visit) =>
+            visit.some((i) =>
+              service.anchorIdsAt(i, !holiday).includes(stationId)
+            )
+          );
+          if (index < 0) return [];
+          return extractStops(
+            stops,
+            stations,
+            service,
+            holiday,
+            service.visits[index]
+          );
+        }
+      );
+      store.set(etaStopsAtom, {
+        weekday,
+        holiday: holidayStops,
+        fromPreviousDay,
+      });
+    } else {
+      store.set(etaStopsAtom, weekday);
+    }
     return () => {
       store.set(etaStopsAtom, []);
     };
-  }, [route]);
+  }, [route, stations, travelsInStoredOrder]);
 };

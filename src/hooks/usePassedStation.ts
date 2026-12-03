@@ -29,6 +29,7 @@ export const usePassedStation = (): Station | undefined => {
   const latitude = location?.coords.latitude;
   const longitude = location?.coords.longitude;
   const accuracy = location?.coords.accuracy;
+  const observedAt = location?.timestamp;
 
   const orderedStations = useMemo(() => {
     if (selectedDirection == null || isLoopLine) {
@@ -51,9 +52,10 @@ export const usePassedStation = (): Station | undefined => {
             currentStation,
             latitude,
             longitude,
-            accuracy
+            accuracy,
+            observedAt
           )
         : undefined,
-    [accuracy, currentStation, latitude, longitude, orderedStations]
+    [accuracy, currentStation, latitude, longitude, observedAt, orderedStations]
   );
 };

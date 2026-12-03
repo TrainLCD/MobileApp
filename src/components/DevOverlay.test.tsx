@@ -397,6 +397,11 @@ describe('DevOverlay', () => {
         taskErrors: [],
       });
       expect(Array.isArray(copied.locationDelivery.recent)).toBe(true);
+      expect(copied.imuDecisions).toEqual({
+        scope: 'js-runtime',
+        historyLimit: 40,
+        recent: [],
+      });
       expect(copied.location.raw).toMatchObject({ accuracy: 15 });
       expect(copied.build.appVersion).toBe(
         `${Application.nativeApplicationVersion}(${Application.nativeBuildVersion})`
