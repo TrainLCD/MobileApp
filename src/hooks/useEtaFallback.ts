@@ -26,16 +26,19 @@ const extractStops = (
   const result: EtaFallbackStop[] = [];
   const service = getTimetableService(stops, stations, travelsInStoredOrder);
   for (const visit of service.visits) {
-    const platformIndex = visit.find(
+    const scheduled = visit.filter(
       (i) =>
         stops[i].stopsHere &&
         stops[i].stationId != null &&
         service.servesStop(stops[i], i, holiday)
     );
-    if (platformIndex == null) continue;
-    const stationId =
-      service.stationAt(platformIndex, holiday)?.id ??
-      stops[platformIndex].stationId;
+    if (!scheduled.length) continue;
+    const platformIndex =
+      scheduled.find((i) => service.platformRowAt(i, holiday) != null) ??
+      scheduled[0];
+    const routeIndex = service.platformRowAt(platformIndex, holiday);
+    const platformId = routeIndex == null ? undefined : stations[routeIndex].id;
+    const stationId = platformId ?? stops[platformIndex].stationId;
     const rows = visit.map((i) => stops[i]);
     const cumulativeMinutes = rows.find(
       (s) => s.cumulativeMinutes != null
@@ -60,6 +63,7 @@ const extractStops = (
     ids.delete(stationId);
     result.push({
       stationId,
+      ...(platformId != null ? { routeIndex } : {}),
       ...(ids.size ? { aliases: [...ids] } : {}),
       cumulativeMinutes,
       departureCumulativeMinutes,

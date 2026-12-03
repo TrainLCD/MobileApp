@@ -10,7 +10,8 @@ import {
 } from '~/constants/threshold';
 import { nextScheduledVisit } from '~/lib/imuShadow';
 import { getAccuracyBonus } from '~/utils/accuracyBonus';
-import getIsPass from '~/utils/isPass';
+import { getIsHoliday } from '~/utils/isHoliday';
+import { getIsPassFromStopCondition } from '~/utils/isPass';
 import { sameStop } from '~/utils/stationVisits';
 import {
   lastGpsRecoveryAtom,
@@ -64,6 +65,9 @@ const classifyCoarseFix = (
     return 'hold';
   if (accuracy < BAD_ACCURACY_THRESHOLD) return 'use-gps';
 
+  const holiday = getIsHoliday(new Date(fix.timestamp));
+  const passesOnFixDate = (station: Station) =>
+    getIsPassFromStopCondition(station.stopCondition, holiday);
   let targetDistance = Number.POSITIVE_INFINITY;
   let candidate: Station | undefined;
   let candidateDistance = Number.POSITIVE_INFINITY;
@@ -78,11 +82,11 @@ const classifyCoarseFix = (
       continue;
     }
     if (candidate && !sameStop(candidate, station)) return 'hold';
-    const passes = getIsPass(station);
+    const passes = passesOnFixDate(station);
     if (
       !candidate ||
-      (getIsPass(candidate) && !passes) ||
-      (getIsPass(candidate) === passes && distance < candidateDistance)
+      (passesOnFixDate(candidate) && !passes) ||
+      (passesOnFixDate(candidate) === passes && distance < candidateDistance)
     ) {
       candidate = station;
       candidateDistance = distance;
@@ -98,7 +102,7 @@ const classifyCoarseFix = (
     const bonus = getAccuracyBonus(accuracy);
     if (
       recovery === 'after-arrival' ||
-      getIsPass(candidate) ||
+      passesOnFixDate(candidate) ||
       targetDistance <= ARRIVED_MAX_THRESHOLD + bonus ||
       candidateDistance >= ARRIVED_MIN_THRESHOLD + bonus
     )
@@ -111,7 +115,7 @@ const classifyCoarseFix = (
     const { nextIndex } = nextScheduledVisit(
       etaRoute.stops,
       etaRoute.targetIndex,
-      etaRoute.service.servesStop
+      (stop, i) => etaRoute.service.servesStop(stop, i, holiday)
     );
     const followingStop = etaRoute.stops[nextIndex];
     if (
@@ -129,7 +133,10 @@ const classifyCoarseFix = (
     )
       return 'hold';
     recoveredVisit = {
-      stops: etaRoute.stops,
+      atTimetableEnd:
+        nextScheduledVisit(etaRoute.stops, nextIndex, (stop, i) =>
+          etaRoute.service.servesStop(stop, i, holiday)
+        ).nextIndex < 0,
       indexOfStation: etaRoute.service.indexOfStation,
       index: nextIndex,
       arrived: candidate,
@@ -245,14 +252,7 @@ export const applyGpsRecoveryAtom = atom(
       arrived: station,
       lastUsableFix: fix,
       // At the timetable boundary the displayed service can wrap to its first row.
-      nextStation:
-        nextScheduledVisit(
-          candidate.stops,
-          candidate.index,
-          departure.etaRoute?.service.servesStop
-        ).nextIndex < 0
-          ? nextStation
-          : undefined,
+      nextStation: candidate.atTimetableEnd ? nextStation : undefined,
       correction: departure.correction,
     });
     return true;

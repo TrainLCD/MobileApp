@@ -1,5 +1,6 @@
 import getDistance from 'geolib/es/getDistance';
 import type { Station } from '~/@types/graphql';
+import type { EtaFallbackStop } from './etaFallback';
 import { stationVisitIndices, uniqueVisitIndex } from './stationVisits';
 
 /**
@@ -52,7 +53,7 @@ export const isBeyondEtaProgress = ({
   latitude,
   longitude,
   toleranceStations,
-  stopStationIds,
+  scheduledStops,
 }: {
   stations: Station[];
   anchorStationId: number;
@@ -61,15 +62,40 @@ export const isBeyondEtaProgress = ({
   longitude: number;
   toleranceStations: number;
   /**
-   * 停車駅のID(ETAのstops)。許容を「停車駅いくつぶん」で数えるために使う。
+   * 停車駅と対応するホームの位置(ETAのstops)。許容を「停車駅いくつぶん」で数えるために使う。
    * 省略時・空の場合は stations の全駅を停車駅として数える(=index差そのまま)。
    */
-  stopStationIds?: readonly number[];
+  scheduledStops?: readonly Pick<EtaFallbackStop, 'stationId' | 'routeIndex'>[];
 }): boolean => {
   const visits = stationVisitIndices(stations);
+  // 許容は「停車駅いくつぶん」で数える。stations は通過駅も含むので、index差のまま
+  // 数えると急行の通過駅ぶんだけ許容が目減りし、次の停車駅で測位が復活しただけでも
+  // 棄却される(副都心線の急行は池袋→新宿三丁目がindex差4で、許容1駅では必ず外れる)。
+  // 地下鉄では発車を観測できず、次の測位が次の停車駅まで届かないことが普通にあるため、
+  // ここが目減りすると正常な測位を上限時間まで弾き続けることになる。
+  const servedRows = new Set<number>();
+  const unmatchedIds = new Set<number>();
+  for (const { stationId, routeIndex } of scheduledStops ?? []) {
+    if (routeIndex != null && stations[routeIndex]?.id === stationId) {
+      servedRows.add(routeIndex);
+    } else {
+      unmatchedIds.add(stationId);
+    }
+  }
+  const servesVisit = (rows: number[]) =>
+    !scheduledStops?.length ||
+    rows.some(
+      (row) =>
+        servedRows.has(row) ||
+        (stations[row].id != null && unmatchedIds.has(stations[row].id))
+    );
+
+  const isStopAt = (index: number) => servesVisit(visits[index]);
   const visitOf = (id: number) =>
-    uniqueVisitIndex(visits, (visit) =>
-      visit.some((row) => stations[row].id === id)
+    uniqueVisitIndex(
+      visits,
+      (visit) =>
+        servesVisit(visit) && visit.some((row) => stations[row].id === id)
     );
   const anchorIdx = visitOf(anchorStationId);
   const targetIdx = visitOf(targetStationId);
@@ -97,25 +123,6 @@ export const isBeyondEtaProgress = ({
   if (!nearest.size) {
     return false;
   }
-
-  // 許容は「停車駅いくつぶん」で数える。stations は通過駅も含むので、index差のまま
-  // 数えると急行の通過駅ぶんだけ許容が目減りし、次の停車駅で測位が復活しただけでも
-  // 棄却される(副都心線の急行は池袋→新宿三丁目がindex差4で、許容1駅では必ず外れる)。
-  // 地下鉄では発車を観測できず、次の測位が次の停車駅まで届かないことが普通にあるため、
-  // ここが目減りすると正常な測位を上限時間まで弾き続けることになる。
-  const stopIds =
-    stopStationIds && stopStationIds.length > 0
-      ? new Set(stopStationIds)
-      : null;
-  const isStopAt = (index: number): boolean => {
-    if (stopIds == null) {
-      return true;
-    }
-    return visits[index].some((row) => {
-      const id = stations[row].id;
-      return id != null && stopIds.has(id);
-    });
-  };
 
   // 進行方向はETA側の並び(アンカー→対象駅)から決める。
   const direction = targetIdx >= anchorIdx ? 1 : -1;

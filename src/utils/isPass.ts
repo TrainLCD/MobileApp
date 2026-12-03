@@ -108,14 +108,16 @@ export const getTimetableService = memoizeLastCalls(
         // One ETA row can represent both an incoming stop and an outgoing pass.
         // A platform with its own ETA row keeps that row's stopping condition.
         const unlisted = rows.filter((i) => !ids.has(stations[i].id));
-        if (exact.length || unlisted.length)
-          candidates[index] = [...exact, ...unlisted];
+        candidates[index] =
+          exact.length || unlisted.length ? [...exact, ...unlisted] : undefined;
       }
     }
-    const stationAt = (index: number, holiday?: boolean) => {
-      const row = candidates[index]?.find(
+    const platformRowAt = (index: number, holiday?: boolean) =>
+      candidates[index]?.find(
         (i) => !getIsPassFromStopCondition(stations[i].stopCondition, holiday)
       );
+    const stationAt = (index: number) => {
+      const row = platformRowAt(index);
       return row == null ? undefined : stations[row];
     };
     // Route order, including passing platforms, is independent of today's stops.
@@ -140,10 +142,15 @@ export const getTimetableService = memoizeLastCalls(
     return {
       visits: etaVisits,
       stationAt,
+      platformRowAt,
+      servedIdsAt: (index: number) =>
+        candidates[index]?.flatMap((row) =>
+          getIsPass(stations[row]) ? [] : (stations[row].id ?? [])
+        ) ?? [],
       indexOfStation,
       platformIds,
       servesStop: (_stop: RouteStop, index: number, holiday?: boolean) =>
-        candidates[index] == null || stationAt(index, holiday) != null,
+        candidates[index] == null || platformRowAt(index, holiday) != null,
     };
   }
 );

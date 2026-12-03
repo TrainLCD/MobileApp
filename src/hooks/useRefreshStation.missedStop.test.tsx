@@ -166,9 +166,10 @@ const setup = ({
     latitude: number,
     accuracy: number | null,
     timestamp: number,
-    longitude = 139
+    longitude = 139,
+    deliveredAt = timestamp
   ) => {
-    jest.setSystemTime(timestamp);
+    jest.setSystemTime(deliveredAt);
     act(() =>
       store.set(locationAtom, {
         timestamp,
@@ -395,6 +396,21 @@ it.each([
     expect(store.get(stationAtom)).toBe(canRecover ? nerima : kasugacho);
   }
 );
+
+it('日をまたいで届いた休日の測位で当日の途中停車駅を飛ばさない', () => {
+  jest.setSystemTime(new Date('2026-12-06T23:59:00Z'));
+  const { store, receive, departureTime, kasugacho } = setup({
+    viaHolidayStop: true,
+  });
+  receive(
+    35.00168,
+    1414,
+    departureTime + 220_000,
+    139,
+    Date.parse('2026-12-07T00:00:10Z')
+  );
+  expect(store.get(stationAtom)).toBe(kasugacho);
+});
 
 it('環状線の時刻表末尾で復帰した後は先頭の次駅へ進む', () => {
   const { store, result, receive, departureTime, nerima, shinEgota } = setup({

@@ -83,3 +83,38 @@ it('同じホームを通過して後から停車するときは発車区間を�
     findImuOriginIndex(stops, 20, 2, getTimetableService(stops, stations, true))
   ).toBeNull();
 });
+
+it('アプリにない時刻表のホームには隣の通過条件を流用しない', () => {
+  const stations = [
+    createStation(1),
+    createStation(20, { groupId: 2, stopCondition: StopCondition.Not }),
+    createStation(3),
+  ];
+  const stops = [1, 20, 2, 3].map((id) => ({
+    stationId: id,
+    stationGroupId: id === 20 ? 2 : id,
+    stopsHere: true,
+  }));
+  const service = getTimetableService(stops, stations, true);
+  expect(service.servesStop(stops[1], 1)).toBe(false);
+  expect(service.servesStop(stops[2], 2)).toBe(true);
+  expect(buildLeg(stops, 0, () => 500, service)?.nextIndex).toBe(2);
+});
+
+it('時刻表が出発側のIDにまとめた接続駅で入線側の停車ホームも目的地になる', () => {
+  const stations = [
+    createStation(1),
+    createStation(20, { groupId: 2 }),
+    createStation(2),
+    createStation(3),
+  ];
+  const stops = [1, 2, 3].map((id) => ({
+    stationId: id,
+    stationGroupId: id,
+    stopsHere: true,
+  }));
+  expect(
+    buildLeg(stops, 0, () => 500, getTimetableService(stops, stations, true))
+      ?.leg
+  ).toMatchObject({ toId: 2, toAliases: [20] });
+});

@@ -231,7 +231,7 @@ const resyncLocationReference = (
 };
 
 // ETAの進行量上限から外れた測位を、何駅ぶんまで許容するか。単位は「停車駅」で、
-// 通過駅は数に入れない(isBeyondEtaProgressにstopStationIdsを渡す)。
+// 通過駅は数に入れない(isBeyondEtaProgressにその日の停車駅を渡す)。
 // ETAは停車時間や加減速の見積もりぶん実際とずれるので、隣の停車駅1つぶんの余裕を持たせる。
 const ETA_BOUND_TOLERANCE_STATIONS = 1;
 
@@ -281,7 +281,7 @@ const isImplausibleByEta = (location: Location.LocationObject): boolean => {
     toleranceStations: ETA_BOUND_TOLERANCE_STATIONS,
     // 許容は停車駅単位で数える。stationsは通過駅を含むため、ETA側の停車駅リストを
     // 渡さないと急行の通過駅ぶんだけ許容が目減りする。
-    stopStationIds: getEtaStopsAt(location.timestamp).map((s) => s.stationId),
+    scheduledStops: getEtaStopsAt(location.timestamp),
   });
   if (!beyond) {
     // 範囲内の測位が届いた＝ETAと実測が再び噛み合った

@@ -14,6 +14,7 @@ import {
   stationsAtom,
 } from '~/store/atoms/station';
 import { getEtaPhaseNow, getEtaStopsAt } from '~/utils/etaPhaseNow';
+import { isBeyondEtaProgress } from '~/utils/etaProgressBound';
 import { createStation } from '~/utils/test/factories';
 import { useEstimateArrivalTimesRoute } from './useEstimateArrivalTimesRoute';
 import { useEtaFallback } from './useEtaFallback';
@@ -109,9 +110,24 @@ describe('useEtaFallback / getEtaPhaseNow', () => {
     const { unmount } = renderHook(() => useEtaFallback(), { wrapper });
 
     expect(store.get(etaStopsAtom)).toEqual([
-      { stationId: 1, cumulativeMinutes: 0, departureCumulativeMinutes: 0.5 },
-      { stationId: 2, cumulativeMinutes: 2, departureCumulativeMinutes: 2.5 },
-      { stationId: 3, cumulativeMinutes: 4, departureCumulativeMinutes: 4.5 },
+      {
+        stationId: 1,
+        routeIndex: 0,
+        cumulativeMinutes: 0,
+        departureCumulativeMinutes: 0.5,
+      },
+      {
+        stationId: 2,
+        routeIndex: 1,
+        cumulativeMinutes: 2,
+        departureCumulativeMinutes: 2.5,
+      },
+      {
+        stationId: 3,
+        routeIndex: 2,
+        cumulativeMinutes: 4,
+        departureCumulativeMinutes: 4.5,
+      },
     ]);
 
     unmount();
@@ -194,6 +210,7 @@ describe('useEtaFallback / getEtaPhaseNow', () => {
     renderHook(() => useEtaFallback(), { wrapper });
     expect(getEtaStopsAt(T0)[1]).toEqual({
       stationId: 20,
+      routeIndex: 1,
       cumulativeMinutes: 2,
       departureCumulativeMinutes: 4,
     });
@@ -227,6 +244,62 @@ describe('useEtaFallback / getEtaPhaseNow', () => {
     ).toEqual([1, 2, 3, 4]);
   });
 
+  it.each([true, false])(
+    '往路で通過し帰路で停車するホームを許容範囲で二重に数えない（格納順 %s）',
+    (forward) => {
+      const rows = [1, 2, 3, 4, 2, 5].map((id, i) =>
+        createStation(id, {
+          latitude: 35 + i * 0.01,
+          longitude: 139,
+          stopCondition: i === 1 ? StopCondition.Not : StopCondition.All,
+        })
+      );
+      const stops = rows.map((s, i) => ({
+        ...routeStop(100 + i, i * 2, i * 2 + 0.5),
+        stationGroupId: s.groupId,
+      }));
+      const stations = forward ? rows : rows.slice().reverse();
+      mockUseEstimateArrivalTimesRoute.mockReturnValue({
+        route: { stops },
+        travelsInStoredOrder: forward,
+      } as never);
+      store.set(stationsAtom, stations);
+      renderHook(() => useEtaFallback(), { wrapper });
+      const bounds = {
+        stations,
+        anchorStationId: 1,
+        targetStationId: 1,
+        toleranceStations: 1,
+        longitude: 139,
+        scheduledStops: getEtaStopsAt(T0),
+      };
+      expect(isBeyondEtaProgress({ ...bounds, latitude: 35.02 })).toBe(false);
+      expect(isBeyondEtaProgress({ ...bounds, latitude: 35.03 })).toBe(true);
+      // Only the return visit to ID 2 is served: from station 4, the first station is too far back.
+      expect(
+        isBeyondEtaProgress({
+          ...bounds,
+          anchorStationId: 4,
+          targetStationId: 2,
+          latitude: 35,
+        })
+      ).toBe(true);
+    }
+  );
+
+  it('ホームIDが欠けても時刻表のIDと発着時刻を保持する', () => {
+    store.set(stationsAtom, [
+      STATIONS[0],
+      { ...STATIONS[1], id: null },
+      STATIONS[2],
+    ]);
+    renderHook(() => useEtaFallback(), { wrapper });
+    expect(getEtaStopsAt(T0)[1]).toEqual({
+      stationId: 2,
+      cumulativeMinutes: 2,
+      departureCumulativeMinutes: 2.5,
+    });
+  });
   it('経過に応じて DWELLING など後続フェーズも返す', () => {
     renderHook(() => useEtaFallback(), { wrapper });
 

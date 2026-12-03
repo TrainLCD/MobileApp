@@ -10,7 +10,7 @@ export type RouteStop = {
 type TimetableService = {
   platformIds?: readonly (readonly number[] | undefined)[];
   servesStop: (stop: RouteStop, index: number) => boolean;
-  stationAt?: (index: number) => { id?: number | null } | undefined;
+  servedIdsAt?: (index: number) => readonly number[];
 };
 export type Leg = {
   fromId: number;
@@ -138,21 +138,17 @@ export const buildLeg = (
     to.cumulativeMinutes != null && departure.departureCumulativeMinutes != null
       ? to.cumulativeMinutes - departure.departureCumulativeMinutes
       : null;
-  const routeTargetId = service?.stationAt?.(nextIndex)?.id;
-  const toAliases: number[] =
-    routeTargetId != null && routeTargetId !== to.stationId
-      ? [routeTargetId]
-      : [];
-  for (
-    let i = nextIndex + 1;
-    i < stops.length && samePhysicalStop(to, stops[i]);
-    i += 1
-  ) {
-    const id = stops[i].stationId;
-    if (id != null && id !== to.stationId && !toAliases.includes(id)) {
-      toAliases.push(id);
-    }
+  const aliases = new Set<number>();
+  for (let i = nextIndex; i < stops.length; i++) {
+    if (i > nextIndex && !samePhysicalStop(stops[i - 1], stops[i])) break;
+    const stop = stops[i];
+    if (stop.stopsHere !== true || (service && !service.servesStop(stop, i)))
+      continue;
+    if (stop.stationId != null) aliases.add(stop.stationId);
+    for (const id of service?.servedIdsAt?.(i) ?? []) aliases.add(id);
   }
+  aliases.delete(to.stationId);
+  const toAliases = [...aliases];
   return {
     nextIndex,
     leg: {

@@ -44,7 +44,7 @@ export const resolveRecoveryPlatform = (
 };
 
 export type RecoveredVisit = {
-  stops: readonly RouteStop[];
+  atTimetableEnd: boolean;
   index: number;
   indexOfStation: (station: Station, start?: number) => number;
   arrived: Station;

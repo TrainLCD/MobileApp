@@ -11,6 +11,8 @@ import { uniqueVisitIndex } from './stationVisits';
 export type EtaFallbackStop = {
   stationId: number;
   aliases?: number[];
+  /** Index of the platform in the selected station list, including return visits. */
+  routeIndex?: number;
   /** from駅基準の累積到着分(絶対値) */
   cumulativeMinutes: number;
   /** from駅基準の累積発車分(絶対値) */
