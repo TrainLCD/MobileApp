@@ -1,0 +1,30 @@
+name: Local agent review
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: local-agent-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: Local agent review record
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the review record against this pull request
+        run: |
+          jq -e '
+            .pull_request as $pr |
+            ("Local-Agent-Review: PASS " + $pr.head.sha + " " + $pr.base.ref + " by ") as $prefix |
+            [($pr.body // "" | split("\n")[] | rtrimstr("\r")) |
+              select(startswith("Local-Agent-Review:"))] |
+            length == 1 and any(.[];
+              startswith($prefix) and (ltrimstr($prefix) | test("\\S")))
+          ' "$GITHUB_EVENT_PATH" >/dev/null || {
+            echo "::error::Review the full diff locally with a coding agent, resolve findings, and add one line to the PR body: Local-Agent-Review: PASS <full head SHA> <base branch> by <agent name>"
+            exit 1
+          }
