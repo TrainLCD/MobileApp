@@ -127,7 +127,14 @@ const classifyCoarseFix = (
       candidate.distance >= ARRIVED_MIN_THRESHOLD + bonus
     )
       return 'hold';
-    const timings = etaRoute.service.timings(holiday);
+    const targetHoliday = getIsHoliday(new Date(recovery.targetArrivalMs));
+    const retainedVisit =
+      targetHoliday === holiday
+        ? undefined
+        : etaRoute.service.visits.find((rows) =>
+            rows.includes(etaRoute.targetIndex)
+          );
+    const timings = etaRoute.service.timings(holiday, retainedVisit);
     const targetMinutes = timings[etaRoute.targetIndex]?.cumulativeMinutes;
     if (targetMinutes == null) return 'hold';
     // ETA lists weekday- and holiday-only stops on both days. Use the same

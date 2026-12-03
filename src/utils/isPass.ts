@@ -214,8 +214,11 @@ export const getTimetableService = memoizeLastCalls(
     };
     const servesStop = (_stop: RouteStop, index: number, holiday?: boolean) =>
       candidates[index] == null || platformRowAt(index, holiday) != null;
-    const timings = memoizeLastCalls((holiday: boolean) =>
-      getVisitTimings(stops, etaVisits, (row, i) => servesStop(row, i, holiday))
+    const timings = memoizeLastCalls(
+      (holiday: boolean, retainedVisit?: readonly number[]) =>
+        getVisitTimings(stops, etaVisits, (row, i) =>
+          servesStop(row, i, retainedVisit?.includes(i) ? !holiday : holiday)
+        )
     );
     return {
       visits: etaVisits,

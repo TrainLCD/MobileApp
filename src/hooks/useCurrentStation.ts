@@ -7,11 +7,11 @@ import {
   selectedDirectionAtom,
   stationAtom,
   stationObservationTimeAtom,
-  stationOnObservationDay,
   stationsAtom,
 } from '../store/atoms/station';
 import getIsPass from '../utils/isPass';
 import { memoizeLastCalls } from '../utils/memoizeLastCalls';
+import { stationOnObservationDay } from '../utils/stationOnObservationDay';
 
 // 進行方向に 1 つ先の駅。INBOUND は配列順、OUTBOUND は配列の逆順に進む
 const getStationAhead = (

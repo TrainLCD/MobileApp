@@ -12,6 +12,8 @@ import {
 } from '~/store/atoms/navigation';
 import {
   activeImuDepartureAtom,
+  approachingAtom,
+  arrivedAtom,
   displayApproachingAtom,
   displayArrivedAtom,
   lastGpsRecoveryAtom,
@@ -27,6 +29,7 @@ import { createStation } from '~/utils/test/factories';
 import { useDisplayNextStation } from './useDisplayNextStation';
 import { useEtaAnchor } from './useEtaAnchor';
 import { useRefreshStation } from './useRefreshStation';
+import { useStoppingState } from './useStoppingState';
 import { useTransitionHeaderState } from './useTransitionHeaderState';
 
 beforeEach(() => {
@@ -38,6 +41,8 @@ afterEach(() => {
 
 const setup = ({
   missedLatitude = 35.00635,
+  missedHolidayStop = false,
+  departureAgeMs = 300_000,
   junction = false,
   junctionPass = false,
   timetablePassAtExit = false,
@@ -64,6 +69,7 @@ const setup = ({
     });
   const kasugacho = stop(37, 35.02);
   const toshimaen = stop(36, missedLatitude);
+  if (missedHolidayStop) toshimaen.stopCondition = StopCondition.Holiday;
   const nerima = {
     ...stop(35, 35),
     stopCondition: junctionArrivalOnIncoming
@@ -140,6 +146,8 @@ const setup = ({
       stationId: station.id,
       stationGroupId: station.groupId,
       stopsHere: !(timetablePassAtExit && station === junctionExit),
+      departureCumulativeMinutes:
+        (seconds + (missedHolidayStop && station === toshimaen ? 60 : 0)) / 60,
       cumulativeMinutes:
         junctionArrivalOnIncoming && station === junctionExit
           ? null
@@ -167,7 +175,7 @@ const setup = ({
   store.set(stationAtom, kasugacho);
   store.set(selectedBoundAtom, shinEgota);
   store.set(selectedDirectionAtom, direction);
-  const departureTime = Date.now() - 300_000;
+  const departureTime = Date.now() - departureAgeMs;
   store.set(showImuDepartureAtom, {
     stations,
     direction,
@@ -664,4 +672,44 @@ it('接続駅のホームが同じ座標でも、時刻表が停車を指定し�
   receive(35, 30, departureTime + 250_000);
   expect(store.get(etaAnchorAtom)?.stationId).toBe(nerima.id);
   expect(store.get(headerStateAtom)).toMatch(/^CURRENT/);
+});
+
+it('日曜深夜に到着予定の豊島園の停車時間を含めて、翌日の練馬到着を判定する', () => {
+  jest.setSystemTime(new Date('2026-12-06T23:57:00Z'));
+  const { store, receive, departureTime, kasugacho, nerima } = setup({
+    missedHolidayStop: true,
+    departureAgeMs: 0,
+  });
+  // Departure 23:57; target arrival 23:58:40; following arrival 00:00:40.
+  receive(35.00168, 1414, departureTime + 219_999);
+  expect(store.get(stationAtom)).toBe(kasugacho);
+  receive(35.00168, 1414, departureTime + 220_000);
+  expect(store.get(stationAtom)).toBe(nerima);
+});
+
+it('日曜の接近測位が月曜に届いても案内と読み上げの状態はARRIVINGになる', () => {
+  jest.setSystemTime(new Date('2026-12-07T00:00:05Z'));
+  const store = createStore();
+  const stations = [1, 2, 3].map((id) =>
+    createStation(id, {
+      latitude: 35 + 0.01 * id,
+      longitude: 139,
+      stopCondition: id === 2 ? StopCondition.Holiday : StopCondition.All,
+    })
+  );
+  store.set(stationsAtom, stations);
+  store.set(stationAtom, stations[0]);
+  store.set(selectedBoundAtom, stations[2]);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  store.set(approachingAtom, true);
+  store.set(arrivedAtom, false);
+  store.set(locationAtom, {
+    timestamp: Date.parse('2026-12-06T23:59:55Z'),
+    coords: { latitude: 35.018, longitude: 139, accuracy: 30 },
+  } as LocationObject);
+  const { result } = renderHook(
+    () => [useDisplayNextStation()?.id, useStoppingState()],
+    { wrapper: ({ children }) => <Provider store={store}>{children}</Provider> }
+  );
+  expect(result.current).toEqual([2, 'ARRIVING']);
 });

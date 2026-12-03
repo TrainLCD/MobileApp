@@ -77,7 +77,7 @@ export const DevImuArrival = () => {
   const store = useStore();
   const origin = useAtomValue(stationAtom);
   const originObservedAt = useAtomValue(stationObservationTimeAtom);
-  const target = useNextStation(true, origin ?? undefined);
+  const appTarget = useNextStation(true, origin ?? undefined);
   const stations = useAtomValue(stationsAtom);
   const direction = useAtomValue(selectedDirectionAtom);
   const bound = useAtomValue(selectedBoundAtom);
@@ -143,7 +143,7 @@ export const DevImuArrival = () => {
   const enabled =
     onRideScreen &&
     origin?.line?.transportType === TransportType.Rail &&
-    target?.line?.transportType === TransportType.Rail &&
+    appTarget?.line?.transportType === TransportType.Rail &&
     (active || (tracking && supportsBackground));
   const { route, travelsInStoredOrder } = useEstimateArrivalTimesRoute({
     skip: !enabled,
@@ -165,13 +165,14 @@ export const DevImuArrival = () => {
     if (
       !enabled ||
       !origin ||
-      !target ||
+      !appTarget ||
       !bound ||
       !direction ||
-      target.id == null ||
+      appTarget.id == null ||
       origin.id == null
     )
       return;
+    let target = appTarget;
     let leg: Leg | undefined;
     let etaRoute: ImuLegContext['etaRoute'];
     if (route?.stops) {
@@ -190,6 +191,7 @@ export const DevImuArrival = () => {
       );
       if (!segment) return;
       leg = segment.leg;
+      target = service.stationAt(segment.nextIndex) ?? appTarget;
       etaRoute = {
         stops: route.stops,
         targetIndex: segment.nextIndex,
@@ -203,13 +205,16 @@ export const DevImuArrival = () => {
       // useNextStation already resolves the next scheduled stop and skips passes.
       leg = {
         fromId: origin.id,
-        toId: target.id,
+        toId: appTarget.id,
         distanceM: null,
         etaSeconds: null,
         missingPairs: [],
       };
     }
-    if (!leg || (leg.toId !== target.id && !leg.toAliases?.includes(target.id)))
+    if (
+      !leg ||
+      (leg.toId !== appTarget.id && !leg.toAliases?.includes(appTarget.id))
+    )
       return;
 
     const context = { origin, target, stations, direction, bound, etaRoute };
@@ -510,7 +515,7 @@ export const DevImuArrival = () => {
     travelsInStoredOrder,
     origin,
     originObservedAt,
-    target,
+    appTarget,
     bound,
     direction,
     stations,

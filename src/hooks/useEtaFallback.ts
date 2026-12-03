@@ -1,7 +1,7 @@
 import { useAtomValue } from 'jotai';
 import { useEffect } from 'react';
 import { type Station, StopCondition } from '~/@types/graphql';
-import { getVisitTimings, type RouteStop } from '~/lib/imuShadow';
+import type { RouteStop } from '~/lib/imuShadow';
 import { isEtaAssistEnabled } from '~/lib/remoteConfig';
 import { store } from '~/store';
 import { etaStopsAtom } from '~/store/atoms/etaFallback';
@@ -24,15 +24,7 @@ const extractStops = (
   retainedVisit?: number[]
 ): EtaFallbackStop[] => {
   const result: EtaFallbackStop[] = [];
-  const timings = retainedVisit
-    ? getVisitTimings(stops, service.visits, (stop, i) =>
-        service.servesStop(
-          stop,
-          i,
-          retainedVisit.includes(i) ? !holiday : holiday
-        )
-      )
-    : service.timings(holiday);
+  const timings = service.timings(holiday, retainedVisit);
   for (const visit of service.visits) {
     const visitHoliday = visit === retainedVisit ? !holiday : holiday;
     const scheduled = visit.filter(

@@ -90,12 +90,21 @@ it.each([
   { recording: true, hasRoute: false },
   { recording: false, hasRoute: true, gap: true },
   { recording: false, hasRoute: true, viaPass: true },
+  { recording: true, hasRoute: true, outgoingOnly: true },
   { recording: false, hasRoute: true, repeatedTarget: true },
   { recording: false, hasRoute: true, heldStop: true },
   { recording: true, hasRoute: true, heldStop: true },
 ])(
   'uses guarded motion in station guidance (recording=$recording, ETA route=$hasRoute)',
-  async ({ recording, hasRoute, gap, heldStop, viaPass, repeatedTarget }) => {
+  async ({
+    recording,
+    hasRoute,
+    gap,
+    heldStop,
+    viaPass,
+    repeatedTarget,
+    outgoingOnly,
+  }) => {
     const stops = [101, 102, 103].map(
       (id) => ({ id, line: { transportType: TransportType.Rail } }) as Station
     );
@@ -111,6 +120,21 @@ it.each([
       cumulativeMinutes: i,
       departureCumulativeMinutes: i,
     }));
+    let storeStations = stops;
+    if (outgoingOnly) {
+      const incoming = { ...stops[1], id: 105, groupId: 102 };
+      stops[1].groupId = 102;
+      mockRoute.stops[1].stationGroupId = 102;
+      mockRoute.stops.splice(1, 0, {
+        stationId: 105,
+        stationGroupId: 102,
+        stopsHere: false,
+        cumulativeMinutes: 1,
+      });
+      mockNextByOrigin.set(101, incoming);
+      // Keep the fixture's three served stops while adding the app's incoming alias.
+      storeStations = [stops[0], incoming, ...stops.slice(1)];
+    }
     const laterTarget = {
       ...stops[1],
       stopCondition: StopCondition.PartialStop,
@@ -139,7 +163,7 @@ it.each([
         ? [laterTarget, ...stops.slice().reverse()]
         : viaPass
           ? [stops[0], pass, ...stops.slice(1)]
-          : stops
+          : storeStations
     );
     store.set(stationAtom, stops[0]);
     store.set(selectedBoundAtom, stops[2]);
@@ -194,6 +218,8 @@ it.each([
         await send('running', 1000);
       }
       expect(store.get(displayArrivedAtom)).toBe(false);
+      if (outgoingOnly)
+        expect(store.get(activeImuDepartureAtom)?.target).toBe(stops[1]);
       if (repeatedTarget) {
         expect(store.get(activeImuDepartureAtom)?.target).toBe(stops[1]);
         return;

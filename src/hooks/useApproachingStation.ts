@@ -14,6 +14,7 @@ import {
   stationsAtom,
 } from '../store/atoms/station';
 import getIsPass from '../utils/isPass';
+import { stationOnObservationDay } from '../utils/stationOnObservationDay';
 import { useLoopLine } from './useLoopLine';
 import { useNextStation } from './useNextStation';
 
@@ -209,14 +210,13 @@ export const useApproachingStation = (): Station | undefined => {
     departedStation?.id,
     departedStation?.groupId
   );
-  if (
+  const resolved =
     candidate &&
     departedStation &&
     direction &&
     !isLoopLine &&
     isBehindDepartedStation(stations, departedStation, candidate, direction)
-  ) {
-    return nextOfDepartedStation;
-  }
-  return candidate;
+      ? nextOfDepartedStation
+      : candidate;
+  return resolved ? stationOnObservationDay(resolved, day) : undefined;
 };

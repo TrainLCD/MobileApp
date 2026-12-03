@@ -1,10 +1,10 @@
 import { atom, type ExtractAtomValue, type Getter } from 'jotai';
 import type { SetStateAction } from 'react';
-import { type Station, StopCondition, TransportType } from '~/@types/graphql';
+import { type Station, TransportType } from '~/@types/graphql';
 import type { Leg, RouteStop } from '~/lib/imuShadow';
 import type { HeaderTransitionState } from '~/models/HeaderTransitionState';
 import getIsPass, { type getTimetableService } from '~/utils/isPass';
-import { memoizeWeak } from '~/utils/memoizeLastCalls';
+import { stationOnObservationDay } from '~/utils/stationOnObservationDay';
 import { sameStop, stationVisitIndices } from '~/utils/stationVisits';
 import type { LineDirection } from '../../models/Bound';
 import {
@@ -123,32 +123,6 @@ export const stationObservationTimeAtom = atom((get) => {
     : undefined;
 });
 
-const asObservedStop = memoizeWeak(
-  (station: Station): Station => ({
-    ...station,
-    stopCondition: StopCondition.All,
-  })
-);
-const asObservedPass = memoizeWeak(
-  (station: Station): Station => ({
-    ...station,
-    stopCondition: StopCondition.Not,
-  })
-);
-export const stationOnObservationDay = (
-  station: Station,
-  timestamp?: number
-) => {
-  if (
-    timestamp == null ||
-    (station.stopCondition !== StopCondition.Holiday &&
-      station.stopCondition !== StopCondition.Weekday)
-  )
-    return station;
-  return getIsPass(station, timestamp)
-    ? asObservedPass(station)
-    : asObservedStop(station);
-};
 export const observedStationAtom = atom((get) => {
   const station = get(stationAtom);
   return station
