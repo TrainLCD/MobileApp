@@ -68,7 +68,8 @@ export const nextScheduledVisit = (
 export const buildLeg = (
   stops: readonly RouteStop[],
   fromIndex: number,
-  getDistance: (a: number, b: number) => number | null
+  getDistance: (a: number, b: number) => number | null,
+  servesStop?: (stop: RouteStop) => boolean
 ): { leg: Leg; nextIndex: number } | null => {
   const from = stops[fromIndex];
   if (from?.stationId == null || from.stopsHere !== true) {
@@ -76,7 +77,11 @@ export const buildLeg = (
   }
   // A through-service or connected route can list both line-specific IDs of a
   // junction. The outgoing row owns the departure ETA and the next track pair.
-  const { departureIndex, nextIndex } = nextScheduledVisit(stops, fromIndex);
+  const { departureIndex, nextIndex } = nextScheduledVisit(
+    stops,
+    fromIndex,
+    servesStop
+  );
   const to = stops[nextIndex];
   if (to?.stationId == null) {
     return null;

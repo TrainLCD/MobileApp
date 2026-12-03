@@ -53,6 +53,7 @@ import {
 } from '~/store/atoms/station';
 import { approachLeadMinutes } from '~/utils/etaFallback';
 import { isCanaryApp } from '~/utils/isDevApp';
+import { servesTimetableStop } from '~/utils/isPass';
 import { monotonicNow } from '~/utils/monotonicNow';
 
 const observeDeparture = (sensorMs: number) => ({
@@ -177,7 +178,12 @@ export const DevImuArrival = () => {
         origin.groupId
       );
       if (startIndex == null) return;
-      const segment = buildLeg(route.stops, startIndex, getTrackDistance);
+      const segment = buildLeg(
+        route.stops,
+        startIndex,
+        getTrackDistance,
+        (stop) => servesTimetableStop(stop, stations)
+      );
       if (!segment) return;
       leg = segment.leg;
       etaRoute = { stops: route.stops, targetIndex: segment.nextIndex };

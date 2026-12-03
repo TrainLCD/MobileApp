@@ -61,6 +61,7 @@ import {
 import { isJapanese } from '~/translation';
 import { getEtaPhaseNow } from '~/utils/etaPhaseNow';
 import { exportImuShadow } from '~/utils/exportImuShadow';
+import { servesTimetableStop } from '~/utils/isPass';
 
 type Subscription = { remove(): void };
 const MAX_DURATION_MS = 30 * 60 * 1000;
@@ -303,7 +304,9 @@ export const ImuShadowPanel = () => {
     if (
       s.stopsHere !== true ||
       s.stationId == null ||
+      !servesTimetableStop(s, stations) ||
       (prev?.stopsHere === true &&
+        servesTimetableStop(prev, stations) &&
         (s.stationId === prev.stationId ||
           (s.stationGroupId != null &&
             s.stationGroupId === prev.stationGroupId)))
@@ -344,7 +347,9 @@ export const ImuShadowPanel = () => {
   };
 
   const initializeLeg = (recording: Recording, index: number): boolean => {
-    const result = buildLeg(recording.stops, index, getTrackDistance);
+    const result = buildLeg(recording.stops, index, getTrackDistance, (stop) =>
+      servesTimetableStop(stop, stations)
+    );
     if (!result) {
       return false;
     }

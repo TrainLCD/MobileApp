@@ -1,5 +1,7 @@
 import { type Station, StopCondition } from '~/@types/graphql';
+import type { RouteStop } from '~/lib/imuShadow';
 import { getIsHoliday } from './isHoliday';
+import { memoizeWeak } from './memoizeLastCalls';
 
 // NOTE: 以前 lodash.memoize で Station オブジェクトを キャッシュキーにしていたが、
 //   1) Station の参照が常に新しくなるため LRU 無しのキャッシュが無限に膨張する
@@ -28,5 +30,22 @@ export const getIsPassFromStopCondition = (
       return false;
   }
 };
+
+const indexTimetableStations = memoizeWeak((stations: Station[]) => {
+  const rows = new Map<number, Station[]>();
+  for (const station of stations) {
+    if (station.id == null) continue;
+    const visits = rows.get(station.id);
+    if (visits) visits.push(station);
+    else rows.set(station.id, [station]);
+  }
+  return rows;
+});
+
+// Only skip a timetable row if every occurrence of its line-specific ID
+// passes today. Cache the route lookup, keeping service-day decisions live.
+export const servesTimetableStop = (stop: RouteStop, stations: Station[]) =>
+  stop.stationId == null ||
+  !indexTimetableStations(stations).get(stop.stationId)?.every(getIsPass);
 
 export default getIsPass;

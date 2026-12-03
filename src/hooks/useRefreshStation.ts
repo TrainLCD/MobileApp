@@ -71,6 +71,7 @@ export const useRefreshStation = (): void => {
   const etaApproachStation = useAtomValue(etaApproachStationAtom);
   const imuArrivalStation = useAtomValue(heldEtaArrivalStationAtom);
   const nearestStation = useNearestStation();
+  const nextAfterNearest = useNextStation(true, nearestStation);
   // 到着圏を取りこぼしたまま通り過ぎた通過駅。現在駅が後方に取り残されたときの自己修復に使う
   const passedStation = usePassedStation();
   const canGoForward = useCanGoForward();
@@ -301,7 +302,12 @@ export const useRefreshStation = (): void => {
       departure &&
       location &&
       !getIsPass(nearestStation) &&
-      store.set(applyGpsRecoveryAtom, nearestStation, location)
+      store.set(
+        applyGpsRecoveryAtom,
+        nearestStation,
+        location,
+        nextAfterNearest
+      )
     )
       return;
 
@@ -344,6 +350,7 @@ export const useRefreshStation = (): void => {
     isApproaching,
     isArrived,
     nearestStation,
+    nextAfterNearest,
     passedStation,
     approachingStation,
     arrival,

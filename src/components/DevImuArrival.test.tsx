@@ -3,7 +3,12 @@ import type { LocationObject } from 'expo-location';
 import type { DeviceMotionMeasurement } from 'expo-sensors';
 import { createStore, Provider } from 'jotai';
 import { AppState, DeviceEventEmitter } from 'react-native';
-import { LineType, type Station, TransportType } from '~/@types/graphql';
+import {
+  LineType,
+  type Station,
+  StopCondition,
+  TransportType,
+} from '~/@types/graphql';
 import type { RouteStop } from '~/lib/imuShadow';
 import { ImuStopTrial, type StopTrialPhase } from '~/lib/imuStopTrial';
 import { rememberTrackDistances } from '~/lib/trackDistances';
@@ -83,11 +88,12 @@ it.each([
   { recording: false, hasRoute: false },
   { recording: true, hasRoute: false },
   { recording: false, hasRoute: true, gap: true },
+  { recording: false, hasRoute: true, viaPass: true },
   { recording: false, hasRoute: true, heldStop: true },
   { recording: true, hasRoute: true, heldStop: true },
 ])(
   'uses guarded motion in station guidance (recording=$recording, ETA route=$hasRoute)',
-  async ({ recording, hasRoute, gap, heldStop }) => {
+  async ({ recording, hasRoute, gap, heldStop, viaPass }) => {
     const stops = [101, 102, 103].map(
       (id) => ({ id, line: { transportType: TransportType.Rail } }) as Station
     );
@@ -103,10 +109,22 @@ it.each([
       cumulativeMinutes: i,
       departureCumulativeMinutes: i,
     }));
+    const pass = { ...stops[0], id: 104, stopCondition: StopCondition.Not };
+    if (viaPass) {
+      mockRoute.stops.splice(1, 0, {
+        stationId: pass.id,
+        stopsHere: true,
+        cumulativeMinutes: 0.5,
+        departureCumulativeMinutes: 0.5,
+      });
+    }
     mockListener = undefined;
     const store = createStore();
     store.set(imuRecordingActiveAtom, recording);
-    store.set(stationsAtom, stops);
+    store.set(
+      stationsAtom,
+      viaPass ? [stops[0], pass, ...stops.slice(1)] : stops
+    );
     store.set(stationAtom, stops[0]);
     store.set(selectedBoundAtom, stops[2]);
     store.set(selectedDirectionAtom, 'INBOUND');

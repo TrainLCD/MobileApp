@@ -71,8 +71,6 @@ export const holdingGpsRecoveryAtom = atom((get) => {
     return false;
   const fix = get(locationAtom);
   if (!fix) return false;
-  if (recovery.holdThroughFixMs != null)
-    return fix.timestamp <= recovery.holdThroughFixMs;
   return wouldUndoGpsRecovery(fix, get(stationsAtom), recovery);
 });
 
@@ -212,18 +210,6 @@ export const showImuDepartureAtom = atom(
     )
       return false;
     set(lastImuArrivalAtom, null);
-    const recovery = get(lastGpsRecoveryAtom);
-    if (recovery && recovery.holdThroughFixMs == null) {
-      // A new leg releases the previous visit for new observations. Re-rendering
-      // on departure must not replay the fix already held at this visit.
-      const heldAt = get(holdingGpsRecoveryAtom)
-        ? get(locationAtom)?.timestamp
-        : null;
-      set(
-        lastGpsRecoveryAtom,
-        heldAt == null ? null : { ...recovery, holdThroughFixMs: heldAt }
-      );
-    }
     set(displayDepartureAtom, {
       leg,
       etaDeparture: previous?.etaDeparture ?? etaDeparture,

@@ -20,12 +20,12 @@ export type RecoveredVisit = {
   stops: readonly RouteStop[];
   index: number;
   arrived: Station;
+  nextStation?: Station;
 };
 
 export const lastGpsRecoveryAtom = atom<
   | (RecoveredVisit & {
       correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
-      holdThroughFixMs?: number;
     })
   | null
 >(null);
@@ -65,6 +65,7 @@ export const wouldUndoGpsRecovery = (
   return nearest.some(
     (station) =>
       !sameStop(station, visit.arrived) &&
+      !(visit.nextStation && sameStop(station, visit.nextStation)) &&
       visit.stops.findIndex((stop) => matchesRouteStop(station, stop)) <
         visit.index
   );

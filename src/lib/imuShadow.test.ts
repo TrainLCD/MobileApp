@@ -52,6 +52,21 @@ describe('IMU shadow route legs', () => {
       missingPairs: [],
     });
   });
+  test('uses all track pairs and elapsed time across a service-day pass', () => {
+    const weekday = stops.map((stop) => ({ ...stop, stopsHere: true }));
+    expect(
+      buildLeg(weekday, 0, distance, (stop) => stop.stationId !== 2)
+    ).toEqual({
+      nextIndex: 2,
+      leg: {
+        fromId: 1,
+        toId: 3,
+        distanceM: 1000,
+        etaSeconds: 120,
+        missingPairs: [],
+      },
+    });
+  });
   test('uses the reverse route and unordered distance pairs', () => {
     const reverse = [...stops].reverse();
     expect(buildLeg(reverse, 0, distance)?.leg.distanceM).toBe(1000);
