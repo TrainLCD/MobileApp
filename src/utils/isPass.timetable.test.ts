@@ -1,6 +1,7 @@
 import { StopCondition } from '~/@types/graphql';
 import { buildLeg, findImuOriginIndex } from '~/lib/imuShadow';
 import { createStation, createStationNumber } from '~/utils/test/factories';
+import { alignTrainRouteSegments } from './currentLineGroupStations';
 import dropEitherJunctionStation from './dropJunctionStation';
 import { isBeyondEtaProgress } from './etaProgressBound';
 import { getTimetableService } from './isPass';
@@ -237,9 +238,20 @@ it.each([true, false])(
     }));
     const stored = forward ? stations : stations.slice().reverse();
     const service = getTimetableService(stops, stored, forward);
+    // Simulation and line boards share the condensed display list. ETA and
+    // motion calculations use both timetable stops independently of that list.
+    const displayed = dropEitherJunctionStation(
+      stored,
+      forward ? 'INBOUND' : 'OUTBOUND'
+    );
+    expect(displayed.filter((s) => s.groupId === 2700206)).toHaveLength(1);
+    const walkOrder = forward ? displayed : displayed.slice().reverse();
     expect(
-      dropEitherJunctionStation(stored, forward ? 'INBOUND' : 'OUTBOUND')
-    ).toEqual(stored);
+      alignTrainRouteSegments(
+        stations.map((station) => ({ station })),
+        walkOrder
+      )
+    ).toHaveLength(walkOrder.length);
     expect(service.visits).toEqual([[0], [1], [2]]);
     expect(service.observedOriginIndex(stations[1])).toBe(1);
     expect(buildLeg(stops, 1, () => 800, service)?.leg).toEqual({
