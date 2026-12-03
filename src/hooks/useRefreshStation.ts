@@ -198,7 +198,10 @@ export const useRefreshStation = (): void => {
 
   useEffect(() => {
     const gpsAvailable =
-      canGoForward && !holdingImuProgress && !store.get(holdingImuProgressAtom);
+      canGoForward &&
+      location === store.get(locationAtom) &&
+      !holdingImuProgress &&
+      !store.get(holdingImuProgressAtom);
     const approach =
       etaApproachStation ??
       (gpsAvailable &&
@@ -228,6 +231,7 @@ export const useRefreshStation = (): void => {
     }
   }, [
     canGoForward,
+    location,
     etaApproachStation,
     imuArrivalStation,
     holdingImuProgress,
@@ -276,6 +280,7 @@ export const useRefreshStation = (): void => {
   useEffect(() => {
     if (
       !nearestStation ||
+      location !== store.get(locationAtom) ||
       holdingImuProgress ||
       store.get(holdingImuProgressAtom)
     ) {
@@ -296,7 +301,6 @@ export const useRefreshStation = (): void => {
       departure?.etaDeparture &&
       !departure.etaApproaching &&
       location &&
-      location === store.get(locationAtom) &&
       location.timestamp > departure.etaDeparture.observedAtMs &&
       Date.now() - location.timestamp <= LOCATION_TIME_INTERVAL &&
       isApproaching &&
@@ -315,7 +319,7 @@ export const useRefreshStation = (): void => {
       lastArrivedStationIdRef.current = nearestStation.id ?? null;
     }
     const observedStation = isArrived ? nearestStation : passedStation;
-    if (observedStation && location && location === store.get(locationAtom))
+    if (observedStation && location)
       store.set(
         observeStationVisitAtom,
         observedStation,

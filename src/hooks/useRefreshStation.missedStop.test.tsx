@@ -713,3 +713,35 @@ it('日曜の接近測位が月曜に届いても案内と読み上げの状態�
   );
   expect(result.current).toEqual([2, 'ARRIVING']);
 });
+
+it('後続駅の到着時刻だけが再取得で変わった場合も、新しい時刻まで復帰を待つ', () => {
+  const { store, receive, departureTime, kasugacho, nerima } = setup();
+  const departure = store.get(activeImuDepartureAtom);
+  if (!departure?.etaRoute) throw new Error('Expected an active timetable');
+  const { stops: originalStops, targetIndex } = departure.etaRoute;
+  const stops = originalStops.map((s) =>
+    s.stationId === nerima.id
+      ? {
+          ...s,
+          cumulativeMinutes: 280 / 60,
+          departureCumulativeMinutes: 280 / 60,
+        }
+      : s
+  );
+  act(() => {
+    expect(
+      store.set(showImuDepartureAtom, {
+        ...departure,
+        etaRoute: {
+          stops,
+          targetIndex,
+          service: getTimetableService(stops, departure.stations, false),
+        },
+      })
+    ).toBe(true);
+  });
+  receive(35.00168, 1414, departureTime + 230_000);
+  expect(store.get(stationAtom)).toBe(kasugacho);
+  receive(35.00168, 1414, departureTime + 280_000);
+  expect(store.get(stationAtom)).toBe(nerima);
+});

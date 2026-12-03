@@ -294,7 +294,10 @@ export const showImuDepartureAtom = atom(
         : null;
     if (
       previous &&
-      (!etaDeparture || previous.leg.etaSeconds === leg.etaSeconds)
+      (!etaDeparture ||
+        (previous.leg.etaSeconds === leg.etaSeconds &&
+          previous.etaRoute?.service === etaRoute?.service &&
+          previous.etaRoute?.targetIndex === etaRoute?.targetIndex))
     )
       return false;
     set(lastImuArrivalAtom, null);

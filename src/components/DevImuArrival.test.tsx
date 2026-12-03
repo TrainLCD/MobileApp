@@ -44,7 +44,7 @@ let mockTarget = { id: 2, line: { lineType: LineType.Subway } } as Station;
 let mockNextByOrigin: Map<number, Station> | null = null;
 let mockHasRoute = true;
 let mockTravelsInStoredOrder = true;
-const mockRoute: { stops: RouteStop[] } = {
+let mockRoute: { stops: RouteStop[] } = {
   stops: [
     { stationId: 1, stopsHere: true },
     { stationId: 2, stopsHere: true },
@@ -99,6 +99,7 @@ it.each([
   { recording: false, hasRoute: true, viaPass: true },
   { recording: true, hasRoute: true, outgoingOnly: true },
   { recording: false, hasRoute: true, toyama: true },
+  { recording: false, hasRoute: true, refreshFollowing: true },
   { recording: false, hasRoute: true, repeatedTarget: true },
   { recording: false, hasRoute: true, heldStop: true },
   { recording: true, hasRoute: true, heldStop: true },
@@ -113,7 +114,9 @@ it.each([
     repeatedTarget,
     outgoingOnly,
     toyama,
+    refreshFollowing,
   }) => {
+    if (refreshFollowing) jest.replaceProperty(appVariant, 'isCanaryApp', true);
     if (toyama)
       jest
         .mocked(useNextStation)
@@ -245,6 +248,26 @@ it.each([
         await send('running', 1000);
       }
       expect(store.get(displayArrivedAtom)).toBe(false);
+      if (refreshFollowing) {
+        const previousDeparture = store.get(activeImuDepartureAtom);
+        expect(previousDeparture?.etaDeparture).toBeDefined();
+        mockRoute = {
+          stops: mockRoute.stops.map((row, i) =>
+            i === 2
+              ? { ...row, cumulativeMinutes: 6, departureCumulativeMinutes: 6 }
+              : row
+          ),
+        };
+        view.rerender(
+          <Provider store={store}>
+            <DevImuArrival />
+          </Provider>
+        );
+        const refreshed = store.get(activeImuDepartureAtom);
+        expect(refreshed?.etaRoute?.stops).toBe(mockRoute.stops);
+        expect(refreshed?.etaDeparture).toBe(previousDeparture?.etaDeparture);
+        return;
+      }
       if (outgoingOnly)
         expect(store.get(activeImuDepartureAtom)?.target).toBe(stops[1]);
       if (repeatedTarget) {

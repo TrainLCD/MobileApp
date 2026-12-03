@@ -276,7 +276,8 @@ export const DevImuArrival = () => {
       (ride.target == null ||
         (isCanaryApp &&
           leg.etaSeconds != null &&
-          displayedLeg.current?.etaSeconds !== leg.etaSeconds))
+          (displayedLeg.current?.etaSeconds !== leg.etaSeconds ||
+            store.get(activeImuDepartureAtom)?.leg === displayedLeg.current)))
     )
       showDeparture();
     ride.target = target;
