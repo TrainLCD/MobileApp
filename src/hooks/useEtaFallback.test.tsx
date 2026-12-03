@@ -225,6 +225,36 @@ describe('useEtaFallback / getEtaPhaseNow', () => {
     });
   });
 
+  it('乗換先ホームの到着を観測したら乗換の徒歩時間を再度加えない', () => {
+    mockRoute({
+      stops: [
+        STOPS[0],
+        routeStop(2, 2, 2),
+        { ...routeStop(20, 5, 6), stationGroupId: 2 },
+        routeStop(3, 10, 11),
+      ],
+    });
+    store.set(stationsAtom, [
+      STATIONS[0],
+      STATIONS[1],
+      createStation(20, { groupId: 2 }),
+      STATIONS[2],
+    ]);
+    renderHook(() => useEtaFallback(), { wrapper });
+    expect(getEtaStopsAt(T0)).toHaveLength(3);
+    for (const [id, phase] of [
+      [2, 'DWELLING'],
+      [20, 'RUNNING'],
+    ] as const) {
+      store.set(etaAnchorAtom, {
+        stationId: id,
+        kind: 'AT_STATION',
+        observedAtMs: T0,
+      });
+      expect(getEtaPhaseNow(T0 + 61_000)?.kind).toBe(phase);
+    }
+  });
+
   it('日曜に停車した駅から月曜に発車しても、当日の次駅と測位の進行上限を求める', () => {
     const stations = [1, 2, 3, 4, 5, 6].map((id) =>
       createStation(id, {

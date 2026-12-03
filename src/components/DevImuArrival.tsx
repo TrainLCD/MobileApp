@@ -77,7 +77,8 @@ export const DevImuArrival = () => {
   const store = useStore();
   const origin = useAtomValue(stationAtom);
   const originObservedAt = useAtomValue(stationObservationTimeAtom);
-  const appTarget = useNextStation(true, origin ?? undefined);
+  // The displayed stop list can combine separately numbered stations in one group.
+  const appTarget = useNextStation(true, origin ?? undefined, undefined, true);
   const stations = useAtomValue(stationsAtom);
   const direction = useAtomValue(selectedDirectionAtom);
   const bound = useAtomValue(selectedBoundAtom);

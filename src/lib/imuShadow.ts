@@ -58,13 +58,19 @@ export const getVisitTimings = (
   let skippedMinutes = 0;
   for (const visit of visits) {
     let arrival: number | undefined;
+    let servedArrival: number | undefined;
     let departure: number | undefined;
     for (const i of visit) {
       const row = stops[i];
-      if (row.cumulativeMinutes != null) arrival ??= row.cumulativeMinutes;
+      if (row.cumulativeMinutes != null) {
+        arrival ??= row.cumulativeMinutes;
+        if (row.stopsHere && (servesStop?.(row, i) ?? true))
+          servedArrival ??= row.cumulativeMinutes;
+      }
       if (row.departureCumulativeMinutes != null)
         departure = row.departureCumulativeMinutes;
     }
+    arrival = servedArrival ?? arrival;
     const times = {
       cumulativeMinutes: arrival == null ? null : arrival - skippedMinutes,
       departureCumulativeMinutes:

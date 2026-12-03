@@ -11,6 +11,8 @@ import { uniqueVisitIndex } from './stationVisits';
 export type EtaFallbackStop = {
   stationId: number;
   aliases?: number[];
+  /** Time from the first served platform to the observed boarding platform (minutes). */
+  arrivalOffsetById?: Record<number, number>;
   /** Index of the platform in the selected station list, including return visits. */
   routeIndex?: number;
   /** from駅基準の累積到着分(絶対値) */
@@ -111,7 +113,8 @@ export const estimateEtaPosition = (
   const base =
     anchor.kind === 'DEPARTED'
       ? anchorStop.departureCumulativeMinutes
-      : anchorStop.cumulativeMinutes;
+      : anchorStop.cumulativeMinutes +
+        (anchorStop.arrivalOffsetById?.[anchor.stationId] ?? 0);
   const scanStart = anchor.kind === 'DEPARTED' ? i0 + 1 : i0;
 
   // 現在の仮想累積分(基準分 + アンカー観測からの経過分)。
@@ -131,7 +134,7 @@ export const estimateEtaPosition = (
     if (anchor.kind === 'AT_STATION' && i === i0) {
       const effDep = Math.max(
         stop.departureCumulativeMinutes,
-        arr + minDwellMin
+        base + minDwellMin
       );
       if (m < effDep) {
         return position(

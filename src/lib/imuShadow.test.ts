@@ -96,6 +96,28 @@ describe('IMU shadow route legs', () => {
         ?.leg.etaSeconds
     ).toBe(120);
   });
+  test('uses Matsuda arrival after passing Shin-Matsuda in the same group', () => {
+    const stops = [
+      { stationId: 2500139, stopsHere: true, departureCumulativeMinutes: 1 },
+      {
+        stationId: 2500141,
+        stationGroupId: 1150505,
+        stopsHere: false,
+        cumulativeMinutes: 10,
+      },
+      {
+        stationId: 1150505,
+        stationGroupId: 1150505,
+        stopsHere: true,
+        cumulativeMinutes: 12,
+        departureCumulativeMinutes: 13,
+      },
+    ];
+    expect(buildLeg(stops, 0, () => 1000)?.leg).toMatchObject({
+      toId: 1150505,
+      etaSeconds: 660,
+    });
+  });
   test('uses the reverse route and unordered distance pairs', () => {
     const reverse = [...stops].reverse();
     expect(buildLeg(reverse, 0, distance)?.leg.distanceM).toBe(1000);

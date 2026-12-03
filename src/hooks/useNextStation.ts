@@ -86,7 +86,8 @@ const computeNextStation = memoizeLastCalls(
 export const useNextStation = (
   ignorePass = true,
   originStation?: Station,
-  observedAt?: number
+  observedAt?: number,
+  keepDistinctStops = false
 ): Station | undefined => {
   const stationsFromState = useAtomValue(stationsAtom);
   const selectedDirection = useAtomValue(selectedDirectionAtom);
@@ -99,7 +100,8 @@ export const useNextStation = (
   // 全インスタンスが同一の配列参照を共有する
   const stations = dropEitherJunctionStation(
     stationsFromState,
-    selectedDirection
+    selectedDirection,
+    keepDistinctStops
   );
   const isInbound = selectedDirection === 'INBOUND';
   const reversedStations = isInbound ? null : reverseStations(stations);

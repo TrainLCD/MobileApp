@@ -9,6 +9,7 @@ import {
   StopCondition,
   TransportType,
 } from '~/@types/graphql';
+import { useNextStation } from '~/hooks/useNextStation';
 import type { RouteStop } from '~/lib/imuShadow';
 import { ImuStopTrial, type StopTrialPhase } from '~/lib/imuStopTrial';
 import { rememberTrackDistances } from '~/lib/trackDistances';
@@ -36,11 +37,13 @@ import stationState, {
   stationsAtom,
 } from '~/store/atoms/station';
 import * as appVariant from '~/utils/isDevApp';
+import { createStation, createStationNumber } from '~/utils/test/factories';
 import { DevImuArrival } from './DevImuArrival';
 
 let mockTarget = { id: 2, line: { lineType: LineType.Subway } } as Station;
 let mockNextByOrigin: Map<number, Station> | null = null;
 let mockHasRoute = true;
+let mockTravelsInStoredOrder = true;
 const mockRoute: { stops: RouteStop[] } = {
   stops: [
     { stationId: 1, stopsHere: true },
@@ -50,13 +53,11 @@ const mockRoute: { stops: RouteStop[] } = {
 let mockListener: ((data: DeviceMotionMeasurement) => void) | undefined;
 const mockRemove = jest.fn();
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
-jest.mock('~/hooks/useNextStation', () => ({
-  useNextStation: (_ignorePass: boolean, origin?: Station) =>
-    mockNextByOrigin ? mockNextByOrigin.get(origin?.id ?? -1) : mockTarget,
-}));
+jest.mock('~/hooks/useNextStation', () => ({ useNextStation: jest.fn() }));
 jest.mock('~/hooks/useEstimateArrivalTimesRoute', () => ({
   useEstimateArrivalTimesRoute: () => ({
     route: mockHasRoute ? mockRoute : null,
+    travelsInStoredOrder: mockTravelsInStoredOrder,
   }),
 }));
 jest.mock('~/lib/imuShadowSensor', () => ({
@@ -74,8 +75,14 @@ jest.mock('~/lib/imuShadowSensor', () => ({
 }));
 
 beforeEach(() => {
+  jest
+    .mocked(useNextStation)
+    .mockImplementation((_ignorePass, origin) =>
+      mockNextByOrigin ? mockNextByOrigin.get(origin?.id ?? -1) : mockTarget
+    );
   mockNextByOrigin = null;
   mockHasRoute = true;
+  mockTravelsInStoredOrder = true;
   jest
     .spyOn(AppState, 'addEventListener')
     .mockImplementation((event, listener) =>
@@ -91,6 +98,7 @@ it.each([
   { recording: false, hasRoute: true, gap: true },
   { recording: false, hasRoute: true, viaPass: true },
   { recording: true, hasRoute: true, outgoingOnly: true },
+  { recording: false, hasRoute: true, toyama: true },
   { recording: false, hasRoute: true, repeatedTarget: true },
   { recording: false, hasRoute: true, heldStop: true },
   { recording: true, hasRoute: true, heldStop: true },
@@ -104,18 +112,37 @@ it.each([
     viaPass,
     repeatedTarget,
     outgoingOnly,
+    toyama,
   }) => {
-    const stops = [101, 102, 103].map(
-      (id) => ({ id, line: { transportType: TransportType.Rail } }) as Station
-    );
+    if (toyama)
+      jest
+        .mocked(useNextStation)
+        .mockImplementation(
+          jest.requireActual('~/hooks/useNextStation').useNextStation
+        );
+    const stops = toyama
+      ? [9942211, 9942214, 9942212].map((id, i) =>
+          createStation(id, {
+            name: ['電鉄富山駅・エスタ前', '富山駅', '新富町'][i],
+            groupId: i < 2 ? 100916 : 9941314,
+            line: { id: 99422, transportType: TransportType.Rail },
+            stationNumbers: [createStationNumber('C', String(14 + i))],
+          })
+        )
+      : [101, 102, 103].map(
+          (id) =>
+            ({ id, line: { transportType: TransportType.Rail } }) as Station
+        );
     mockNextByOrigin = new Map([
       [101, stops[1]],
       [102, stops[2]],
     ]);
     mockHasRoute = hasRoute;
+    mockTravelsInStoredOrder = !repeatedTarget;
     const previousStops = mockRoute.stops;
     mockRoute.stops = stops.map((s, i) => ({
       stationId: s.id,
+      stationGroupId: s.groupId,
       stopsHere: true,
       cumulativeMinutes: i,
       departureCumulativeMinutes: i,

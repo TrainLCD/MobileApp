@@ -254,9 +254,11 @@ export const getTimetableService = memoizeLastCalls(
       visits: etaVisits,
       stationAt,
       platformRowAt,
-      servedIdsAt: (index: number) =>
+      servedIdsAt: (index: number, holiday?: boolean) =>
         candidates[index]?.flatMap((row) =>
-          getIsPass(stations[row]) ? [] : (stations[row].id ?? [])
+          getIsPassFromStopCondition(stations[row].stopCondition, holiday)
+            ? []
+            : (stations[row].id ?? [])
         ) ?? [],
       indexOfStation,
       matchesAt,

@@ -53,11 +53,32 @@ const extractStops = (
     const ids = new Set(
       visit.flatMap((i) => service.platformIds[i] ?? stops[i].stationId ?? [])
     );
+    // A connected route includes the transfer walk between the two arrivals.
+    // The clock starts at the platform actually observed by GPS.
+    const offsets: Record<number, number> = {};
+    if (scheduled.length > 1) {
+      const firstArrival = scheduled
+        .map((i) => stops[i].cumulativeMinutes)
+        .find((time) => time != null);
+      if (firstArrival != null) {
+        for (const id of ids) {
+          const row =
+            scheduled.find((i) => stops[i].stationId === id) ??
+            scheduled.find((i) =>
+              service.servedIdsAt(i, visitHoliday).includes(id)
+            );
+          const arrival = row == null ? null : stops[row].cumulativeMinutes;
+          if (arrival != null && arrival > firstArrival)
+            offsets[id] = arrival - firstArrival;
+        }
+      }
+    }
     ids.delete(stationId);
     result.push({
       stationId,
       ...(platformId != null ? { routeIndex } : {}),
       ...(ids.size ? { aliases: [...ids] } : {}),
+      ...(Object.keys(offsets).length ? { arrivalOffsetById: offsets } : {}),
       cumulativeMinutes,
       departureCumulativeMinutes,
     });
