@@ -106,7 +106,18 @@ const isAccuracyStable = (history: number[]): boolean => {
   return stddev / mean < MAX_STABLE_CV;
 };
 
-export const locationAtom = atom<Location.LocationObject | null>(null);
+const currentFixAtom = atom<Location.LocationObject | null>(null);
+export const previousFixAtom = atom<Location.LocationObject | null>(null);
+export const locationAtom = atom(
+  (get) => get(currentFixAtom),
+  (get, set, update: React.SetStateAction<Location.LocationObject | null>) => {
+    const current = get(currentFixAtom);
+    const next = typeof update === 'function' ? update(current) : update;
+    if (current === next) return;
+    set(previousFixAtom, next ? current : null);
+    set(currentFixAtom, next);
+  }
+);
 // MAX_PERMIT_ACCURACYフィルタで棄却される測位も含めた、継続測位の生の値。
 // handleTrackingLocation経由でwatch/background双方が更新し、DevOverlayの診断表示で
 // 「フィルタで棄却された精度」も確認できるようにする。

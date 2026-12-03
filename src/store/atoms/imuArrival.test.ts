@@ -165,6 +165,7 @@ describe('recovery from coarse fixes during an ETA leg', () => {
     store.set(selectedBoundAtom, later);
     const etaRoute = {
       stops: visits.map((id) => ({
+        cumulativeMinutes: Math.abs(id),
         stationId: Math.abs(id),
         stationGroupId: Math.abs(id) === 30 ? 3 : Math.abs(id),
         stopsHere: id > 0,
@@ -198,6 +199,22 @@ describe('recovery from coarse fixes during an ETA leg', () => {
       store.set(locationAtom, location(lat, 366, now + elapsed));
       expect(store.get(holdingImuProgressAtom)).toBe(held);
     }
+  });
+
+  it('recovers a missed stop only after two later arrival-zone fixes past the following ETA', () => {
+    const { store, now, context } = depart(true);
+    // The following stop is 700 m beyond the target. Both are inside a 1414 m fix.
+    context.stations[2].latitude = 35.0263;
+    const observe = (latitude: number, elapsed: number, held: boolean) => {
+      store.set(locationAtom, location(latitude, 1414, now + elapsed));
+      expect(store.get(holdingImuProgressAtom)).toBe(held);
+    };
+    observe(35.0263, 110_000, true);
+    observe(35.0263, 120_000, true);
+    observe(35.022, 130_000, true);
+    observe(35.0263, 140_000, true);
+    observe(35.0263, 140_001, true);
+    observe(35.0263, 160_000, false);
   });
 
   it.each([

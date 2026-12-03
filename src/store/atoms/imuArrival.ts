@@ -3,8 +3,11 @@ import getDistance from 'geolib/es/getDistance';
 import { atom, type ExtractAtomValue, type Getter } from 'jotai';
 import type { Station } from '~/@types/graphql';
 import { LOCATION_TIME_INTERVAL } from '~/constants/location';
-import { BAD_ACCURACY_THRESHOLD } from '~/constants/threshold';
-import { locationAtom } from './location';
+import {
+  ARRIVED_MAX_THRESHOLD,
+  BAD_ACCURACY_THRESHOLD,
+} from '~/constants/threshold';
+import { locationAtom, previousFixAtom } from './location';
 import { manualStationCorrectionAtom } from './manualStationCorrection';
 import { autoModeEnabledAtom, stationForHeaderAtom } from './navigation';
 import {
@@ -86,18 +89,118 @@ const holdCoarseFix = (
 };
 
 type Departure = NonNullable<ExtractAtomValue<typeof activeImuDepartureAtom>>;
+// Recover one missed stop only when two fixes independently put the train in
+// the following scheduled stop's arrival zone after its own predicted arrival.
+const confirmsFollowingStop = (
+  departure: Departure,
+  previous: LocationObject | null,
+  current: LocationObject
+) => {
+  const { etaRoute, etaDeparture, leg, stations, origin } = departure;
+  if (
+    !previous ||
+    !etaRoute ||
+    !etaDeparture ||
+    leg.etaSeconds == null ||
+    current.timestamp - previous.timestamp < LOCATION_TIME_INTERVAL
+  )
+    return false;
+  const { stops, targetIndex } = etaRoute;
+  const target = stops[targetIndex];
+  const following = stops.find(
+    (stop, i) =>
+      i > targetIndex &&
+      stop.stopsHere &&
+      stop.stationId !== target.stationId &&
+      !(
+        target.stationGroupId != null &&
+        stop.stationGroupId === target.stationGroupId
+      )
+  );
+  if (
+    following?.stationId == null ||
+    target.cumulativeMinutes == null ||
+    following.cumulativeMinutes == null
+  )
+    return false;
+  const minutes = following.cumulativeMinutes - target.cumulativeMinutes;
+  if (
+    !Number.isFinite(minutes) ||
+    minutes <= 0 ||
+    previous.timestamp <
+      etaDeparture.observedAtMs + (leg.etaSeconds + minutes * 60) * 1000
+  )
+    return false;
+  const matchesFollowing = (s: {
+    stationId?: number | null;
+    stationGroupId?: number | null;
+  }) =>
+    s.stationId === following.stationId ||
+    (following.stationGroupId != null &&
+      s.stationGroupId === following.stationGroupId);
+  // Separate visits to the same platform cannot be distinguished spatially.
+  const first = stops.findIndex(matchesFollowing);
+  if (
+    first <= targetIndex ||
+    stops
+      .slice(first + 1)
+      .some(
+        (s, i) => matchesFollowing(s) && !matchesFollowing(stops[first + i])
+      )
+  )
+    return false;
+  return [previous, current].every((fix) => {
+    const accuracy = fix.coords?.accuracy;
+    if (
+      accuracy == null ||
+      !Number.isFinite(accuracy) ||
+      accuracy <= 0 ||
+      origin.latitude == null ||
+      origin.longitude == null ||
+      getDistance(fix.coords, {
+        latitude: origin.latitude,
+        longitude: origin.longitude,
+      }) <= accuracy
+    )
+      return false;
+    let found = false;
+    for (const station of stations) {
+      if (station.latitude == null || station.longitude == null) return false;
+      if (
+        getDistance(fix.coords, {
+          latitude: station.latitude,
+          longitude: station.longitude,
+        }) > ARRIVED_MAX_THRESHOLD
+      )
+        continue;
+      if (
+        !matchesFollowing({
+          stationId: station.id,
+          stationGroupId: station.groupId,
+        })
+      )
+        return false;
+      found = true;
+    }
+    return found;
+  });
+};
+
 const holdFixAfterDeparture = (
   fix: LocationObject | null,
-  departure: Departure
+  departure: Departure,
+  previous: LocationObject | null
 ) => {
   const eta = departure.etaDeparture;
   if (!eta) return false;
   if (!fix || fix.timestamp <= eta.observedAtMs) return true;
   const seconds = departure.leg.etaSeconds;
-  return holdCoarseFix(
-    fix,
-    departure,
-    seconds != null && fix.timestamp >= eta.observedAtMs + seconds * 1000
+  return (
+    holdCoarseFix(
+      fix,
+      departure,
+      seconds != null && fix.timestamp >= eta.observedAtMs + seconds * 1000
+    ) && !confirmsFollowingStop(departure, previous, fix)
   );
 };
 
@@ -130,7 +233,8 @@ export const holdingImuProgressAtom = atom((get) => {
   if (!departure) return false;
   const fix = get(locationAtom);
   return (
-    coversBothStops(fix, departure) || holdFixAfterDeparture(fix, departure)
+    coversBothStops(fix, departure) ||
+    holdFixAfterDeparture(fix, departure, get(previousFixAtom))
   );
 });
 
@@ -154,7 +258,9 @@ const mayUseImu = (
     (fix &&
       atMs - fix.timestamp <= LOCATION_TIME_INTERVAL &&
       !coversBothStops(fix, ctx) &&
-      !(departure && holdFixAfterDeparture(fix, departure)))
+      !(
+        departure && holdFixAfterDeparture(fix, departure, get(previousFixAtom))
+      ))
   );
 };
 
