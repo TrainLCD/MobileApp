@@ -479,8 +479,11 @@ it.each([
         store.set(backgroundTrialHandoffAtom, null);
       });
       expect(store.get(displayArrivedAtom)).toBe(false);
+      // The fix is observed after departure, even on a fast test runner.
+      const fixTime = Date.now() + 1;
+      jest.spyOn(Date, 'now').mockReturnValue(fixTime);
       const fix = {
-        timestamp: Date.now(),
+        timestamp: fixTime,
         coords: {
           latitude: atTarget ? intermediate.latitude : origin.latitude,
           longitude: atTarget ? intermediate.longitude : origin.longitude,
@@ -858,16 +861,16 @@ describe('Canary ETA for a single rail leg', () => {
     }
   );
 
-  it.each([imuMagneticGuidanceAtom, imuShadowEnabledAtom])(
-    'enables production ETA with either IMU experiment',
-    (setting) => {
+  it.each([false, true])(
+    'uses the shadow setting for ETA when magnetic guidance is on: %s',
+    (shadowEnabled) => {
       jest.replaceProperty(appVariant, 'isCanaryApp', false);
-      const { store, send } = start(false);
-      act(() => store.set(setting, true));
+      const { store, send } = start(shadowEnabled);
+      act(() => store.set(imuMagneticGuidanceAtom, true));
       send('running', 1000);
       advance(72_000);
-      expect(store.get(imuEtaTargetAtom)).toBe(target);
-      expect(store.get(displayApproachingAtom)).toBe(true);
+      expect(store.get(imuEtaTargetAtom)).toBe(shadowEnabled ? target : null);
+      expect(store.get(displayApproachingAtom)).toBe(shadowEnabled);
     }
   );
 

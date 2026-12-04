@@ -79,10 +79,7 @@ import { storage } from '~/lib/storage';
 import { getLineSymbolImage } from '~/lineSymbolImage';
 import { APP_THEME } from '~/models/Theme';
 import { portraitModeEnabledAtom } from '~/store/atoms/display';
-import {
-  imuMagneticGuidanceAtom,
-  imuShadowEnabledAtom,
-} from '~/store/atoms/imuShadow';
+import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import lineState from '~/store/atoms/line';
 import { rideLogEnabledAtom } from '~/store/atoms/rideLog';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
@@ -237,7 +234,6 @@ const FxServicePatternMismatch: React.FC = () => {
 
 const MainScreenEffects: React.FC = () => {
   const shadowEnabled = useAtomValue(imuShadowEnabledAtom);
-  const magneticGuidance = useAtomValue(imuMagneticGuidanceAtom);
   const servicePatternDetectionEnabled = useAtomValue(
     servicePatternDetectionEnabledAtom
   );
@@ -251,7 +247,7 @@ const MainScreenEffects: React.FC = () => {
       <FxTransitionHeaderState />
       <FxRefreshLeftStations />
       <FxRefreshStation />
-      {(isDevApp || magneticGuidance || shadowEnabled) &&
+      {shadowEnabled &&
         !isClip() &&
         (Platform.OS === 'ios' || Platform.OS === 'android') && (
           <DevImuArrival />
