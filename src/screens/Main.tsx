@@ -26,7 +26,7 @@ import {
   type TrainType,
 } from '~/@types/graphql';
 import AndroidPictureInPictureView from '~/components/AndroidPictureInPictureView';
-import { DevImuArrival } from '~/components/DevImuArrival';
+import { EnabledImuArrival } from '~/components/DevImuArrival';
 import DevOverlay from '~/components/DevOverlay';
 import { FxTTS } from '~/components/FxTTS';
 import Header from '~/components/Header';
@@ -233,7 +233,6 @@ const FxServicePatternMismatch: React.FC = () => {
 };
 
 const MainScreenEffects: React.FC = () => {
-  const shadowEnabled = useAtomValue(imuShadowEnabledAtom);
   const servicePatternDetectionEnabled = useAtomValue(
     servicePatternDetectionEnabledAtom
   );
@@ -247,11 +246,9 @@ const MainScreenEffects: React.FC = () => {
       <FxTransitionHeaderState />
       <FxRefreshLeftStations />
       <FxRefreshStation />
-      {shadowEnabled &&
-        !isClip() &&
-        (Platform.OS === 'ios' || Platform.OS === 'android') && (
-          <DevImuArrival />
-        )}
+      {!isClip() && (Platform.OS === 'ios' || Platform.OS === 'android') && (
+        <EnabledImuArrival />
+      )}
       {servicePatternDetectionEnabled && <FxServicePatternMismatch />}
       <FxEtaAnchor />
       <FxEtaFallback />

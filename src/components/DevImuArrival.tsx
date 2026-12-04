@@ -71,6 +71,11 @@ const observeDeparture = (sensorMs: number) => ({
   clockMs: monotonicNow(),
 });
 
+export const EnabledImuArrival = () => {
+  const enabled = useAtomValue(imuShadowEnabledAtom);
+  return enabled ? <DevImuArrival /> : null;
+};
+
 export const DevImuArrival = () => {
   const nativeMotion = useMemo(
     () =>

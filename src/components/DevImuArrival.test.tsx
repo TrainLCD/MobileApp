@@ -42,7 +42,7 @@ import stationState, {
 import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
 import * as appVariant from '~/utils/isDevApp';
 import { createStation, createStationNumber } from '~/utils/test/factories';
-import { DevImuArrival } from './DevImuArrival';
+import { DevImuArrival, EnabledImuArrival } from './DevImuArrival';
 
 let mockTarget = { id: 2, line: { lineType: LineType.Subway } } as Station;
 let mockNextByOrigin: Map<number, Station> | null = null;
@@ -93,6 +93,25 @@ beforeEach(() => {
       DeviceEventEmitter.addListener(event, listener)
     );
 });
+
+it.each([false, true])(
+  'mounts ride motion effects only after opt-in (canary: %s)',
+  (canary) => {
+    jest.replaceProperty(appVariant, 'isCanaryApp', canary);
+    const store = createStore();
+    store.set(imuShadowEnabledAtom, false);
+    store.set(imuMagneticGuidanceAtom, true);
+    jest.mocked(useNextStation).mockClear();
+    render(
+      <Provider store={store}>
+        <EnabledImuArrival />
+      </Provider>
+    );
+    expect(useNextStation).not.toHaveBeenCalled();
+    act(() => store.set(imuShadowEnabledAtom, true));
+    expect(useNextStation).toHaveBeenCalled();
+  }
+);
 
 it.each([
   { recording: false, hasRoute: true },
