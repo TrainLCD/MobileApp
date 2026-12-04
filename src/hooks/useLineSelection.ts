@@ -15,7 +15,7 @@ import {
 } from '~/lib/graphql/queries';
 import type { SavedRoute, SavedRouteLeg } from '~/models/SavedRoute';
 import { findNearestByCoord } from '~/utils/findNearestByCoord';
-import { isBusLine } from '~/utils/line';
+import { getInitialLineTrainType } from '~/utils/initialLineTrainType';
 import { concatLegStations } from '~/utils/routeSearch';
 import { beginSelection, isLatestSelection } from '~/utils/selectionGeneration';
 import {
@@ -169,18 +169,11 @@ export const useLineSelection = (): UseLineSelectionResult => {
       if (fetchedTrainTypesData) {
         const fetchedTrainTypes =
           fetchedTrainTypesData.data?.stationTrainTypes ?? [];
-        const designatedTrainTypeId =
-          fetchedStations.find((s) => s.id === lineStationId)?.trainType?.id ??
-          null;
-        const designatedTrainType =
-          fetchedTrainTypes.find((tt) => tt.id === designatedTrainTypeId) ??
-          null;
-        // バスは station.trainType を持たないため、最初の列車種別を自動選択する
-        const fallbackTrainType =
-          !designatedTrainType && isBusLine(line)
-            ? (fetchedTrainTypes[0] ?? null)
-            : null;
-        const initialTrainType = designatedTrainType ?? fallbackTrainType;
+        const initialTrainType = getInitialLineTrainType(
+          line,
+          pendingStation,
+          fetchedTrainTypes
+        );
 
         setNavigationState((prev) => ({
           ...prev,
