@@ -8,18 +8,8 @@ import {
   subscribeRemoteTTSOverride,
 } from './remoteTTSOverride';
 
-// isDevApp はモジュール読み込み時に評価される定数なので、ゲートの検証では
-// getter 経由で差し替えられるようモックしておく（既定は dev アプリ相当）。
-let mockIsDevApp = true;
-jest.mock('~/utils/isDevApp', () => ({
-  get isDevApp() {
-    return mockIsDevApp;
-  },
-}));
-
 describe('remoteTTSOverride（リモートTTSの強制切替）', () => {
   beforeEach(() => {
-    mockIsDevApp = true;
     resetRemoteTTSOverrideForTests();
   });
 
@@ -50,15 +40,8 @@ describe('remoteTTSOverride（リモートTTSの強制切替）', () => {
     expect(getRemoteTTSOverride()).toBe(REMOTE_TTS_OVERRIDE.AUTO);
   });
 
-  it('本番ビルドでは保存済みの値があっても常に auto', () => {
-    setRemoteTTSOverride(REMOTE_TTS_OVERRIDE.ON);
-    resetRemoteTTSOverrideForTests();
+  it('保存済みの選択を起動時に復元する', () => {
     storage.set(STORAGE_KEYS.REMOTE_TTS_OVERRIDE, 'on');
-
-    mockIsDevApp = false;
-    expect(getRemoteTTSOverride()).toBe(REMOTE_TTS_OVERRIDE.AUTO);
-
-    mockIsDevApp = true;
     expect(getRemoteTTSOverride()).toBe(REMOTE_TTS_OVERRIDE.ON);
   });
 

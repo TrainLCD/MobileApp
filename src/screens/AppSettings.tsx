@@ -503,18 +503,14 @@ const AppSettingsScreen: React.FC = () => {
       {
         id: 'other',
         titleKey: 'settingsSectionOther',
-        // 試験的機能はカナリアリリース(devアプリ)限定で表示する
-        items: isDevApp
-          ? [
-              {
-                id: SETTING_ITEM_ID_MAP.personalize_experimental,
-                title: translate('experimentalSettings'),
-                color: '#AF52DE',
-                onPress: () =>
-                  navigation.navigate('ExperimentalSettings' as never),
-              },
-            ]
-          : [],
+        items: [
+          {
+            id: SETTING_ITEM_ID_MAP.personalize_experimental,
+            title: translate('experimentalSettings'),
+            color: '#AF52DE',
+            onPress: () => navigation.navigate('ExperimentalSettings' as never),
+          },
+        ],
       },
     ];
     return sections.filter((section) => section.items.length > 0);

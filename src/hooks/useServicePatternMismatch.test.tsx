@@ -16,7 +16,7 @@ import {
 } from '~/store/atoms/station';
 import { useServicePatternMismatch } from './useServicePatternMismatch';
 
-jest.mock('~/utils/isDevApp', () => ({ isCanaryApp: true, isDevApp: true }));
+jest.mock('~/utils/isDevApp', () => ({ isCanaryApp: false, isDevApp: false }));
 jest.mock('./useLoopLine', () => ({
   useLoopLine: () => ({ isLoopLine: false }),
 }));

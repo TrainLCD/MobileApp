@@ -354,6 +354,7 @@
   "pictureInPictureTitle": "Picture in Picture",
   "pictureInPictureDescription": "Show a compact floating window with the next station when you leave the app while riding.",
   "experimentalSettings": "Experimental Features",
+  "experimentalSettingsWarning": "None of these features have been fully tested yet. If you notice a problem or have a suggestion, please send us feedback.",
   "experimentalSettingsNotice": "Experimental features are under development and may change or be removed without notice.",
   "remoteTTSOverrideTitle": "Force Remote TTS",
   "remoteTTSOverrideDescription": "Pins the announcement speech engine, ignoring the value delivered by Remote Config. \"Automatic\" follows the delivered value. \"Force on\" always uses server-side synthesis (Google Cloud TTS), and \"Force off\" always uses the on-device voice. Forcing it on for Android incurs per-character billing, so use it for verification only.",
