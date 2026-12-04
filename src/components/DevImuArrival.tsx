@@ -33,6 +33,7 @@ import {
   backgroundTrialHandoffAtom,
   imuMagneticGuidanceAtom,
   imuRecordingActiveAtom,
+  imuShadowEnabledAtom,
   recordedRidePhaseAtom,
 } from '~/store/atoms/imuShadow';
 import {
@@ -94,6 +95,8 @@ export const DevImuArrival = () => {
   const simulation = useAtomValue(autoModeEnabledAtom);
   const recording = useAtomValue(imuRecordingActiveAtom);
   const magneticGuidance = useAtomValue(imuMagneticGuidanceAtom);
+  const shadowEnabled = useAtomValue(imuShadowEnabledAtom);
+  const etaGuidanceEnabled = isCanaryApp || magneticGuidance || shadowEnabled;
   const active = useIsAppActive();
   const focused = useIsFocused();
   const correction = useAtomValue(manualStationCorrectionAtom);
@@ -271,7 +274,7 @@ export const DevImuArrival = () => {
           targetVisit: target,
           etaRoute,
           etaDeparture:
-            isCanaryApp && leg.etaSeconds != null
+            etaGuidanceEnabled && leg.etaSeconds != null
               ? (ride.firstDeparture ?? undefined)
               : undefined,
           stations,
@@ -285,7 +288,7 @@ export const DevImuArrival = () => {
     if (
       ride.firstDeparture != null &&
       (ride.target == null ||
-        (isCanaryApp &&
+        (etaGuidanceEnabled &&
           leg.etaSeconds != null &&
           (displayedLeg.current?.etaSeconds !== leg.etaSeconds ||
             store.get(activeImuDepartureAtom)?.leg === displayedLeg.current)))
@@ -573,6 +576,7 @@ export const DevImuArrival = () => {
     enabled,
     recording,
     magneticGuidance,
+    etaGuidanceEnabled,
     route,
     travelsInStoredOrder,
     origin,

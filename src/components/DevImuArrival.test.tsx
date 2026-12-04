@@ -17,7 +17,9 @@ import { rememberTrackDistances } from '~/lib/trackDistances';
 import { holdingImuProgressAtom } from '~/store/atoms/imuArrival';
 import {
   backgroundTrialHandoffAtom,
+  imuMagneticGuidanceAtom,
   imuRecordingActiveAtom,
+  imuShadowEnabledAtom,
   recordedRidePhaseAtom,
 } from '~/store/atoms/imuShadow';
 import {
@@ -847,6 +849,19 @@ describe('Canary ETA for a single rail leg', () => {
       expect(store.get(stationAtom)).toBe(
         change === 'GPS arrival' ? target : origin
       );
+    }
+  );
+
+  it.each([imuMagneticGuidanceAtom, imuShadowEnabledAtom])(
+    'enables production ETA with either IMU experiment',
+    (setting) => {
+      jest.replaceProperty(appVariant, 'isCanaryApp', false);
+      const { store, send } = start();
+      act(() => store.set(setting, true));
+      send('running', 1000);
+      advance(72_000);
+      expect(store.get(imuEtaTargetAtom)).toBe(target);
+      expect(store.get(displayApproachingAtom)).toBe(true);
     }
   );
 
