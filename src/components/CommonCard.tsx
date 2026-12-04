@@ -51,6 +51,7 @@ type Props = {
   disabled?: boolean;
   testID?: string;
   loading?: boolean;
+  onPressIn?: () => void;
   onPress?: () => void;
   /** アコーディオンとして展開されるコンテンツ */
   expandableContent?: React.ReactNode;
@@ -287,6 +288,7 @@ export const CommonCard: React.FC<Props> = ({
   disabled,
   testID,
   loading,
+  onPressIn,
   onPress,
   expandableContent,
   expandedBackgroundColor,
@@ -519,6 +521,7 @@ export const CommonCard: React.FC<Props> = ({
         />
       )}
       <TouchableOpacity
+        onPressIn={disabled ? undefined : onPressIn}
         onPress={disabled ? undefined : handlePress}
         activeOpacity={1}
         disabled={disabled}

@@ -37,6 +37,7 @@ import { usePresetCarouselData } from '~/hooks/usePresetCarouselData';
 import { usePresetsWidgetSync } from '~/hooks/usePresetsWidgetSync';
 import { useSelectLineWalkthrough } from '~/hooks/useSelectLineWalkthrough';
 import { useStationsCache } from '~/hooks/useStationsCache';
+import { prefetchLineSelection } from '~/lib/prefetchLineSelection';
 import { useAppColors } from '~/providers/AppColorsProvider';
 import { groupBusLinesByRoute } from '~/utils/groupBusLinesByRoute';
 import isTablet from '~/utils/isTablet';
@@ -238,6 +239,11 @@ const SelectLineScreen = () => {
     [busesLines]
   );
 
+  const firstLine = stationLines[0] ?? busRouteGroups[0]?.lines[0];
+  useEffect(() => {
+    if (firstLine) void prefetchLineSelection(firstLine);
+  }, [firstLine]);
+
   const headingTitleForRailway = useMemo(() => {
     if (!station) return translate('selectLineTitle');
     const re = /\([^()]*\)/g;
@@ -291,6 +297,7 @@ const SelectLineScreen = () => {
         <CommonCard
           targetStation={line.station ?? undefined}
           line={line}
+          onPressIn={() => void prefetchLineSelection(line)}
           onPress={() => handleLineSelected(line)}
           stations={stationsByLineId.get(line.id ?? -1)}
           loading={!stationsByLineId.has(line.id ?? -1)}
@@ -439,6 +446,7 @@ const SelectLineScreen = () => {
                     groups={busRouteGroups}
                     numColumns={numColumns}
                     stationsByLineId={stationsByLineId}
+                    onLinePressIn={prefetchLineSelection}
                     onLineSelected={handleLineSelected}
                     disabled={fetchStationsByLineIdLoading}
                   />
