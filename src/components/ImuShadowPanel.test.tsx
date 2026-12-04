@@ -10,6 +10,7 @@ import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import {
   imuRecordingActiveAtom,
   recordedRidePhaseAtom,
+  shadowRecordingActiveAtom,
 } from '~/store/atoms/imuShadow';
 import { autoModeEnabledAtom, headerStateAtom } from '~/store/atoms/navigation';
 import {
@@ -122,10 +123,12 @@ test.each([
     try {
       await act(async () => fireEvent.press(screen.getByText(button)));
       expect(screen.getByText('Finish & export')).toBeTruthy();
+      expect(store.get(shadowRecordingActiveAtom)).toBe(true);
       expect(store.get(imuRecordingActiveAtom)).toBe(suppliesPhases);
       await act(async () =>
         fireEvent.press(screen.getByText('Finish & export'))
       );
+      expect(store.get(shadowRecordingActiveAtom)).toBe(false);
       expect(store.get(imuRecordingActiveAtom)).toBe(false);
     } finally {
       screen.unmount();

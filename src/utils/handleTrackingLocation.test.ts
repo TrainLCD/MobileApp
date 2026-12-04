@@ -1,10 +1,13 @@
 import type * as Location from 'expo-location';
 import { MAX_PERMIT_ACCURACY } from '~/constants/location';
+import { store } from '~/store';
+import { shadowRecordingActiveAtom } from '~/store/atoms/imuShadow';
 import {
   setLocation,
   setLocationAccuracyOutlier,
   setRawLocation,
 } from '~/store/atoms/location';
+import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
 import {
   getMsSinceLastTrackedLocation,
   getTrackedLocationAgeMs,
@@ -129,6 +132,20 @@ describe('handleTrackingLocation', () => {
     expect(mockSetRawLocation).not.toHaveBeenCalled();
     expect(mockSetLocation).toHaveBeenCalledWith(loc);
   });
+
+  it.each([servicePatternDetectionEnabledAtom, shadowRecordingActiveAtom])(
+    '本番で系統検知またはIMU記録中は生の測位を更新する',
+    (enabledAtom) => {
+      store.set(enabledAtom, true);
+      try {
+        const loc = makeLocation(MAX_PERMIT_ACCURACY + 500);
+        handleTrackingLocation(loc);
+        expect(mockSetRawLocation).toHaveBeenCalledWith(loc);
+      } finally {
+        store.set(enabledAtom, false);
+      }
+    }
+  );
 
   describe('重複・順序逆転した測位の破棄（Android 16の2系統配信対策）', () => {
     it('同一タイムスタンプの測位は2回目以降を破棄する', () => {

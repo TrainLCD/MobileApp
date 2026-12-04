@@ -1,5 +1,4 @@
 import { STORAGE_KEYS } from '~/constants/storage';
-import { isDevApp } from '~/utils/isDevApp';
 import { storage } from './storage';
 
 /**
@@ -7,9 +6,7 @@ import { storage } from './storage';
  * どうかを Remote Config より優先して端末側で固定するための上書き設定。
  *
  * 'auto' は上書きなし(Remote Config の remote_tts_enabled_* に従う)、'on' / 'off' は
- * 配信値を無視して強制する。エンジンの切り替えを実機で確かめるための開発・検証用途で、
- * 特に Android の 'on' は文字数課金が発生する経路を有効化するため、設定画面の導線と
- * 併せて dev アプリ(カナリア)限定で機能する。
+ * 配信値を無視して強制する。
  */
 export const REMOTE_TTS_OVERRIDE = {
   AUTO: 'auto',
@@ -47,14 +44,7 @@ const notifyListeners = (): void => {
   }
 };
 
-/**
- * 現在の上書き設定を同期的に取得する。本番ビルドでは設定画面の導線自体が無いが、
- * カナリアで書き込んだ値が何らかの経路で残っていても効かないよう、常に 'auto' を返す。
- */
 export const getRemoteTTSOverride = (): RemoteTTSOverride => {
-  if (!isDevApp) {
-    return REMOTE_TTS_OVERRIDE.AUTO;
-  }
   if (cachedOverride != null) {
     return cachedOverride;
   }
