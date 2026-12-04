@@ -22,13 +22,18 @@ type Decision = {
   fixAgeMs: number | null;
 };
 
+export type TimedImuDecision = Decision & { atMs: number };
+
 const historyLimit = 40;
-const recent: (Decision & { atMs: number })[] = [];
+const recent: TimedImuDecision[] = [];
 
 // Keep transitions and their first outcome, without filling the buffer on
 // every repeated stop decision while the same arrival is held.
-export const recordImuDecision = (decision: Decision) => {
-  const last = recent.at(-1);
+const appendDecision = (
+  history: TimedImuDecision[],
+  decision: TimedImuDecision
+) => {
+  const last = history.at(-1);
   if (
     last &&
     last.originId === decision.originId &&
@@ -39,8 +44,17 @@ export const recordImuDecision = (decision: Decision) => {
     last.sensorMs <= decision.sensorMs
   )
     return;
-  recent.push({ ...decision, atMs: Date.now() });
-  if (recent.length > historyLimit) recent.shift();
+  history.push(decision);
+  if (history.length > historyLimit) history.shift();
+};
+
+export const recordImuDecision = (
+  decision: Decision,
+  handoffHistory?: TimedImuDecision[]
+) => {
+  const timed = { ...decision, atMs: Date.now() };
+  appendDecision(recent, timed);
+  if (handoffHistory) appendDecision(handoffHistory, timed);
 };
 
 export const getImuDecisionDiagnostics = () => ({
