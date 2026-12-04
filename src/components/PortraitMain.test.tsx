@@ -29,10 +29,22 @@ import { translate } from '~/translation';
 import { RFValue } from '~/utils/rfValue';
 import PortraitMain, { accentColorFor } from './PortraitMain';
 
-jest.mock('~/translation', () => ({
-  isJapanese: true,
-  translate: jest.fn((key: string) => key),
-}));
+jest.mock('~/translation', () => {
+  const actual = jest.requireActual('~/translation');
+  actual.setI18nConfig();
+  return {
+    isJapanese: true,
+    translate: jest.fn(
+      (key: string, values?: Record<string, string | number>) =>
+        ['stationWithSuffix'].includes(key)
+          ? actual.translate(key, {
+              locale: require('~/translation').isJapanese ? 'ja' : 'en',
+              ...values,
+            })
+          : key
+    ),
+  };
+});
 
 jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: jest.fn(() => ({

@@ -1,8 +1,11 @@
 import { render } from '@testing-library/react-native';
 import type React from 'react';
 import type { Line, Station } from '~/@types/graphql';
+import { setI18nConfig } from '~/translation';
 
 // フックの依存を制御するためモジュールをモックする
+beforeAll(setI18nConfig);
+
 jest.mock('jotai', () => ({
   __esModule: true,
   ...jest.requireActual('jotai'),
@@ -21,6 +24,10 @@ jest.mock('../translation', () => ({
   __esModule: true,
   ...jest.requireActual('../translation'),
   isJapanese: true,
+  translate: (key: string, values?: Record<string, string | number>) =>
+    jest
+      .requireActual('../translation')
+      .translate(key, { locale: 'ja', ...values }),
 }));
 jest.mock('../utils/native/android/widgetModule', () => ({
   updateWidget: jest.fn(),

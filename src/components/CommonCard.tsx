@@ -24,7 +24,7 @@ import { RFValue } from '~/utils/rfValue';
 import { MARK_SHAPE, NUMBERING_ICON_SIZE } from '../constants';
 import { useBounds, useGetLineMark } from '../hooks';
 import { isLEDThemeAtom } from '../store/atoms/theme';
-import { isJapanese } from '../translation';
+import { isJapanese, translate } from '../translation';
 import { CardChevron } from './CardChevron';
 import TransferLineMark from './TransferLineMark';
 import Typography from './Typography';
@@ -237,18 +237,12 @@ export const LineBounds = memo(
         return ['', ''];
       }
       const format = (arr: Station[]): string => {
-        const ja = arr
+        const names = arr
           .slice(0, 2)
-          .map((s) => s.name)
+          .map((s) => (isJapanese ? s.name : s.nameRoman || s.name))
           .filter(Boolean)
-          .join('・');
-        const en = arr
-          .slice(0, 2)
-          .map((s) => s.nameRoman || s.name)
-          .filter(Boolean)
-          .join(' & ');
-        if (isJapanese) return ja ? `${ja}方面` : '';
-        return en ? `for ${en}` : '';
+          .join(translate('cardBoundSeparator'));
+        return names ? translate('boundForNames', { names }) : '';
       };
 
       const [inbound, outbound] = bounds;
@@ -403,10 +397,10 @@ export const CommonCard: React.FC<Props> = ({
     if (shrinkBoundAffix) {
       if (isJapanese) {
         // 「○○方面」末尾の「方面」を分離（カッコ内の「方面」は対象外）
-        const match = /^(.+?)方面$/.exec(main);
+        const match = /^(.+?)(方面)$/.exec(main);
         if (match && !match[1].endsWith(')') && !match[1].endsWith('）')) {
           main = match[1];
-          suffix = '方面';
+          suffix = match[2];
         }
       } else {
         // 「for ○○」先頭の「for 」を分離

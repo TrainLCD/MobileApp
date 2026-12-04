@@ -196,9 +196,9 @@ export const useWarningInfo = () => {
         level: WARNING_PANEL_LEVEL.INFO,
         getText: () =>
           translate('partiallyPassPanelNotice', {
-            stations: isJapanese
-              ? passStations.map((s) => s.name).join('、')
-              : ` ${passStations.map((s) => s.nameRoman).join(', ')}`,
+            stations: passStations
+              .map((s) => (isJapanese ? s.name : s.nameRoman))
+              .join(translate('lineListSeparator')),
           }),
       });
     }

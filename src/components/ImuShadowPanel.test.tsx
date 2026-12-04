@@ -21,6 +21,7 @@ import {
   stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
+import { setI18nConfig } from '~/translation';
 import { exportImuShadow } from '~/utils/exportImuShadow';
 import { ImuShadowPanel } from './ImuShadowPanel';
 
@@ -86,7 +87,7 @@ jest.mock('~/hooks/useThreshold', () => ({
   useThreshold: () => ({ arrivedThreshold: 100 }),
 }));
 jest.mock('~/lib/trackDistances', () => ({ getTrackDistance: () => 300 }));
-jest.mock('~/translation', () => ({ isJapanese: false }));
+beforeAll(setI18nConfig);
 jest.mock('~/utils/etaPhaseNow', () => ({ getEtaPhaseNow: () => null }));
 const mockWriteRecording = jest.fn();
 jest.mock('expo-file-system', () => ({

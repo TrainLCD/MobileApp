@@ -32,17 +32,18 @@ jest.mock('../hooks', () => ({
 jest.mock('./TransferLineMark', () => () => null);
 
 jest.mock('./Typography', () => require('react-native').Text);
-jest.mock('~/translation', () => ({
-  isJapanese: true,
-  translate: (key: string, values?: { number?: string; count?: number }) =>
-    key === 'busPlatformHeading'
-      ? `${values?.number}番のりば`
-      : key === 'busRouteCount'
-        ? require('~/translation').isJapanese
-          ? `${values?.count}系統`
-          : `${values?.count} routes`
-        : 'その他',
-}));
+jest.mock('~/translation', () => {
+  const actual = jest.requireActual('~/translation');
+  actual.setI18nConfig();
+  return {
+    isJapanese: true,
+    translate: (key: string, values?: Record<string, string | number>) =>
+      actual.translate(key, {
+        locale: require('~/translation').isJapanese ? 'ja' : 'en',
+        ...values,
+      }),
+  };
+});
 
 const first = createLine(1, {
   company: createCompany(1),
