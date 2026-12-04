@@ -92,7 +92,7 @@ describe('ExperimentalSettingsScreen', () => {
     for (const label of [
       'untouchableModeTitle',
       'servicePatternDetectionTitle',
-      'Use device motion for ride guidance',
+      'Detect train departures and stops with sensors',
       'remoteTTSOverrideAuto',
     ]) {
       expect(getByLabelText(label)).toBeTruthy();
@@ -126,7 +126,7 @@ describe('ExperimentalSettingsScreen', () => {
     let screen = renderWithStore();
     expect(screen.queryByLabelText(label)).toBeNull();
     fireEvent.press(
-      screen.getByLabelText('Use device motion for ride guidance')
+      screen.getByLabelText('Detect train departures and stops with sensors')
     );
     for (const enabled of [true, false]) {
       fireEvent.press(screen.getByLabelText(label));
@@ -134,28 +134,29 @@ describe('ExperimentalSettingsScreen', () => {
         String(enabled)
       );
       fireEvent.press(
-        screen.getByLabelText('Use device motion for ride guidance')
+        screen.getByLabelText('Detect train departures and stops with sensors')
       );
       expect(screen.queryByLabelText(label)).toBeNull();
       screen.unmount();
       screen = renderWithStore();
       expect(screen.queryByLabelText(label)).toBeNull();
       fireEvent.press(
-        screen.getByLabelText('Use device motion for ride guidance')
+        screen.getByLabelText('Detect train departures and stops with sensors')
       );
       expect(
         screen.getByLabelText(label).props.accessibilityState.checked
       ).toBe(enabled);
     }
     fireEvent.press(
-      screen.getByLabelText('Use device motion for ride guidance')
+      screen.getByLabelText('Detect train departures and stops with sensors')
     );
   });
 
-  it('開発版で設定した端末の動きで乗車案内を補助のオン・オフを次回起動時にも反映する', () => {
+  it('開発版で設定したセンサーで列車の発車・停車を検出のオン・オフを次回起動時にも反映する', () => {
     jest.replaceProperty(appVariant, 'isDevApp', true);
     const { getByLabelText, store } = renderWithStore();
-    const toggle = () => getByLabelText('Use device motion for ride guidance');
+    const toggle = () =>
+      getByLabelText('Detect train departures and stops with sensors');
 
     expect(store.get(imuShadowEnabledAtom)).toBe(false);
     expect(toggle().props.accessibilityState.checked).toBe(false);
@@ -168,7 +169,7 @@ describe('ExperimentalSettingsScreen', () => {
     expect(createStore().get(imuShadowEnabledAtom)).toBe(false);
   });
 
-  it('端末の動きで乗車案内を補助の保存に失敗すると以前の設定を維持する', () => {
+  it('センサーで列車の発車・停車を検出の保存に失敗すると以前の設定を維持する', () => {
     jest.replaceProperty(appVariant, 'isDevApp', true);
     storage.set(STORAGE_KEYS.IMU_SHADOW_ENABLED, 'true');
     const { getByLabelText, store } = renderWithStore();
@@ -177,7 +178,9 @@ describe('ExperimentalSettingsScreen', () => {
     });
     jest.spyOn(console, 'error').mockImplementation(() => {});
 
-    fireEvent.press(getByLabelText('Use device motion for ride guidance'));
+    fireEvent.press(
+      getByLabelText('Detect train departures and stops with sensors')
+    );
 
     expect(store.get(imuShadowEnabledAtom)).toBe(true);
     expect(createStore().get(imuShadowEnabledAtom)).toBe(true);
@@ -186,11 +189,13 @@ describe('ExperimentalSettingsScreen', () => {
     );
   });
 
-  it('App Clipで端末の動きで乗車案内を補助と系統検知を表示しない', () => {
+  it('App Clipでセンサーで列車の発車・停車を検出と系統検知を表示しない', () => {
     jest.replaceProperty(appVariant, 'isDevApp', true);
     mockIsClip = true;
     const { queryByLabelText, queryByText } = renderWithStore();
-    expect(queryByLabelText('Use device motion for ride guidance')).toBeNull();
+    expect(
+      queryByLabelText('Detect train departures and stops with sensors')
+    ).toBeNull();
     expect(queryByLabelText('servicePatternDetectionTitle')).toBeNull();
     expect(queryByText('servicePatternDetectionDescription')).toBeNull();
   });

@@ -43,7 +43,7 @@ it('本番で変更した試験的機能の設定をフィードバック本文�
       'untouchableModeTitle: OFF',
       'servicePatternDetectionTitle: ON',
       'Use magnetic field for stop detection: OFF',
-      'Use device motion for ride guidance: OFF',
+      'Detect train departures and stops with sensors: OFF',
       'remoteTTSOverrideTitle: auto',
     ]);
   } finally {

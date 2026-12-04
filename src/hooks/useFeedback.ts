@@ -149,8 +149,8 @@ export const useFeedback = (
               ),
               toggle(
                 isJapanese
-                  ? '端末の動きで乗車案内を補助'
-                  : 'Use device motion for ride guidance',
+                  ? 'センサーで列車の発車・停車を検出'
+                  : 'Detect train departures and stops with sensors',
                 store.get(imuShadowEnabledAtom)
               )
             );

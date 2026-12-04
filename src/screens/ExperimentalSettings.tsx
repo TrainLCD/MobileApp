@@ -379,8 +379,8 @@ const ExperimentalSettingsScreen: React.FC = () => {
                   <ToggleItem
                     title={
                       isJapanese
-                        ? '端末の動きで乗車案内を補助'
-                        : 'Use device motion for ride guidance'
+                        ? 'センサーで列車の発車・停車を検出'
+                        : 'Detect train departures and stops with sensors'
                     }
                     state={imuShadowEnabled}
                     onToggle={handleToggleImuShadow}
@@ -390,8 +390,8 @@ const ExperimentalSettingsScreen: React.FC = () => {
                   style={[styles.description, { color: colors.secondaryText }]}
                 >
                   {isJapanese
-                    ? '端末の動きから列車の発車・停車を検出し、次の駅への接近や到着の案内に使います。記録は自動送信しません。'
-                    : 'Use the motion of your device to detect departures and stops and help announce the next station. Recordings are not uploaded automatically.'}
+                    ? '加速度センサーとジャイロセンサーで列車の発車・停車を判定し、次の駅への接近や到着の案内に使います。記録は自動送信しません。'
+                    : 'Use the accelerometer and gyroscope to detect departures and stops and help announce the next station. Recordings are not uploaded automatically.'}
                 </Typography>
                 {imuShadowEnabled && (
                   <View style={styles.toggleSpacer}>
