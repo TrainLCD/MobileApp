@@ -17,7 +17,9 @@ import { rememberTrackDistances } from '~/lib/trackDistances';
 import { holdingImuProgressAtom } from '~/store/atoms/imuArrival';
 import {
   backgroundTrialHandoffAtom,
+  imuMagneticGuidanceAtom,
   imuRecordingActiveAtom,
+  imuShadowEnabledAtom,
   recordedRidePhaseAtom,
 } from '~/store/atoms/imuShadow';
 import {
@@ -118,7 +120,6 @@ it.each([
     toyama,
     refreshFollowing,
   }) => {
-    if (refreshFollowing) jest.replaceProperty(appVariant, 'isCanaryApp', true);
     if (toyama)
       jest
         .mocked(useNextStation)
@@ -188,6 +189,7 @@ it.each([
     }
     mockListener = undefined;
     const store = createStore();
+    store.set(imuShadowEnabledAtom, !!(refreshFollowing || heldStop));
     store.set(imuRecordingActiveAtom, recording);
     store.set(
       stationsAtom,
@@ -284,11 +286,15 @@ it.each([
         await send('stop', 37000);
         expect(store.get(stationAtom)).toBe(stops[0]);
         await send('running', 38000);
-        const clock = jest.spyOn(Date, 'now').mockReturnValue(100000);
-        store.set(locationAtom, { timestamp: 100000 } as LocationObject);
+        const fixTime = Date.now() + 1;
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(fixTime);
+        store.set(locationAtom, {
+          timestamp: fixTime,
+          coords: { accuracy: 15, latitude: 35, longitude: 139 },
+        } as LocationObject);
         await send('stop', 60000);
         expect(store.get(stationAtom)).toBe(stops[0]);
-        clock.mockReturnValue(110001);
+        clock.mockReturnValue(fixTime + 10001);
         await act(async () => store.set(stationsAtom, [...stops]));
         expect(store.get(stationAtom)).toBe(stops[0]);
         if (recording) {
@@ -402,6 +408,7 @@ it.each([
     store.set(stationAtom, origin);
     store.set(selectedBoundAtom, destination);
     store.set(selectedDirectionAtom, 'INBOUND');
+    store.set(imuShadowEnabledAtom, true);
     store.set(imuRecordingActiveAtom, true);
     store.set(backgroundLocationTrackingAtom, true);
     const trial = new ImuStopTrial();
@@ -724,8 +731,9 @@ describe('Canary ETA for a single rail leg', () => {
     jest.useRealTimers();
   });
   const advance = (ms: number) => act(() => jest.advanceTimersByTime(ms));
-  const start = () => {
+  const start = (experimentEnabled = true) => {
     const store = createStore();
+    store.set(imuShadowEnabledAtom, experimentEnabled);
     store.set(stationsAtom, stops);
     store.set(stationAtom, origin);
     store.set(selectedBoundAtom, terminus);
@@ -850,16 +858,37 @@ describe('Canary ETA for a single rail leg', () => {
     }
   );
 
-  it.each(['other build', 'missing times'] as const)(
+  it.each([imuMagneticGuidanceAtom, imuShadowEnabledAtom])(
+    'enables production ETA with either IMU experiment',
+    (setting) => {
+      jest.replaceProperty(appVariant, 'isCanaryApp', false);
+      const { store, send } = start(false);
+      act(() => store.set(setting, true));
+      send('running', 1000);
+      advance(72_000);
+      expect(store.get(imuEtaTargetAtom)).toBe(target);
+      expect(store.get(displayApproachingAtom)).toBe(true);
+    }
+  );
+
+  it('cancels the pending ETA and stops recording decisions when the last experiment is disabled', () => {
+    const { store, send } = start();
+    send('running', 1000);
+    expect(store.get(activeImuDepartureAtom)?.etaDeparture).toBeDefined();
+    act(() => store.set(imuShadowEnabledAtom, false));
+    const history = getImuDecisionDiagnostics();
+    send('stop', 2000);
+    advance(72_000);
+    expect(store.get(imuEtaTargetAtom)).toBeNull();
+    expect(store.get(displayApproachingAtom)).toBe(false);
+    expect(getImuDecisionDiagnostics()).toEqual(history);
+  });
+
+  it.each(['settings off', 'missing times'] as const)(
     'preserves ordinary departure guidance for %s',
     (scenario) => {
-      jest.replaceProperty(
-        appVariant,
-        'isCanaryApp',
-        scenario !== 'other build'
-      );
       mockHasRoute = scenario !== 'missing times';
-      const { store, send } = start();
+      const { store, send } = start(scenario !== 'settings off');
       send('running', 1000);
       expect(store.get(displayArrivedAtom)).toBe(false);
       advance(240_000);
