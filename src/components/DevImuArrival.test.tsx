@@ -11,6 +11,7 @@ import {
 } from '~/@types/graphql';
 import { useNextStation } from '~/hooks/useNextStation';
 import type { RouteStop } from '~/lib/imuShadow';
+import * as recordingStore from '~/lib/imuShadowRecording';
 import { ImuStopTrial, type StopTrialPhase } from '~/lib/imuStopTrial';
 import { rememberTrackDistances } from '~/lib/trackDistances';
 import { holdingImuProgressAtom } from '~/store/atoms/imuArrival';
@@ -422,6 +423,26 @@ it.each([
         <DevImuArrival />
       </Provider>
     );
+    const captured: recordingStore.Recording = {
+      schemaVersion: 1,
+      mode: 'imu',
+      appVersion: null,
+      buildNumber: null,
+      platform: 'ios',
+      osVersion: '',
+      startedAtMs: 0,
+      endedAtMs: 21000,
+      endReason: 'foreground-ended',
+      stops: [],
+      legs: [],
+      motion: [],
+      observations: [],
+      events: [],
+      battery: [],
+    };
+    jest
+      .spyOn(recordingStore, 'getLastImuShadowRecording')
+      .mockReturnValue(captured);
     // The foreground listener ends at 21 s. Background delivery resumes after a gap.
     let lastMs = 22000;
     const send = async (next: StopTrialPhase, until: number) => {
@@ -461,6 +482,18 @@ it.each([
       } as LocationObject;
       store.set(locationAtom, fix);
       await send('stop', 100000);
+      expect(
+        JSON.parse(recordingStore.serializeImuShadowRecording(captured))
+          .handoffDecisions
+      ).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            source: 'sensor',
+            phase: 'stop',
+            atMs: expect.any(Number),
+          }),
+        ])
+      );
       expect(step).toHaveBeenCalled();
       expect(store.get(stationAtom)).toBe(
         accuracy === 2417 ? intermediate : origin

@@ -2,6 +2,7 @@ import type { LocationObject } from 'expo-location';
 import isPointWithinRadius from 'geolib/es/isPointWithinRadius';
 import { LOCATION_TIME_INTERVAL } from '~/constants/location';
 import { getAccuracyBonus } from '~/utils/accuracyBonus';
+import type { TimedImuDecision } from '~/utils/imuDecisionDiagnostics';
 import type { Estimate, Leg, MotionSample, RouteStop } from './imuShadow';
 
 import type { StopTrialObservation } from './imuStopTrial';
@@ -118,6 +119,7 @@ export type Recording = {
   startedAtMs: number;
   endedAtMs: number | null;
   endReason: string | null;
+  handoffDecisions?: TimedImuDecision[];
   stops: RouteStop[];
   legs: {
     startedAtMs: number;

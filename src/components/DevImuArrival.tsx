@@ -15,6 +15,7 @@ import {
   type Leg,
   MAX_GAP_SECONDS,
 } from '~/lib/imuShadow';
+import { getLastImuShadowRecording } from '~/lib/imuShadowRecording';
 import {
   loadImuShadowSensor,
   readMotionSample,
@@ -56,7 +57,10 @@ import {
   stationsAtom,
 } from '~/store/atoms/station';
 import { approachLeadMinutes } from '~/utils/etaFallback';
-import { recordImuDecision } from '~/utils/imuDecisionDiagnostics';
+import {
+  recordImuDecision,
+  type TimedImuDecision,
+} from '~/utils/imuDecisionDiagnostics';
 import { isCanaryApp } from '~/utils/isDevApp';
 import { getTimetableService } from '~/utils/isPass';
 import { monotonicNow } from '~/utils/monotonicNow';
@@ -123,6 +127,7 @@ export const DevImuArrival = () => {
   const session = useRef<{
     recording: boolean;
     awaitingHandoffSample: boolean;
+    handoffHistory: TimedImuDecision[] | undefined;
     trial: ImuStopTrial | null;
     station: Station;
     target: Station | null;
@@ -238,6 +243,7 @@ export const DevImuArrival = () => {
         : {
             recording,
             awaitingHandoffSample: false,
+            handoffHistory: undefined,
             trial: null,
             station: origin,
             target,
@@ -292,22 +298,25 @@ export const DevImuArrival = () => {
       sensorMs: number
     ) => {
       const fix = store.get(locationAtom);
-      recordImuDecision({
-        originId: origin.id ?? null,
-        targetId: target.id ?? null,
-        source: recording ? 'recording' : 'sensor',
-        sensorMs,
-        phase: ride.phase,
-        outcome,
-        etaSeconds: leg.etaSeconds,
-        elapsedSeconds: ride.firstDeparture
-          ? (sensorMs - ride.firstDeparture.sensorMs) / 1000
-          : null,
-        observation: observation?.timeMs === sensorMs ? observation : null,
-        magneticGuidance,
-        fixAccuracy: fix?.coords?.accuracy ?? null,
-        fixAgeMs: fix ? Date.now() - fix.timestamp : null,
-      });
+      recordImuDecision(
+        {
+          originId: origin.id ?? null,
+          targetId: target.id ?? null,
+          source: recording ? 'recording' : 'sensor',
+          sensorMs,
+          phase: ride.phase,
+          outcome,
+          etaSeconds: leg.etaSeconds,
+          elapsedSeconds: ride.firstDeparture
+            ? (sensorMs - ride.firstDeparture.sensorMs) / 1000
+            : null,
+          observation: observation?.timeMs === sensorMs ? observation : null,
+          magneticGuidance,
+          fixAccuracy: fix?.coords?.accuracy ?? null,
+          fixAgeMs: fix ? Date.now() - fix.timestamp : null,
+        },
+        ride.handoffHistory
+      );
     };
     const applyArrival = (timeMs: number, distance = false) => {
       const applied = store.set(applyImuArrivalAtom, context);
@@ -412,6 +421,13 @@ export const DevImuArrival = () => {
           supportsBackground &&
           session.current === ride
         ) {
+          const captured = getLastImuShadowRecording();
+          if (
+            captured?.mode === 'imu' &&
+            captured.endReason === 'foreground-ended'
+          ) {
+            ride.handoffHistory = captured.handoffDecisions ??= [];
+          }
           ride.recording = false;
           ride.awaitingHandoffSample = true;
           ride.trial = handoff;
