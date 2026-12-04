@@ -30,11 +30,13 @@ import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePattern
 import { consoleLogOptInAtom } from '~/store/atoms/telemetry';
 import { isLEDThemeAtom } from '~/store/atoms/theme';
 import tuningState from '~/store/atoms/tuning';
-import { translate } from '~/translation';
+import { isJapanese, translate } from '~/translation';
+import { copyTextToClipboard } from '~/utils/clipboard';
 import {
   showDialog,
   showDialogWhilePresenting,
 } from '~/utils/dialogPresentation';
+import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
 import { isDevApp } from '~/utils/isDevApp';
 import { STORAGE_KEYS } from '../constants';
 import { storage } from '../lib/storage';
@@ -395,6 +397,34 @@ const ExperimentalSettingsScreen: React.FC = () => {
                       onToggle={toggleMagneticGuidance}
                     />
                   </View>
+                )}
+                {imuShadowEnabled && (
+                  <Button
+                    outline
+                    style={styles.toggleSpacer}
+                    onPress={async () => {
+                      const copied = await copyTextToClipboard(
+                        JSON.stringify(
+                          { imuDecisions: getImuDecisionDiagnostics() },
+                          null,
+                          2
+                        )
+                      );
+                      showDialog(
+                        copied
+                          ? isJapanese
+                            ? 'IMU判定履歴をコピーしました'
+                            : 'IMU decision history copied'
+                          : isJapanese
+                            ? 'コピーできませんでした'
+                            : 'Could not copy IMU decision history'
+                      );
+                    }}
+                  >
+                    {isJapanese
+                      ? 'IMU判定履歴をJSONでコピー'
+                      : 'Copy IMU decision history as JSON'}
+                  </Button>
                 )}
               </>
             )}
