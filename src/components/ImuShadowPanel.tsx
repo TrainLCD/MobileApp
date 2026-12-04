@@ -40,6 +40,7 @@ import {
   imuMagneticGuidanceAtom,
   imuRecordingActiveAtom,
   recordedRidePhaseAtom,
+  shadowRecordingActiveAtom,
 } from '~/store/atoms/imuShadow';
 import {
   backgroundLocationTrackingAtom,
@@ -115,7 +116,7 @@ const Action = ({
   </Pressable>
 );
 
-/** Opt-in ride recording and departure display in developer builds. */
+/** Opt-in ride recording and departure display. */
 export const ImuShadowPanel = () => {
   const store = useStore();
   const focused = useIsFocused();
@@ -273,6 +274,7 @@ export const ImuShadowPanel = () => {
       store.set(backgroundTrialHandoffAtom, null);
       trialRef.current = null;
     }
+    if (recording) store.set(shadowRecordingActiveAtom, false);
     recordingRef.current = null;
     estimatorRef.current = null;
     activeRouteKeyRef.current = null;
@@ -625,6 +627,7 @@ export const ImuShadowPanel = () => {
         throw new Error('route-unavailable');
       }
       recordingRef.current = recording;
+      store.set(shadowRecordingActiveAtom, true);
       if (mode === 'imu') {
         trialRef.current = trial;
         store.set(imuRecordingActiveAtom, true);

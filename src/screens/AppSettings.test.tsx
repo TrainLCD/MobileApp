@@ -259,8 +259,7 @@ describe('AppSettingsScreen', () => {
       expect(getByText('settingsSectionDisplay')).toBeTruthy()
     );
 
-    // jest の Platform.OS は ios のため Android 向けは出ず、
-    // カナリアリリースでもないので試験的機能と「その他」の見出しも出ない
+    // iOSの本番版でも「その他」から試験的機能を開ける。
     expect(collectTexts(toJSON())).toEqual([
       'settingsSectionDisplay',
       'selectThemeTitle',
@@ -273,6 +272,8 @@ describe('AppSettingsScreen', () => {
       'rideLogSettings',
       'settingsSectionDevice',
       'batterySettings',
+      'settingsSectionOther',
+      'experimentalSettings',
       'aboutApp',
       'faq',
       'license',
