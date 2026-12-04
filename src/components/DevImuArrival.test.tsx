@@ -763,7 +763,7 @@ describe('Canary ETA for a single rail leg', () => {
     store.set(imuRecordingActiveAtom, true);
     view = render(
       <Provider store={store}>
-        <DevImuArrival />
+        <EnabledImuArrival />
       </Provider>
     );
     const send = (phase: StopTrialPhase, timeMs: number) =>
@@ -898,11 +898,14 @@ describe('Canary ETA for a single rail leg', () => {
     send('running', 1000);
     expect(store.get(activeImuDepartureAtom)?.etaDeparture).toBeDefined();
     act(() => store.set(imuShadowEnabledAtom, false));
+    expect(store.get(activeImuDepartureAtom)).toBeNull();
+    const arrived = store.get(displayArrivedAtom);
     const history = getImuDecisionDiagnostics();
     send('stop', 2000);
     advance(72_000);
     expect(store.get(imuEtaTargetAtom)).toBeNull();
     expect(store.get(displayApproachingAtom)).toBe(false);
+    expect(store.get(displayArrivedAtom)).toBe(arrived);
     expect(getImuDecisionDiagnostics()).toEqual(history);
   });
 
@@ -912,7 +915,7 @@ describe('Canary ETA for a single rail leg', () => {
       mockHasRoute = scenario !== 'missing times';
       const { store, send } = start(scenario !== 'settings off');
       send('running', 1000);
-      expect(store.get(displayArrivedAtom)).toBe(false);
+      expect(store.get(displayArrivedAtom)).toBe(scenario === 'settings off');
       advance(240_000);
       expect(store.get(imuEtaTargetAtom)).toBeNull();
       expect(store.get(displayApproachingAtom)).toBe(false);

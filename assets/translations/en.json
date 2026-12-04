@@ -339,7 +339,7 @@
   "presetKeepEndpointsDescription": "When off, only the stopping pattern is saved, without narrowing it down by destination and origin station.",
   "save": "Save",
   "trainMotionDetectionTitle": "Detect train departures and stops with sensors",
-  "trainMotionDetectionDescription": "Use the accelerometer and gyroscope to detect departures and stops and help announce the next station.",
+  "trainMotionDetectionDescription": "Use the accelerometer and gyroscope to detect departures and stops and help announce the next station. When the recording panel identifies your starting station, it starts recording ride sensor data on your device. Recordings are not uploaded automatically.",
   "magneticStopDetectionTitle": "Use magnetic field for stop detection",
   "servicePatternDetectionTitle": "Detect service pattern mismatches",
   "servicePatternDetectionDescription": "Show a warning on the ride screen when observed stops or passes differ from the selected train or bus service pattern.",
