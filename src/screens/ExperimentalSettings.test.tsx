@@ -160,6 +160,18 @@ describe('ExperimentalSettingsScreen', () => {
     expect(createStore().get(imuShadowEnabledAtom)).toBe(false);
   });
 
+  it('旧設定で磁気併用だけがオンならセンサー案内を開始しない', () => {
+    storage.set(STORAGE_KEYS.IMU_MAGNETIC_GUIDANCE, 'true');
+    const screen = renderWithStore();
+    expect(screen.store.get(imuShadowEnabledAtom)).toBe(false);
+    expect(screen.queryByLabelText('magneticStopDetectionTitle')).toBeNull();
+    fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
+    expect(
+      screen.getByLabelText('magneticStopDetectionTitle').props
+        .accessibilityState.checked
+    ).toBe(true);
+  });
+
   it('旧IMUシャドーモードのオンを更新後の案内に引き継ぐ', () => {
     storage.set('@TrainLCD:imuShadowEnabled', 'true');
     const { getByLabelText, store } = renderWithStore();

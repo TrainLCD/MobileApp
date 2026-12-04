@@ -45,7 +45,7 @@ import stationState, {
 import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
 import * as appVariant from '~/utils/isDevApp';
 import { createStation, createStationNumber } from '~/utils/test/factories';
-import { DevImuArrival, EnabledImuArrival } from './DevImuArrival';
+import { EnabledImuArrival } from './DevImuArrival';
 
 let mockTarget = { id: 2, line: { lineType: LineType.Subway } } as Station;
 let mockNextByOrigin: Map<number, Station> | null = null;
@@ -211,7 +211,7 @@ it.each([
     }
     mockListener = undefined;
     const store = createStore();
-    store.set(imuShadowEnabledAtom, !!(refreshFollowing || heldStop));
+    store.set(imuShadowEnabledAtom, true);
     store.set(imuRecordingActiveAtom, recording);
     store.set(
       stationsAtom,
@@ -261,7 +261,7 @@ it.each([
     };
     const view = render(
       <Provider store={store}>
-        <DevImuArrival />
+        <EnabledImuArrival />
       </Provider>
     );
     try {
@@ -286,7 +286,7 @@ it.each([
         };
         view.rerender(
           <Provider store={store}>
-            <DevImuArrival />
+            <EnabledImuArrival />
           </Provider>
         );
         const refreshed = store.get(activeImuDepartureAtom);
@@ -449,7 +449,7 @@ it.each([
     AppState.currentState = 'active';
     const view = render(
       <Provider store={store}>
-        <DevImuArrival />
+        <EnabledImuArrival />
       </Provider>
     );
     const captured: recordingStore.Recording = {
@@ -602,6 +602,7 @@ it.each([
       id: 1,
       line: { lineType, transportType: TransportType.Rail },
     } as Station;
+    store.set(imuShadowEnabledAtom, true);
     store.set(backgroundLocationTrackingAtom, tracking);
     store.set(stationAtom, origin);
     store.set(stationsAtom, [origin, mockTarget]);
@@ -616,7 +617,7 @@ it.each([
     try {
       const view = render(
         <Provider store={store}>
-          <DevImuArrival />
+          <EnabledImuArrival />
         </Provider>
       );
       await act(async () => {});
@@ -688,6 +689,7 @@ it.each([
   'skips motion for a leg with transport types %s and %s',
   async (from, to) => {
     const store = createStore();
+    store.set(imuShadowEnabledAtom, true);
     const origin = { id: 1, line: { transportType: from } } as Station;
     mockTarget = { id: 2, line: { transportType: to } } as Station;
     mockListener = undefined;
@@ -704,7 +706,7 @@ it.each([
     try {
       const view = render(
         <Provider store={store}>
-          <DevImuArrival />
+          <EnabledImuArrival />
         </Provider>
       );
       await act(async () => {});
