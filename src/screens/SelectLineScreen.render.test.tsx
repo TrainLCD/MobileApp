@@ -9,6 +9,7 @@ import { useLineSelection } from '~/hooks/useLineSelection';
 import { usePresetCarouselData } from '~/hooks/usePresetCarouselData';
 import { useSelectLineWalkthrough } from '~/hooks/useSelectLineWalkthrough';
 import { useStationsCache } from '~/hooks/useStationsCache';
+import { prefetchLineSelection } from '~/lib/prefetchLineSelection';
 import { pendingQuickActionRouteIdAtom } from '~/store/atoms/navigation';
 import { rideLogEnabledAtom } from '~/store/atoms/rideLog';
 import { stationsCacheAtom } from '~/store/atoms/station';
@@ -84,6 +85,7 @@ jest.mock('~/hooks/usePresetCarouselData');
 jest.mock('~/hooks/useLineSelection');
 jest.mock('~/hooks/useSelectLineWalkthrough');
 jest.mock('~/hooks/useDeviceOrientation');
+jest.mock('~/lib/prefetchLineSelection');
 
 // 子コンポーネント
 jest.mock('~/components/CommonCard', () => ({
@@ -367,6 +369,20 @@ describe('SelectLineScreen', () => {
   });
 
   describe('路線一覧の表示', () => {
+    it('一覧表示時は先頭路線だけ先読みし、選択は確定しない', () => {
+      const lines = [createLine(100), createLine(200)];
+      const lineSelection = defaultLineSelection();
+      setupDefaults({
+        station: createStation(1, { lines: lines as Station['lines'] }),
+        lineSelection,
+      });
+      render(<SelectLineScreen />);
+      expect(jest.mocked(prefetchLineSelection).mock.calls).toEqual([
+        [lines[0]],
+      ]);
+      expect(lineSelection.handleLineSelected).not.toHaveBeenCalled();
+    });
+
     it('駅がない場合はヘッディングが表示されない', () => {
       setupDefaults({ station: null });
 

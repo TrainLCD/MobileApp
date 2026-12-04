@@ -16,6 +16,7 @@ import Typography from './Typography';
 type Props = {
   groups: BusRouteGroup[];
   stationsByLineId?: ReadonlyMap<number, Station[]>;
+  onLinePressIn?: (line: Line) => void;
   onLineSelected: (line: Line) => void;
   disabled?: boolean;
 };
@@ -24,6 +25,7 @@ const RouteCard = memo(
   ({
     group,
     stationsByLineId,
+    onLinePressIn,
     onLineSelected,
     disabled,
   }: Omit<Props, 'groups'> & {
@@ -65,6 +67,7 @@ const RouteCard = memo(
         stations={stationsByLineId?.get(firstLine.id ?? -1)}
         testID={multiple ? undefined : generateLineTestId(firstLine)}
         disabled={!multiple && disabled}
+        onPressIn={multiple ? undefined : () => onLinePressIn?.(firstLine)}
         onPress={() => onLineSelected(firstLine)}
         expandedBackgroundColor={firstLine.color ?? '#333'}
         expanded={expanded}
@@ -81,6 +84,7 @@ const RouteCard = memo(
                     accessibilityRole="button"
                     accessibilityState={{ disabled: !!disabled }}
                     disabled={disabled || !expanded}
+                    onPressIn={() => onLinePressIn?.(line)}
                     onPress={() => onLineSelected(line)}
                     style={[
                       styles.route,
