@@ -14,7 +14,10 @@ import type { RouteStop } from '~/lib/imuShadow';
 import * as recordingStore from '~/lib/imuShadowRecording';
 import { ImuStopTrial, type StopTrialPhase } from '~/lib/imuStopTrial';
 import { rememberTrackDistances } from '~/lib/trackDistances';
-import { holdingImuProgressAtom } from '~/store/atoms/imuArrival';
+import {
+  holdingImuArrivalAtom,
+  holdingImuProgressAtom,
+} from '~/store/atoms/imuArrival';
 import {
   backgroundTrialHandoffAtom,
   imuMagneticGuidanceAtom,
@@ -815,6 +818,20 @@ describe('Canary ETA for a single rail leg', () => {
     expect(store.get(displayApproachingAtom)).toBe(false);
     advance(72_000);
     expect(store.get(displayApproachingAtom)).toBe(true);
+  });
+
+  it('releases an IMU-confirmed arrival when detection is disabled', () => {
+    const { store, send, fix } = start();
+    send('running', 1000);
+    advance(100_000);
+    fix(366);
+    send('stop', 101000);
+    expect(store.get(stationAtom)).toBe(target);
+    expect(store.get(holdingImuArrivalAtom)).toBe(true);
+    act(() => store.set(imuShadowEnabledAtom, false));
+    expect(store.get(holdingImuArrivalAtom)).toBe(false);
+    act(() => store.set(imuShadowEnabledAtom, true));
+    expect(store.get(holdingImuArrivalAtom)).toBe(false);
   });
 
   it('reconsiders a coarse platform fix when only the target lies within its accuracy radius', () => {

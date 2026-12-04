@@ -160,6 +160,16 @@ describe('ExperimentalSettingsScreen', () => {
     expect(createStore().get(imuShadowEnabledAtom)).toBe(false);
   });
 
+  it('旧IMUシャドーモードのオンを更新後の案内に引き継ぐ', () => {
+    storage.set('@TrainLCD:imuShadowEnabled', 'true');
+    const { getByLabelText, store } = renderWithStore();
+    expect(store.get(imuShadowEnabledAtom)).toBe(true);
+    expect(
+      getByLabelText('trainMotionDetectionTitle').props.accessibilityState
+        .checked
+    ).toBe(true);
+  });
+
   it('センサーで列車の発車・停車を検出の保存に失敗すると以前の設定を維持する', () => {
     jest.replaceProperty(appVariant, 'isDevApp', true);
     storage.set(STORAGE_KEYS.IMU_SHADOW_ENABLED, 'true');

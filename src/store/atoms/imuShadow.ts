@@ -7,10 +7,19 @@ import type {
   StopTrialPhase,
 } from '~/lib/imuStopTrial';
 import { storage } from '~/lib/storage';
+import { lastImuArrivalAtom } from './station';
 
-// Restore the opt-in before the ride screen chooses which IMU mode to use.
-export const imuShadowEnabledAtom = atomWithLazy(
+// Existing shadow-mode users retain their opt-in for motion-based guidance.
+const motionPreferenceAtom = atomWithLazy(
   () => storage.getString(STORAGE_KEYS.IMU_SHADOW_ENABLED) === 'true'
+);
+
+export const imuShadowEnabledAtom = atom(
+  (get) => get(motionPreferenceAtom),
+  (_get, set, enabled: boolean) => {
+    set(motionPreferenceAtom, enabled);
+    if (!enabled) set(lastImuArrivalAtom, null);
+  }
 );
 
 const magneticGuidancePreferenceAtom = atomWithLazy(
