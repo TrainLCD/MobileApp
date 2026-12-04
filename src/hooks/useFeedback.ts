@@ -148,7 +148,9 @@ export const useFeedback = (
                 store.get(imuMagneticGuidanceAtom)
               ),
               toggle(
-                isJapanese ? 'IMUシャドーモード' : 'IMU shadow mode',
+                isJapanese
+                  ? '端末の動きで乗車案内を補助'
+                  : 'Use device motion for ride guidance',
                 store.get(imuShadowEnabledAtom)
               )
             );

@@ -13,8 +13,13 @@ export const imuShadowEnabledAtom = atomWithLazy(
   () => storage.getString(STORAGE_KEYS.IMU_SHADOW_ENABLED) === 'true'
 );
 
-export const imuMagneticGuidanceAtom = atomWithLazy(
+const magneticGuidancePreferenceAtom = atomWithLazy(
   () => storage.getString(STORAGE_KEYS.IMU_MAGNETIC_GUIDANCE) === 'true'
+);
+
+export const imuMagneticGuidanceAtom = atom(
+  (get) => get(imuShadowEnabledAtom) && get(magneticGuidancePreferenceAtom),
+  (_get, set, enabled: boolean) => set(magneticGuidancePreferenceAtom, enabled)
 );
 
 // Exposed only while the recorder synchronously publishes its final phase reset.

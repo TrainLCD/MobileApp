@@ -92,8 +92,7 @@ describe('ExperimentalSettingsScreen', () => {
     for (const label of [
       'untouchableModeTitle',
       'servicePatternDetectionTitle',
-      'IMU shadow mode',
-      'Use magnetic field for stop detection',
+      'Use device motion for ride guidance',
       'remoteTTSOverrideAuto',
     ]) {
       expect(getByLabelText(label)).toBeTruthy();
@@ -125,23 +124,38 @@ describe('ExperimentalSettingsScreen', () => {
     jest.replaceProperty(appVariant, 'isDevApp', true);
     const label = 'Use magnetic field for stop detection';
     let screen = renderWithStore();
+    expect(screen.queryByLabelText(label)).toBeNull();
+    fireEvent.press(
+      screen.getByLabelText('Use device motion for ride guidance')
+    );
     for (const enabled of [true, false]) {
       fireEvent.press(screen.getByLabelText(label));
       expect(storage.getString(STORAGE_KEYS.IMU_MAGNETIC_GUIDANCE)).toBe(
         String(enabled)
       );
+      fireEvent.press(
+        screen.getByLabelText('Use device motion for ride guidance')
+      );
+      expect(screen.queryByLabelText(label)).toBeNull();
       screen.unmount();
       screen = renderWithStore();
+      expect(screen.queryByLabelText(label)).toBeNull();
+      fireEvent.press(
+        screen.getByLabelText('Use device motion for ride guidance')
+      );
       expect(
         screen.getByLabelText(label).props.accessibilityState.checked
       ).toBe(enabled);
     }
+    fireEvent.press(
+      screen.getByLabelText('Use device motion for ride guidance')
+    );
   });
 
-  it('開発版で設定したIMUシャドーモードのオン・オフを次回起動時にも反映する', () => {
+  it('開発版で設定した端末の動きで乗車案内を補助のオン・オフを次回起動時にも反映する', () => {
     jest.replaceProperty(appVariant, 'isDevApp', true);
     const { getByLabelText, store } = renderWithStore();
-    const toggle = () => getByLabelText('IMU shadow mode');
+    const toggle = () => getByLabelText('Use device motion for ride guidance');
 
     expect(store.get(imuShadowEnabledAtom)).toBe(false);
     expect(toggle().props.accessibilityState.checked).toBe(false);
@@ -154,7 +168,7 @@ describe('ExperimentalSettingsScreen', () => {
     expect(createStore().get(imuShadowEnabledAtom)).toBe(false);
   });
 
-  it('IMUシャドーモードの保存に失敗すると以前の設定を維持する', () => {
+  it('端末の動きで乗車案内を補助の保存に失敗すると以前の設定を維持する', () => {
     jest.replaceProperty(appVariant, 'isDevApp', true);
     storage.set(STORAGE_KEYS.IMU_SHADOW_ENABLED, 'true');
     const { getByLabelText, store } = renderWithStore();
@@ -163,7 +177,7 @@ describe('ExperimentalSettingsScreen', () => {
     });
     jest.spyOn(console, 'error').mockImplementation(() => {});
 
-    fireEvent.press(getByLabelText('IMU shadow mode'));
+    fireEvent.press(getByLabelText('Use device motion for ride guidance'));
 
     expect(store.get(imuShadowEnabledAtom)).toBe(true);
     expect(createStore().get(imuShadowEnabledAtom)).toBe(true);
@@ -172,11 +186,11 @@ describe('ExperimentalSettingsScreen', () => {
     );
   });
 
-  it('App ClipでIMUシャドーモードと系統検知を表示しない', () => {
+  it('App Clipで端末の動きで乗車案内を補助と系統検知を表示しない', () => {
     jest.replaceProperty(appVariant, 'isDevApp', true);
     mockIsClip = true;
     const { queryByLabelText, queryByText } = renderWithStore();
-    expect(queryByLabelText('IMU shadow mode')).toBeNull();
+    expect(queryByLabelText('Use device motion for ride guidance')).toBeNull();
     expect(queryByLabelText('servicePatternDetectionTitle')).toBeNull();
     expect(queryByText('servicePatternDetectionDescription')).toBeNull();
   });

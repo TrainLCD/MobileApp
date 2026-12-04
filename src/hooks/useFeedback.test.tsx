@@ -42,8 +42,8 @@ it('本番で変更した試験的機能の設定をフィードバック本文�
       'experimentalSettings',
       'untouchableModeTitle: OFF',
       'servicePatternDetectionTitle: ON',
-      'Use magnetic field for stop detection: ON',
-      'IMU shadow mode: OFF',
+      'Use magnetic field for stop detection: OFF',
+      'Use device motion for ride guidance: OFF',
       'remoteTTSOverrideTitle: auto',
     ]);
   } finally {

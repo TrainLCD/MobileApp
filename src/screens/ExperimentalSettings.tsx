@@ -379,16 +379,9 @@ const ExperimentalSettingsScreen: React.FC = () => {
                   <ToggleItem
                     title={
                       isJapanese
-                        ? '停車判定に磁気を併用'
-                        : 'Use magnetic field for stop detection'
+                        ? '端末の動きで乗車案内を補助'
+                        : 'Use device motion for ride guidance'
                     }
-                    state={magneticGuidance}
-                    onToggle={toggleMagneticGuidance}
-                  />
-                </View>
-                <View style={styles.toggleSpacer}>
-                  <ToggleItem
-                    title={isJapanese ? 'IMUシャドーモード' : 'IMU shadow mode'}
                     state={imuShadowEnabled}
                     onToggle={handleToggleImuShadow}
                   />
@@ -397,9 +390,22 @@ const ExperimentalSettingsScreen: React.FC = () => {
                   style={[styles.description, { color: colors.secondaryText }]}
                 >
                   {isJapanese
-                    ? '走行画面で測位の実験記録を作成します。到着判定には反映せず、記録を自動送信しません。'
-                    : 'Record an experiment in the ride screen without changing arrival detection or uploading the recording.'}
+                    ? '端末の動きから列車の発車・停車を検出し、次の駅への接近や到着の案内に使います。記録は自動送信しません。'
+                    : 'Use the motion of your device to detect departures and stops and help announce the next station. Recordings are not uploaded automatically.'}
                 </Typography>
+                {imuShadowEnabled && (
+                  <View style={styles.toggleSpacer}>
+                    <ToggleItem
+                      title={
+                        isJapanese
+                          ? '停車判定に磁気を併用'
+                          : 'Use magnetic field for stop detection'
+                      }
+                      state={magneticGuidance}
+                      onToggle={toggleMagneticGuidance}
+                    />
+                  </View>
+                )}
               </>
             )}
           <Typography style={styles.sectionTitle}>
