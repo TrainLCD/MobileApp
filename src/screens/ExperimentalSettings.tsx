@@ -31,12 +31,10 @@ import { consoleLogOptInAtom } from '~/store/atoms/telemetry';
 import { isLEDThemeAtom } from '~/store/atoms/theme';
 import tuningState from '~/store/atoms/tuning';
 import { isJapanese, translate } from '~/translation';
-import { copyTextToClipboard } from '~/utils/clipboard';
 import {
   showDialog,
   showDialogWhilePresenting,
 } from '~/utils/dialogPresentation';
-import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
 import { isDevApp } from '~/utils/isDevApp';
 import { STORAGE_KEYS } from '../constants';
 import { storage } from '../lib/storage';
@@ -399,37 +397,9 @@ const ExperimentalSettingsScreen: React.FC = () => {
                   style={[styles.description, { color: colors.secondaryText }]}
                 >
                   {isJapanese
-                    ? '走行画面で実験記録を作成できます。どちらかのIMU設定を有効にすると、検出した発車と駅間所要時間から次の停車駅への接近を案内します。'
-                    : 'Record an experiment on the ride screen. With either IMU setting enabled, a detected departure and the estimated travel time trigger guidance for the next stop.'}
+                    ? '走行画面で測位の実験記録を作成します。到着判定には反映せず、記録を自動送信しません。'
+                    : 'Record an experiment in the ride screen without changing arrival detection or uploading the recording.'}
                 </Typography>
-                {(imuShadowEnabled || magneticGuidance) && (
-                  <Button
-                    outline
-                    style={styles.toggleSpacer}
-                    onPress={async () => {
-                      const copied = await copyTextToClipboard(
-                        JSON.stringify(
-                          { imuDecisions: getImuDecisionDiagnostics() },
-                          null,
-                          2
-                        )
-                      );
-                      showDialog(
-                        copied
-                          ? isJapanese
-                            ? 'IMU判定履歴をコピーしました'
-                            : 'IMU decision history copied'
-                          : isJapanese
-                            ? 'コピーできませんでした'
-                            : 'Could not copy IMU decision history'
-                      );
-                    }}
-                  >
-                    {isJapanese
-                      ? 'IMU判定履歴をJSONでコピー'
-                      : 'Copy IMU decision history as JSON'}
-                  </Button>
-                )}
               </>
             )}
           <Typography style={styles.sectionTitle}>
