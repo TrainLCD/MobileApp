@@ -12,12 +12,14 @@ import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
 import { consoleLogOptInAtom } from '~/store/atoms/telemetry';
 import tuningState from '~/store/atoms/tuning';
+import { copyTextToClipboard } from '~/utils/clipboard';
 import {
   completePresentedDialogDismissal,
   dismissPresentedDialog,
   getDialogPresentationSnapshot,
   resetDialogPresentationForTests,
 } from '~/utils/dialogPresentation';
+import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
 import * as appVariant from '~/utils/isDevApp';
 import * as telemetryConfig from '~/utils/telemetryConfig';
 import ExperimentalSettingsScreen from './ExperimentalSettings';
@@ -45,7 +47,9 @@ jest.mock('~/components/FooterTabBar', () => () => null);
 jest.mock('~/components/SettingsHeader', () => ({
   SettingsHeader: () => null,
 }));
-jest.mock('~/components/Button', () => () => null);
+jest.mock('~/utils/clipboard', () => ({
+  copyTextToClipboard: jest.fn(async () => true),
+}));
 jest.mock('~/translation', () => ({
   translate: (key: string) => key,
   isJapanese: false,
@@ -101,6 +105,23 @@ describe('ExperimentalSettingsScreen', () => {
     expect(queryByLabelText('optInTelemetryTitle')).toBeNull();
     expect(queryByLabelText('consoleLogTelemetryTitle')).toBeNull();
   });
+
+  it.each(['IMU shadow mode', 'Use magnetic field for stop detection'])(
+    'copies local decision history with %s enabled in production',
+    (label) => {
+      jest.replaceProperty(appVariant, 'isDevApp', false);
+      const { getByLabelText, queryByText, getByText } = renderWithStore();
+      const copy = 'Copy IMU decision history as JSON';
+      expect(queryByText(copy)).toBeNull();
+      fireEvent.press(getByLabelText(label));
+      fireEvent.press(getByText(copy));
+      expect(copyTextToClipboard).toHaveBeenCalledWith(
+        JSON.stringify({ imuDecisions: getImuDecisionDiagnostics() }, null, 2)
+      );
+      fireEvent.press(getByLabelText(label));
+      expect(queryByText(copy)).toBeNull();
+    }
+  );
 
   it('カナリア版で種別違いの検知を明示的に有効化し、オフに戻せる', () => {
     jest.replaceProperty(appVariant, 'isCanaryApp', true);

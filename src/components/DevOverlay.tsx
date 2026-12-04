@@ -30,7 +30,10 @@ import { useTelemetryEnabled } from '~/hooks/useTelemetryEnabled';
 import { useThreshold } from '~/hooks/useThreshold';
 import { getMaxPermitAccuracy, isEtaAssistEnabled } from '~/lib/remoteConfig';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
-import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
+import {
+  imuMagneticGuidanceAtom,
+  imuShadowEnabledAtom,
+} from '~/store/atoms/imuShadow';
 import {
   accuracyHistoryAtom,
   backgroundLocationTrackingAtom,
@@ -411,6 +414,7 @@ const DevOverlay: React.FC<Props> = ({ unrotated = false }) => {
   const [isExpanded, setIsExpanded] = useState(false);
   const [expandedHeight, setExpandedHeight] = useState(0);
   const [headerHeight, setHeaderHeight] = useState(0);
+  const magneticGuidance = useAtomValue(imuMagneticGuidanceAtom);
   const imuShadowEnabled = useAtomValue(imuShadowEnabledAtom);
   const showImuShadow =
     imuShadowEnabled &&
@@ -626,7 +630,10 @@ const DevOverlay: React.FC<Props> = ({ unrotated = false }) => {
       accuracyOutlier,
       pipelineCounts: getLocationPipelineCounts(),
       heartbeat: getLocationHeartbeatStats(),
-      imuDecisions: getImuDecisionDiagnostics(),
+      imuDecisions:
+        imuShadowEnabled || magneticGuidance
+          ? getImuDecisionDiagnostics()
+          : undefined,
       locationDelivery: getLocationDeliveryDiagnostics(),
       skipSmoothing: smoothingDecision.skipSmoothing,
       lineType: smoothingDecision.lineType,

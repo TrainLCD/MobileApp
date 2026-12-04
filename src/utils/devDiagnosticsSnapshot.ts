@@ -82,7 +82,7 @@ export type DevDiagnosticsInput = {
   heartbeat: LocationHeartbeatStats;
   /** iOSネイティブの背景補完。前景JSのheartbeatとは別集計です。 */
   backgroundHeartbeat: BackgroundLocationDiagnostics;
-  imuDecisions: ReturnType<typeof getImuDecisionDiagnostics>;
+  imuDecisions?: ReturnType<typeof getImuDecisionDiagnostics>;
   locationDelivery: ReturnType<typeof getLocationDeliveryDiagnostics>;
   /** 表示に使っている速度(m/s)と、それが実測かどうか */
   effectiveSpeedMps: number;

@@ -33,6 +33,7 @@ import {
   backgroundTrialHandoffAtom,
   imuMagneticGuidanceAtom,
   imuRecordingActiveAtom,
+  imuShadowEnabledAtom,
   recordedRidePhaseAtom,
 } from '~/store/atoms/imuShadow';
 import {
@@ -61,7 +62,6 @@ import {
   recordImuDecision,
   type TimedImuDecision,
 } from '~/utils/imuDecisionDiagnostics';
-import { isCanaryApp } from '~/utils/isDevApp';
 import { getTimetableService } from '~/utils/isPass';
 import { monotonicNow } from '~/utils/monotonicNow';
 
@@ -94,6 +94,8 @@ export const DevImuArrival = () => {
   const simulation = useAtomValue(autoModeEnabledAtom);
   const recording = useAtomValue(imuRecordingActiveAtom);
   const magneticGuidance = useAtomValue(imuMagneticGuidanceAtom);
+  const shadowEnabled = useAtomValue(imuShadowEnabledAtom);
+  const imuExperimentEnabled = magneticGuidance || shadowEnabled;
   const active = useIsAppActive();
   const focused = useIsFocused();
   const correction = useAtomValue(manualStationCorrectionAtom);
@@ -101,6 +103,11 @@ export const DevImuArrival = () => {
   const onRideScreen = focused && !simulation;
   const departure = useAtomValue(activeImuDepartureAtom);
   useEffect(() => {
+    if (!imuExperimentEnabled) {
+      if (departure?.etaDeparture)
+        store.set(clearImuDepartureAtom, departure.leg);
+      return;
+    }
     const etaSeconds = departure?.leg.etaSeconds;
     if (
       departure?.etaDeparture == null ||
@@ -121,7 +128,7 @@ export const DevImuArrival = () => {
     }
     const timer = setTimeout(approach, delay);
     return () => clearTimeout(timer);
-  }, [departure, store]);
+  }, [departure, imuExperimentEnabled, store]);
 
   const displayedLeg = useRef<Leg | null>(null);
   const session = useRef<{
@@ -271,7 +278,7 @@ export const DevImuArrival = () => {
           targetVisit: target,
           etaRoute,
           etaDeparture:
-            isCanaryApp && leg.etaSeconds != null
+            imuExperimentEnabled && leg.etaSeconds != null
               ? (ride.firstDeparture ?? undefined)
               : undefined,
           stations,
@@ -285,7 +292,7 @@ export const DevImuArrival = () => {
     if (
       ride.firstDeparture != null &&
       (ride.target == null ||
-        (isCanaryApp &&
+        (imuExperimentEnabled &&
           leg.etaSeconds != null &&
           (displayedLeg.current?.etaSeconds !== leg.etaSeconds ||
             store.get(activeImuDepartureAtom)?.leg === displayedLeg.current)))
@@ -297,6 +304,7 @@ export const DevImuArrival = () => {
       outcome: Parameters<typeof recordImuDecision>[0]['outcome'],
       sensorMs: number
     ) => {
+      if (!imuExperimentEnabled) return;
       const fix = store.get(locationAtom);
       recordImuDecision(
         {
@@ -573,6 +581,7 @@ export const DevImuArrival = () => {
     enabled,
     recording,
     magneticGuidance,
+    imuExperimentEnabled,
     route,
     travelsInStoredOrder,
     origin,
