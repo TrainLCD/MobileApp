@@ -8,7 +8,7 @@ import {
   selectedBoundAtom,
   stationsAtom,
 } from '../store/atoms/station';
-import { isJapanese } from '../translation';
+import { isJapanese, translate } from '../translation';
 import getIsPass from '../utils/isPass';
 import {
   clearWidget,
@@ -63,9 +63,9 @@ export const useUpdateWidget = (): void => {
   const boundStationName = useMemo(() => {
     const names = directionalStops
       .map((s) => (isJapanese ? s.name : s.nameRoman))
-      .join(isJapanese ? '・' : '/');
+      .join(translate('directionSeparator'));
 
-    return isJapanese ? `${names}方面` : names;
+    return translate('directionNames', { names });
   }, [directionalStops]);
 
   const widgetState = useMemo(

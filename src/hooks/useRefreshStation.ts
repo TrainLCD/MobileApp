@@ -181,16 +181,15 @@ export const useRefreshStation = (): void => {
       const stationNumberMaybeEmpty = `${
         stationNumber ? `(${stationNumber})` : ''
       }`;
-      const approachingText = isJapanese
-        ? `まもなく、${s.name}${stationNumberMaybeEmpty}に到着します。`
-        : `Arriving at ${s.nameRoman}${stationNumberMaybeEmpty}.`;
-      const arrivedText = isJapanese
-        ? `ただいま、${s.name}${stationNumberMaybeEmpty}に到着しました。`
-        : `Now stopping at ${s.nameRoman}${stationNumberMaybeEmpty}.`;
-
+      const station = `${isJapanese ? s.name : s.nameRoman}${stationNumberMaybeEmpty}`;
       await sendNotificationAsync({
-        title: isJapanese ? 'お知らせ' : 'Announcement',
-        body: notifyType === 'APPROACHING' ? approachingText : arrivedText,
+        title: translate('announcementTitle'),
+        body: translate(
+          notifyType === 'APPROACHING'
+            ? 'notificationApproaching'
+            : 'notificationArrived',
+          { station }
+        ),
       });
     },
     [getStationNumberIndex]

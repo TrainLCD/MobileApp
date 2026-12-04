@@ -11,7 +11,7 @@ import {
   selectedDirectionAtom,
   stationsAtom,
 } from '../store/atoms/station';
-import { isJapanese } from '../translation';
+import { isJapanese, translate } from '../translation';
 import getIsPass from '../utils/isPass';
 import {
   startLiveUpdate,
@@ -100,12 +100,8 @@ export const useUpdateLiveActivities = (): void => {
     if (selectedDirection && isFullLoopLine) {
       return directionToDirectionName(currentStation?.line, selectedDirection);
     }
-    if (isJapanese) {
-      return (trainType?.name ?? '各駅停車')
-        .replace(parenthesisRegexp, '')
-        .replace(/\n/, '');
-    }
-    return (trainType?.nameRoman ?? 'Local')
+    const name = isJapanese ? trainType?.name : trainType?.nameRoman;
+    return (name ?? translate('localTrainLabel'))
       .replace(parenthesisRegexp, '')
       .replace(/\n/, '');
   }, [
@@ -122,9 +118,9 @@ export const useUpdateLiveActivities = (): void => {
   const boundStationName = useMemo(() => {
     const names = directionalStops
       .map((s) => (isJapanese ? s.name : s.nameRoman))
-      .join(isJapanese ? '・' : '/');
+      .join(translate('directionSeparator'));
 
-    return isJapanese ? `${names}方面` : names;
+    return translate('directionNames', { names });
   }, [directionalStops]);
 
   const boundStationNumber = useMemo(() => {

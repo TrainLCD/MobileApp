@@ -5,7 +5,7 @@ import type { HeaderLangState } from '../models/HeaderTransitionState';
 import type { PreferredLanguage } from '../models/PreferredLanguage';
 import { headerStateAtom } from '../store/atoms/navigation';
 import { selectedDirectionAtom } from '../store/atoms/station';
-import { isJapanese } from '../translation';
+import { isJapanese, translate } from '../translation';
 import { useLoopLine } from './useLoopLine';
 
 export const useLoopLineBound = (
@@ -45,12 +45,11 @@ export const useLoopLineBound = (
 
       const overrideLanguage = preferredLanguage ?? fixedHeaderLangState;
 
-      switch (overrideLanguage) {
-        case 'EN':
-          return `${boundStations.map((s) => s.nameRoman).join(' & ')}`;
-        default:
-          return `${boundStations.map((s) => s.name).join('・')}方面`;
-      }
+      const locale = overrideLanguage === 'EN' ? 'en' : 'ja';
+      const names = boundStations
+        .map((s) => (locale === 'en' ? s.nameRoman : s.name))
+        .join(translate('cardBoundSeparator', { locale }));
+      return translate('directionNames', { locale, names });
     },
     [
       fixedHeaderLangState,

@@ -595,7 +595,7 @@ const stationLabel = (station: Station | null | undefined): string => {
   if (!stripped) {
     return '';
   }
-  return isJapanese ? `${stripped}駅` : `${stripped} Sta.`;
+  return translate('stationWithSuffix', { station: stripped });
 };
 
 type MarkerPosition = 'above-dot' | 'segment-top' | null;
