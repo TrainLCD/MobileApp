@@ -142,13 +142,11 @@ export const useFeedback = (
           ) {
             settings.push(
               toggle(
-                isJapanese
-                  ? '停車判定に磁気を併用'
-                  : 'Use magnetic field for stop detection',
+                translate('magneticStopDetectionTitle'),
                 store.get(imuMagneticGuidanceAtom)
               ),
               toggle(
-                isJapanese ? 'IMUシャドーモード' : 'IMU shadow mode',
+                translate('trainMotionDetectionTitle'),
                 store.get(imuShadowEnabledAtom)
               )
             );

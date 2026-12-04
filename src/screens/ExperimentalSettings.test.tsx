@@ -92,8 +92,7 @@ describe('ExperimentalSettingsScreen', () => {
     for (const label of [
       'untouchableModeTitle',
       'servicePatternDetectionTitle',
-      'IMU shadow mode',
-      'Use magnetic field for stop detection',
+      'trainMotionDetectionTitle',
       'remoteTTSOverrideAuto',
     ]) {
       expect(getByLabelText(label)).toBeTruthy();
@@ -123,25 +122,32 @@ describe('ExperimentalSettingsScreen', () => {
 
   it('磁気併用のオン・オフを保存し、次回起動時のトグルに反映する', () => {
     jest.replaceProperty(appVariant, 'isDevApp', true);
-    const label = 'Use magnetic field for stop detection';
+    const label = 'magneticStopDetectionTitle';
     let screen = renderWithStore();
+    expect(screen.queryByLabelText(label)).toBeNull();
+    fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
     for (const enabled of [true, false]) {
       fireEvent.press(screen.getByLabelText(label));
       expect(storage.getString(STORAGE_KEYS.IMU_MAGNETIC_GUIDANCE)).toBe(
         String(enabled)
       );
+      fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
+      expect(screen.queryByLabelText(label)).toBeNull();
       screen.unmount();
       screen = renderWithStore();
+      expect(screen.queryByLabelText(label)).toBeNull();
+      fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
       expect(
         screen.getByLabelText(label).props.accessibilityState.checked
       ).toBe(enabled);
     }
+    fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
   });
 
-  it('開発版で設定したIMUシャドーモードのオン・オフを次回起動時にも反映する', () => {
+  it('開発版で設定したセンサーで列車の発車・停車を検出のオン・オフを次回起動時にも反映する', () => {
     jest.replaceProperty(appVariant, 'isDevApp', true);
     const { getByLabelText, store } = renderWithStore();
-    const toggle = () => getByLabelText('IMU shadow mode');
+    const toggle = () => getByLabelText('trainMotionDetectionTitle');
 
     expect(store.get(imuShadowEnabledAtom)).toBe(false);
     expect(toggle().props.accessibilityState.checked).toBe(false);
@@ -154,7 +160,29 @@ describe('ExperimentalSettingsScreen', () => {
     expect(createStore().get(imuShadowEnabledAtom)).toBe(false);
   });
 
-  it('IMUシャドーモードの保存に失敗すると以前の設定を維持する', () => {
+  it('旧設定で磁気併用だけがオンならセンサー案内を開始しない', () => {
+    storage.set(STORAGE_KEYS.IMU_MAGNETIC_GUIDANCE, 'true');
+    const screen = renderWithStore();
+    expect(screen.store.get(imuShadowEnabledAtom)).toBe(false);
+    expect(screen.queryByLabelText('magneticStopDetectionTitle')).toBeNull();
+    fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
+    expect(
+      screen.getByLabelText('magneticStopDetectionTitle').props
+        .accessibilityState.checked
+    ).toBe(true);
+  });
+
+  it('旧IMUシャドーモードのオンを更新後の案内に引き継ぐ', () => {
+    storage.set('@TrainLCD:imuShadowEnabled', 'true');
+    const { getByLabelText, store } = renderWithStore();
+    expect(store.get(imuShadowEnabledAtom)).toBe(true);
+    expect(
+      getByLabelText('trainMotionDetectionTitle').props.accessibilityState
+        .checked
+    ).toBe(true);
+  });
+
+  it('センサーで列車の発車・停車を検出の保存に失敗すると以前の設定を維持する', () => {
     jest.replaceProperty(appVariant, 'isDevApp', true);
     storage.set(STORAGE_KEYS.IMU_SHADOW_ENABLED, 'true');
     const { getByLabelText, store } = renderWithStore();
@@ -163,7 +191,7 @@ describe('ExperimentalSettingsScreen', () => {
     });
     jest.spyOn(console, 'error').mockImplementation(() => {});
 
-    fireEvent.press(getByLabelText('IMU shadow mode'));
+    fireEvent.press(getByLabelText('trainMotionDetectionTitle'));
 
     expect(store.get(imuShadowEnabledAtom)).toBe(true);
     expect(createStore().get(imuShadowEnabledAtom)).toBe(true);
@@ -172,11 +200,11 @@ describe('ExperimentalSettingsScreen', () => {
     );
   });
 
-  it('App ClipでIMUシャドーモードと系統検知を表示しない', () => {
+  it('App Clipでセンサーで列車の発車・停車を検出と系統検知を表示しない', () => {
     jest.replaceProperty(appVariant, 'isDevApp', true);
     mockIsClip = true;
     const { queryByLabelText, queryByText } = renderWithStore();
-    expect(queryByLabelText('IMU shadow mode')).toBeNull();
+    expect(queryByLabelText('trainMotionDetectionTitle')).toBeNull();
     expect(queryByLabelText('servicePatternDetectionTitle')).toBeNull();
     expect(queryByText('servicePatternDetectionDescription')).toBeNull();
   });

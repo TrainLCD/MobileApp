@@ -7,7 +7,10 @@ import { MAX_PERMIT_ACCURACY } from '~/constants/location';
 import { BAD_ACCURACY_THRESHOLD } from '~/constants/threshold';
 import * as remoteConfigModule from '~/lib/remoteConfig';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
-import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
+import {
+  imuMagneticGuidanceAtom,
+  imuShadowEnabledAtom,
+} from '~/store/atoms/imuShadow';
 import {
   accuracyHistoryAtom,
   backgroundLocationTrackingAtom,
@@ -194,6 +197,7 @@ describe('DevOverlay', () => {
       if (atom === autoModeEnabledAtom) {
         return autoModeEnabled as never;
       }
+      if (atom === imuMagneticGuidanceAtom) return true as never;
       if (atom === imuShadowEnabledAtom) {
         return imuShadowEnabled as never;
       }
@@ -370,7 +374,18 @@ describe('DevOverlay', () => {
       resetLocationHeartbeatStats();
     });
 
+    it('omits the IMU history when only magnetic guidance is enabled', async () => {
+      const { getByTestId } = render(<DevOverlay />);
+      await act(async () =>
+        fireEvent.press(getByTestId('dev-overlay-copy-button'))
+      );
+      expect(
+        JSON.parse(mockCopyTextToClipboard.mock.calls[0][0])
+      ).not.toHaveProperty('imuDecisions');
+    });
+
     it('ボタンを押すと診断情報をクリップボードへ載せる', async () => {
+      setupAtomValues({ imuShadowEnabled: true });
       const { getByTestId } = render(<DevOverlay />);
 
       fireEvent.press(getByTestId('dev-overlay-copy-button'));

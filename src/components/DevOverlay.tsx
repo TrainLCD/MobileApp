@@ -626,7 +626,7 @@ const DevOverlay: React.FC<Props> = ({ unrotated = false }) => {
       accuracyOutlier,
       pipelineCounts: getLocationPipelineCounts(),
       heartbeat: getLocationHeartbeatStats(),
-      imuDecisions: getImuDecisionDiagnostics(),
+      imuDecisions: imuShadowEnabled ? getImuDecisionDiagnostics() : undefined,
       locationDelivery: getLocationDeliveryDiagnostics(),
       skipSmoothing: smoothingDecision.skipSmoothing,
       lineType: smoothingDecision.lineType,

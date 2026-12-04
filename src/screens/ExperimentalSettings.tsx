@@ -30,7 +30,7 @@ import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePattern
 import { consoleLogOptInAtom } from '~/store/atoms/telemetry';
 import { isLEDThemeAtom } from '~/store/atoms/theme';
 import tuningState from '~/store/atoms/tuning';
-import { isJapanese, translate } from '~/translation';
+import { translate } from '~/translation';
 import {
   showDialog,
   showDialogWhilePresenting,
@@ -377,18 +377,7 @@ const ExperimentalSettingsScreen: React.FC = () => {
               <>
                 <View style={styles.toggleSpacer}>
                   <ToggleItem
-                    title={
-                      isJapanese
-                        ? '停車判定に磁気を併用'
-                        : 'Use magnetic field for stop detection'
-                    }
-                    state={magneticGuidance}
-                    onToggle={toggleMagneticGuidance}
-                  />
-                </View>
-                <View style={styles.toggleSpacer}>
-                  <ToggleItem
-                    title={isJapanese ? 'IMUシャドーモード' : 'IMU shadow mode'}
+                    title={translate('trainMotionDetectionTitle')}
                     state={imuShadowEnabled}
                     onToggle={handleToggleImuShadow}
                   />
@@ -396,10 +385,17 @@ const ExperimentalSettingsScreen: React.FC = () => {
                 <Typography
                   style={[styles.description, { color: colors.secondaryText }]}
                 >
-                  {isJapanese
-                    ? '走行画面で測位の実験記録を作成します。到着判定には反映せず、記録を自動送信しません。'
-                    : 'Record an experiment in the ride screen without changing arrival detection or uploading the recording.'}
+                  {translate('trainMotionDetectionDescription')}
                 </Typography>
+                {imuShadowEnabled && (
+                  <View style={styles.toggleSpacer}>
+                    <ToggleItem
+                      title={translate('magneticStopDetectionTitle')}
+                      state={magneticGuidance}
+                      onToggle={toggleMagneticGuidance}
+                    />
+                  </View>
+                )}
               </>
             )}
           <Typography style={styles.sectionTitle}>
