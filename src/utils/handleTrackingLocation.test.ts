@@ -1,7 +1,7 @@
 import type * as Location from 'expo-location';
 import { MAX_PERMIT_ACCURACY } from '~/constants/location';
 import { store } from '~/store';
-import { imuRecordingActiveAtom } from '~/store/atoms/imuShadow';
+import { shadowRecordingActiveAtom } from '~/store/atoms/imuShadow';
 import {
   setLocation,
   setLocationAccuracyOutlier,
@@ -133,7 +133,7 @@ describe('handleTrackingLocation', () => {
     expect(mockSetLocation).toHaveBeenCalledWith(loc);
   });
 
-  it.each([servicePatternDetectionEnabledAtom, imuRecordingActiveAtom])(
+  it.each([servicePatternDetectionEnabledAtom, shadowRecordingActiveAtom])(
     '本番で系統検知またはIMU記録中は生の測位を更新する',
     (enabledAtom) => {
       store.set(enabledAtom, true);

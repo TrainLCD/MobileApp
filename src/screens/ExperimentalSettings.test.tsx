@@ -172,10 +172,13 @@ describe('ExperimentalSettingsScreen', () => {
     );
   });
 
-  it('App ClipでIMUシャドーモードを表示しない', () => {
+  it('App ClipでIMUシャドーモードと系統検知を表示しない', () => {
     jest.replaceProperty(appVariant, 'isDevApp', true);
     mockIsClip = true;
-    expect(renderWithStore().queryByLabelText('IMU shadow mode')).toBeNull();
+    const { queryByLabelText, queryByText } = renderWithStore();
+    expect(queryByLabelText('IMU shadow mode')).toBeNull();
+    expect(queryByLabelText('servicePatternDetectionTitle')).toBeNull();
+    expect(queryByText('servicePatternDetectionDescription')).toBeNull();
   });
 
   it('ポートレートモードのトグルは外観設定へ移設され表示されない', () => {

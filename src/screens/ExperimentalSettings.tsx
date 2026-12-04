@@ -356,18 +356,22 @@ const ExperimentalSettingsScreen: React.FC = () => {
             {translate('untouchableModeDescription')}
           </Typography>
 
-          <View style={styles.toggleSpacer}>
-            <ToggleItem
-              title={translate('servicePatternDetectionTitle')}
-              state={servicePatternDetectionEnabled}
-              onToggle={handleToggleServicePatternDetection}
-            />
-          </View>
-          <Typography
-            style={[styles.description, { color: colors.secondaryText }]}
-          >
-            {translate('servicePatternDetectionDescription')}
-          </Typography>
+          {!isClip() && (
+            <>
+              <View style={styles.toggleSpacer}>
+                <ToggleItem
+                  title={translate('servicePatternDetectionTitle')}
+                  state={servicePatternDetectionEnabled}
+                  onToggle={handleToggleServicePatternDetection}
+                />
+              </View>
+              <Typography
+                style={[styles.description, { color: colors.secondaryText }]}
+              >
+                {translate('servicePatternDetectionDescription')}
+              </Typography>
+            </>
+          )}
           {!isClip() &&
             (Platform.OS === 'ios' || Platform.OS === 'android') && (
               <>

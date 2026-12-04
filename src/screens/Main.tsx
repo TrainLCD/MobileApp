@@ -236,6 +236,7 @@ const FxServicePatternMismatch: React.FC = () => {
 };
 
 const MainScreenEffects: React.FC = () => {
+  const shadowEnabled = useAtomValue(imuShadowEnabledAtom);
   const magneticGuidance = useAtomValue(imuMagneticGuidanceAtom);
   const servicePatternDetectionEnabled = useAtomValue(
     servicePatternDetectionEnabledAtom
@@ -250,7 +251,7 @@ const MainScreenEffects: React.FC = () => {
       <FxTransitionHeaderState />
       <FxRefreshLeftStations />
       <FxRefreshStation />
-      {(isDevApp || magneticGuidance) &&
+      {(isDevApp || magneticGuidance || shadowEnabled) &&
         !isClip() &&
         (Platform.OS === 'ios' || Platform.OS === 'android') && (
           <DevImuArrival />
@@ -854,7 +855,9 @@ const MainScreen: React.FC = () => {
     !isClip() &&
     (Platform.OS === 'ios' || Platform.OS === 'android') ? (
       <ScrollView
+        key="imu-shadow-recorder"
         style={{
+          display: pictureInPictureActive ? 'none' : 'flex',
           position: 'absolute',
           top: '10%',
           right: 8,
@@ -871,6 +874,7 @@ const MainScreen: React.FC = () => {
       <>
         <MainScreenEffects />
         <AndroidPictureInPictureView />
+        {shadowPanel}
       </>
     );
   }
@@ -975,8 +979,8 @@ const MainScreen: React.FC = () => {
         </Pressable>
 
         {isDevApp && devOverlayEnabled && <DevOverlay />}
-        {shadowPanel}
       </View>
+      {shadowPanel}
 
       {/* 回転しているビューの外に置いて正立させる(案A) */}
       <PortraitModePrompt />

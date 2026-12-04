@@ -1,7 +1,7 @@
 import type * as Location from 'expo-location';
 import { getMaxPermitAccuracy } from '~/lib/remoteConfig';
 import { store } from '~/store';
-import { imuRecordingActiveAtom } from '~/store/atoms/imuShadow';
+import { shadowRecordingActiveAtom } from '~/store/atoms/imuShadow';
 import {
   setLocation,
   setLocationAccuracyOutlier,
@@ -145,7 +145,7 @@ const processTrackingLocation = (location: Location.LocationObject) => {
   if (
     isDevApp ||
     store.get(servicePatternDetectionEnabledAtom) ||
-    store.get(imuRecordingActiveAtom)
+    store.get(shadowRecordingActiveAtom)
   ) {
     setRawLocation(location);
   }
