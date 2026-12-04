@@ -145,9 +145,11 @@ export const RouteInfoModal = ({
       trainType
     );
   }, [trainType, pendingLine?.id, stations, currentStation?.groupId]);
-  const trainTypeName = isJapanese
-    ? (sectionTrainType?.name ?? trainType?.name ?? '普通/各駅停車')
-    : (sectionTrainType?.nameRoman ?? trainType?.nameRoman ?? 'Local');
+  const trainTypeName =
+    (isJapanese
+      ? (sectionTrainType?.name ?? trainType?.name)
+      : (sectionTrainType?.nameRoman ?? trainType?.nameRoman)) ??
+    translate('trainTypeDefault');
 
   const stationSubtitles = useMemo(
     () =>
@@ -160,7 +162,7 @@ export const RouteInfoModal = ({
                 .map((l) => getLocalizedLineName(l, isJapanese))
                 .filter(Boolean)
             )
-          ).join(isJapanese ? ' ' : ', ');
+          ).join(translate('viaLineSeparator'));
           return [item.id, subtitle];
         })
       ),

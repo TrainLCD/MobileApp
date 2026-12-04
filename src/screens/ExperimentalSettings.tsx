@@ -30,13 +30,11 @@ import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePattern
 import { consoleLogOptInAtom } from '~/store/atoms/telemetry';
 import { isLEDThemeAtom } from '~/store/atoms/theme';
 import tuningState from '~/store/atoms/tuning';
-import { isJapanese, translate } from '~/translation';
-import { copyTextToClipboard } from '~/utils/clipboard';
+import { translate } from '~/translation';
 import {
   showDialog,
   showDialogWhilePresenting,
 } from '~/utils/dialogPresentation';
-import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
 import { isDevApp } from '~/utils/isDevApp';
 import { STORAGE_KEYS } from '../constants';
 import { storage } from '../lib/storage';
@@ -379,18 +377,7 @@ const ExperimentalSettingsScreen: React.FC = () => {
               <>
                 <View style={styles.toggleSpacer}>
                   <ToggleItem
-                    title={
-                      isJapanese
-                        ? '停車判定に磁気を併用'
-                        : 'Use magnetic field for stop detection'
-                    }
-                    state={magneticGuidance}
-                    onToggle={toggleMagneticGuidance}
-                  />
-                </View>
-                <View style={styles.toggleSpacer}>
-                  <ToggleItem
-                    title={isJapanese ? 'IMUシャドーモード' : 'IMU shadow mode'}
+                    title={translate('trainMotionDetectionTitle')}
                     state={imuShadowEnabled}
                     onToggle={handleToggleImuShadow}
                   />
@@ -398,37 +385,16 @@ const ExperimentalSettingsScreen: React.FC = () => {
                 <Typography
                   style={[styles.description, { color: colors.secondaryText }]}
                 >
-                  {isJapanese
-                    ? '走行画面で実験記録を作成できます。どちらかのIMU設定を有効にすると、検出した発車と駅間所要時間から次の停車駅への接近を案内します。'
-                    : 'Record an experiment on the ride screen. With either IMU setting enabled, a detected departure and the estimated travel time trigger guidance for the next stop.'}
+                  {translate('trainMotionDetectionDescription')}
                 </Typography>
-                {(imuShadowEnabled || magneticGuidance) && (
-                  <Button
-                    outline
-                    style={styles.toggleSpacer}
-                    onPress={async () => {
-                      const copied = await copyTextToClipboard(
-                        JSON.stringify(
-                          { imuDecisions: getImuDecisionDiagnostics() },
-                          null,
-                          2
-                        )
-                      );
-                      showDialog(
-                        copied
-                          ? isJapanese
-                            ? 'IMU判定履歴をコピーしました'
-                            : 'IMU decision history copied'
-                          : isJapanese
-                            ? 'コピーできませんでした'
-                            : 'Could not copy IMU decision history'
-                      );
-                    }}
-                  >
-                    {isJapanese
-                      ? 'IMU判定履歴をJSONでコピー'
-                      : 'Copy IMU decision history as JSON'}
-                  </Button>
+                {imuShadowEnabled && (
+                  <View style={styles.toggleSpacer}>
+                    <ToggleItem
+                      title={translate('magneticStopDetectionTitle')}
+                      state={magneticGuidance}
+                      onToggle={toggleMagneticGuidance}
+                    />
+                  </View>
                 )}
               </>
             )}

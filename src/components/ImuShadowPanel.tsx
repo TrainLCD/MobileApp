@@ -60,7 +60,7 @@ import {
   stationObservationTimeAtom,
   stationsAtom,
 } from '~/store/atoms/station';
-import { isJapanese } from '~/translation';
+import { isJapanese, translate } from '~/translation';
 import { getEtaPhaseNow } from '~/utils/etaPhaseNow';
 import { exportImuShadow } from '~/utils/exportImuShadow';
 import { getTimetableService } from '~/utils/isPass';
@@ -68,12 +68,11 @@ import { getTimetableService } from '~/utils/isPass';
 type Subscription = { remove(): void };
 const MAX_DURATION_MS = 30 * 60 * 1000;
 const MAX_MOTION_SAMPLES = 20_000;
-const label = (ja: string, en: string) => (isJapanese ? ja : en);
 
 const trialPhaseLabel = (phase: StopTrialPhase) => {
-  if (phase === 'running') return label('走行', 'Running');
-  if (phase === 'stop') return label('停車候補', 'Stop candidate');
-  return label('発車待ち', 'Waiting for departure');
+  if (phase === 'running') return translate('imuRunning');
+  if (phase === 'stop') return translate('imuStopCandidate');
+  return translate('imuWaitingForDeparture');
 };
 
 const styles = StyleSheet.create({
@@ -855,7 +854,7 @@ export const ImuShadowPanel = () => {
         />
         {running && (
           <Action
-            text={label('終了・JSON出力', 'Finish & export')}
+            text={translate('imuFinishExport')}
             onPress={() => {
               void exportRecording();
             }}
@@ -891,36 +890,33 @@ export const ImuShadowPanel = () => {
       {running && recordingRef.current?.stopTrial && (
         <View>
           <Typography style={styles.metricLabel}>
-            {label('停車判定の比較', 'Stop detector comparison')}
+            {translate('imuStopDetectorComparison')}
           </Typography>
           <Typography style={styles.text}>
-            {label('基準', 'Reference')} ·{' '}
+            {translate('imuReference')} ·{' '}
             {trialMotionFresh
               ? trialPhaseLabel(trialOutput?.baseline ?? 'waiting')
               : '—'}
             {' / '}
-            {label('磁気併用', 'With magnetic field')} ·{' '}
+            {translate('imuWithMagneticField')} ·{' '}
             {trialMotionFresh
               ? trialPhaseLabel(trialOutput?.magnetic ?? 'waiting')
               : '—'}
           </Typography>
           <Typography style={styles.text}>
-            {label('再発車確認', 'Restart check')} ·{' '}
+            {translate('imuRestartCheck')} ·{' '}
             {trialMotionFresh
               ? trialPhaseLabel(trialOutput?.guardedRestart ?? 'waiting')
               : '—'}
           </Typography>
           <Typography style={styles.text}>
             {!trialMotionFresh
-              ? label('モーション受信待ち', 'Waiting for motion')
+              ? translate('imuWaitingForMotion')
               : trialOutput?.stopProbability == null
-                ? label('停車スコア待ち', 'Waiting for stop score')
+                ? translate('imuWaitingForStopScore')
                 : trialOutput.magneticSd == null
-                  ? label(
-                      '磁気データ不足・IMUで判定',
-                      'Insufficient magnetic data · IMU only'
-                    )
-                  : label('磁気変動', 'Field variation') +
+                  ? translate('imuInsufficientMagneticDataImuOnly')
+                  : translate('imuFieldVariation') +
                     ' ' +
                     trialOutput.magneticSd.toFixed(2) +
                     ' μT'}
@@ -934,8 +930,8 @@ export const ImuShadowPanel = () => {
           <Action
             text={
               departureMarked
-                ? label('実発車を記録済み', 'Departure marked')
-                : label('評価用に実発車を記録', 'Mark departure for replay')
+                ? translate('imuDepartureMarked')
+                : translate('imuMarkDepartureForReplay')
             }
             disabled={departureMarked}
             onPress={() => {
@@ -955,8 +951,8 @@ export const ImuShadowPanel = () => {
         <Action
           text={
             arrivalMarked
-              ? label('次区間へ移行中', 'Advancing to next leg')
-              : label('次駅に実到着', 'Actual next arrival')
+              ? translate('imuAdvancingToNextLeg')
+              : translate('imuActualNextArrival')
           }
           onPress={markArrival}
           disabled={arrivalMarked}
@@ -965,28 +961,22 @@ export const ImuShadowPanel = () => {
       {!collapsed && (
         <>
           <Typography style={styles.text}>
-            {label(
-              'IMUで発車を検出すると、走行画面を次駅表示に切り替えます。',
-              'The ride screen shows the next stop when the IMU detects departure.'
-            )}
+            {translate('imuDepartureGuidanceDescription')}
           </Typography>
           {autoMode && (
             <Typography style={styles.text}>
-              {label('オートモード中は利用不可', 'Unavailable in auto mode')}
+              {translate('imuUnavailableInAutoMode')}
             </Typography>
           )}
           {!running && (
             <>
               <Typography style={styles.text}>
                 {starting
-                  ? label('記録準備中', 'Preparing recording')
-                  : label(
-                      '停車駅を特定できると自動記録します。手動でも開始できます。',
-                      'Records automatically at a known stopped station; manual start is also available.'
-                    )}
+                  ? translate('imuPreparingRecording')
+                  : translate('imuAutomaticRecordingDescription')}
               </Typography>
               <Typography style={styles.text}>
-                {label('実際の停車駅を選択:', 'Select actual stopped station:')}{' '}
+                {translate('imuSelectActualStoppedStation')}{' '}
                 {stationLabel(
                   selected == null ? null : stops[selected]?.stationId
                 )}
@@ -1011,14 +1001,14 @@ export const ImuShadowPanel = () => {
                   }
                 />
                 <Action
-                  text={label('IMU記録', 'Record IMU')}
+                  text={translate('imuRecordMotion')}
                   disabled={starting || selected == null || autoMode}
                   onPress={() => {
                     void start('imu');
                   }}
                 />
                 <Action
-                  text={label('比較記録', 'Baseline')}
+                  text={translate('imuBaseline')}
                   disabled={starting || selected == null || autoMode}
                   onPress={() => {
                     void start('baseline');
@@ -1044,7 +1034,7 @@ export const ImuShadowPanel = () => {
           {!!message && <Typography style={styles.text}>{message}</Typography>}
           {!running && (
             <Action
-              text={label('JSON書き出し', 'Export JSON')}
+              text={translate('imuExportJson')}
               disabled={starting || !getLastImuShadowRecording()}
               onPress={() => {
                 void exportRecording();

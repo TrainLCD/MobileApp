@@ -58,10 +58,18 @@ jest.mock('~/components/Button', () => {
     </Pressable>
   );
 });
-jest.mock('~/translation', () => ({
-  translate: (key: string, params?: Record<string, unknown>) =>
-    params ? `${key}:${JSON.stringify(params)}` : key,
-}));
+jest.mock('~/translation', () => {
+  const actual = jest.requireActual('~/translation');
+  actual.setI18nConfig();
+  return {
+    translate: (key: string, params?: Record<string, unknown>) =>
+      key.startsWith('prefectures.')
+        ? actual.translate(key, params)
+        : params
+          ? `${key}:${JSON.stringify(params)}`
+          : key,
+  };
+});
 
 const mockGetRides = getRideSessionsStartedBetween as jest.Mock;
 
@@ -330,7 +338,6 @@ describe('RideReviewScreen', () => {
       (await findByTestId('ride-review-prefecture-count')).props.children
     ).toBe(2);
     expect(getAllByTestId('ride-review-prefecture')).toHaveLength(2);
-    // PREFECTURES_JA / PREFECTURES_ROMAN のどちらかで名前を出す
     expect(getByText(/東京都|Tokyo/)).toBeTruthy();
     expect(queryByTestId('ride-review-prefectures-toggle')).toBeNull();
   });

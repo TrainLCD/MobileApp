@@ -18,7 +18,11 @@ import { themePreferenceAtom } from '~/store/atoms/theme';
 import { ssmlToPlainText } from '~/utils/ssmlToPlainText';
 import { createLine } from '~/utils/test/factories';
 
-jest.mock('~/translation', () => ({ isJapanese: true }));
+jest.mock('~/translation', () => {
+  const actual = jest.requireActual('~/translation');
+  actual.setI18nConfig();
+  return { ...actual, isJapanese: true };
+});
 jest.mock('~/hooks/useNextStation', () => ({
   useNextStation: jest.fn(),
 }));

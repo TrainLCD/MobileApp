@@ -197,7 +197,7 @@ describe('DevOverlay', () => {
       if (atom === autoModeEnabledAtom) {
         return autoModeEnabled as never;
       }
-      if (atom === imuMagneticGuidanceAtom) return false as never;
+      if (atom === imuMagneticGuidanceAtom) return true as never;
       if (atom === imuShadowEnabledAtom) {
         return imuShadowEnabled as never;
       }
@@ -374,7 +374,7 @@ describe('DevOverlay', () => {
       resetLocationHeartbeatStats();
     });
 
-    it('omits the IMU history when the experiments are off', async () => {
+    it('omits the IMU history when only magnetic guidance is enabled', async () => {
       const { getByTestId } = render(<DevOverlay />);
       await act(async () =>
         fireEvent.press(getByTestId('dev-overlay-copy-button'))

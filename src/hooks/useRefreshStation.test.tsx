@@ -36,8 +36,11 @@ import {
   stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
+import { setI18nConfig } from '~/translation';
 import * as etaPhaseNowModule from '~/utils/etaPhaseNow';
 import sendNotificationAsync from '~/utils/native/ios/sensitiveNotificationMoudle';
+
+beforeAll(setI18nConfig);
 
 jest.mock('jotai', () => {
   const actual = jest.requireActual('jotai');

@@ -86,37 +86,6 @@ export const squareName = (
           : ja;
   return (name || ja).replace(parenthesisRegexp, '');
 };
-const labels = {
-  JA: {
-    transfer: 'での乗換',
-    shortTransfer: 'のりかえ',
-    empty: '乗換路線はありません',
-    pass: '通過',
-    toggle: '駅一覧と乗換案内を切り替える',
-  },
-  EN: {
-    transfer: 'Transfers at ',
-    shortTransfer: 'Transfers',
-    empty: 'No transfers',
-    pass: 'Pass',
-    toggle: 'Switch between stops and transfers',
-  },
-  ZH: {
-    transfer: '换乘',
-    shortTransfer: '换乘',
-    empty: '无换乘线路',
-    pass: '通过',
-    toggle: '切换车站与换乘信息',
-  },
-  KO: {
-    transfer: ' 환승',
-    shortTransfer: '환승',
-    empty: '환승 노선 없음',
-    pass: '통과',
-    toggle: '역 목록과 환승 안내 전환',
-  },
-};
-
 // 直通の接続駅は路線ごとにIDが異なるため、駅グループで同じ駅を照合する。
 // グループが欠ける場合だけ駅IDを使い、未取得同士を一致させない。
 const isSameStation = (station: Station, target: Station | undefined) =>
@@ -169,14 +138,24 @@ const SquareMain = ({
   if (!data)
     return <View style={{ flex: 1, backgroundColor: colors.background }} />;
   const lang = showStops ? (isJapanese ? 'JA' : 'EN') : data.headerLangState;
-  const copy = labels[lang === 'KANA' ? 'JA' : lang];
   const transferLang = isJapanese ? 'JA' : 'EN';
-  const transferCopy = labels[transferLang];
   const targetName = squareName(target, transferLang);
-  const transferHeading =
-    transferLang === 'EN'
-      ? `${transferCopy.transfer}${targetName}`
-      : `${targetName}${transferCopy.transfer}`;
+  const transferHeading = translate('squareTransferHeading', {
+    station: targetName,
+  });
+  const locale = lang === 'JA' || lang === 'KANA' ? 'ja' : 'en';
+  const passLabel =
+    lang === 'ZH'
+      ? translate('squarePassZh')
+      : lang === 'KO'
+        ? translate('squarePassKo')
+        : translate('portraitPassLabel', { locale });
+  const toggleLabel =
+    lang === 'ZH'
+      ? translate('squareToggleZh')
+      : lang === 'KO'
+        ? translate('squareToggleKo')
+        : translate('squareToggle', { locale });
   const trainTypeColor = normalizeTrainTypeColor(
     data.trainType?.color ?? undefined
   );
@@ -241,9 +220,7 @@ const SquareMain = ({
   )[0] as keyof typeof stopStateKeys;
   // 通過駅の案内は、現在駅になる前後もフォーカス対象に合わせて統一する。
   const stopStateText = getIsPass(focusStation)
-    ? isJapanese
-      ? '通過中'
-      : 'Passing'
+    ? translate('trainPassing')
     : stopStateKeys[stoppingState]
       ? translate(stopStateKeys[stoppingState], {
           locale: isJapanese ? 'ja' : 'en',
@@ -280,15 +257,15 @@ const SquareMain = ({
         ) : null
       }
       transferHeading={transferHeading}
-      transferLabel={transferCopy.shortTransfer}
-      noTransfersText={transferCopy.empty}
+      transferLabel={translate('squareTransferLabel')}
+      noTransfersText={translate('squareNoTransfers')}
       settingsLabel={translate('settings')}
-      toggleLabel={copy.toggle}
+      toggleLabel={toggleLabel}
       etaUnit={translate('portraitEtaUnit', {
-        locale: lang === 'JA' || lang === 'KANA' ? 'ja' : 'en',
+        locale,
       })}
       etaSoon={translate('portraitEtaSoon', {
-        locale: lang === 'JA' || lang === 'KANA' ? 'ja' : 'en',
+        locale,
       })}
       onSettings={openSettings ?? undefined}
       transfers={transfers.map((line: Line, index) => {
@@ -353,7 +330,7 @@ const SquareMain = ({
           focused,
           passed,
           pass,
-          label: pass ? copy.pass : '',
+          label: pass ? passLabel : '',
           stateText: focused ? stopStateText : undefined,
           numberColor: pass
             ? colors.isDark

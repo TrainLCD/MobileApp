@@ -17,7 +17,11 @@ import lineState from '~/store/atoms/line';
 import stationState from '~/store/atoms/station';
 import { themePreferenceAtom } from '~/store/atoms/theme';
 
-jest.mock('~/translation', () => ({ isJapanese: true }));
+jest.mock('~/translation', () => {
+  const actual = jest.requireActual('~/translation');
+  actual.setI18nConfig();
+  return { ...actual, isJapanese: true };
+});
 jest.mock('~/hooks/useNumbering', () => ({
   useNumbering: jest.fn(),
 }));
