@@ -92,7 +92,7 @@ describe('ExperimentalSettingsScreen', () => {
     for (const label of [
       'untouchableModeTitle',
       'servicePatternDetectionTitle',
-      'Detect train departures and stops with sensors',
+      'trainMotionDetectionTitle',
       'remoteTTSOverrideAuto',
     ]) {
       expect(getByLabelText(label)).toBeTruthy();
@@ -122,41 +122,32 @@ describe('ExperimentalSettingsScreen', () => {
 
   it('磁気併用のオン・オフを保存し、次回起動時のトグルに反映する', () => {
     jest.replaceProperty(appVariant, 'isDevApp', true);
-    const label = 'Use magnetic field for stop detection';
+    const label = 'magneticStopDetectionTitle';
     let screen = renderWithStore();
     expect(screen.queryByLabelText(label)).toBeNull();
-    fireEvent.press(
-      screen.getByLabelText('Detect train departures and stops with sensors')
-    );
+    fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
     for (const enabled of [true, false]) {
       fireEvent.press(screen.getByLabelText(label));
       expect(storage.getString(STORAGE_KEYS.IMU_MAGNETIC_GUIDANCE)).toBe(
         String(enabled)
       );
-      fireEvent.press(
-        screen.getByLabelText('Detect train departures and stops with sensors')
-      );
+      fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
       expect(screen.queryByLabelText(label)).toBeNull();
       screen.unmount();
       screen = renderWithStore();
       expect(screen.queryByLabelText(label)).toBeNull();
-      fireEvent.press(
-        screen.getByLabelText('Detect train departures and stops with sensors')
-      );
+      fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
       expect(
         screen.getByLabelText(label).props.accessibilityState.checked
       ).toBe(enabled);
     }
-    fireEvent.press(
-      screen.getByLabelText('Detect train departures and stops with sensors')
-    );
+    fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
   });
 
   it('開発版で設定したセンサーで列車の発車・停車を検出のオン・オフを次回起動時にも反映する', () => {
     jest.replaceProperty(appVariant, 'isDevApp', true);
     const { getByLabelText, store } = renderWithStore();
-    const toggle = () =>
-      getByLabelText('Detect train departures and stops with sensors');
+    const toggle = () => getByLabelText('trainMotionDetectionTitle');
 
     expect(store.get(imuShadowEnabledAtom)).toBe(false);
     expect(toggle().props.accessibilityState.checked).toBe(false);
@@ -178,9 +169,7 @@ describe('ExperimentalSettingsScreen', () => {
     });
     jest.spyOn(console, 'error').mockImplementation(() => {});
 
-    fireEvent.press(
-      getByLabelText('Detect train departures and stops with sensors')
-    );
+    fireEvent.press(getByLabelText('trainMotionDetectionTitle'));
 
     expect(store.get(imuShadowEnabledAtom)).toBe(true);
     expect(createStore().get(imuShadowEnabledAtom)).toBe(true);
@@ -193,9 +182,7 @@ describe('ExperimentalSettingsScreen', () => {
     jest.replaceProperty(appVariant, 'isDevApp', true);
     mockIsClip = true;
     const { queryByLabelText, queryByText } = renderWithStore();
-    expect(
-      queryByLabelText('Detect train departures and stops with sensors')
-    ).toBeNull();
+    expect(queryByLabelText('trainMotionDetectionTitle')).toBeNull();
     expect(queryByLabelText('servicePatternDetectionTitle')).toBeNull();
     expect(queryByText('servicePatternDetectionDescription')).toBeNull();
   });

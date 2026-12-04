@@ -30,7 +30,7 @@ import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePattern
 import { consoleLogOptInAtom } from '~/store/atoms/telemetry';
 import { isLEDThemeAtom } from '~/store/atoms/theme';
 import tuningState from '~/store/atoms/tuning';
-import { isJapanese, translate } from '~/translation';
+import { translate } from '~/translation';
 import {
   showDialog,
   showDialogWhilePresenting,
@@ -377,11 +377,7 @@ const ExperimentalSettingsScreen: React.FC = () => {
               <>
                 <View style={styles.toggleSpacer}>
                   <ToggleItem
-                    title={
-                      isJapanese
-                        ? 'センサーで列車の発車・停車を検出'
-                        : 'Detect train departures and stops with sensors'
-                    }
+                    title={translate('trainMotionDetectionTitle')}
                     state={imuShadowEnabled}
                     onToggle={handleToggleImuShadow}
                   />
@@ -389,18 +385,12 @@ const ExperimentalSettingsScreen: React.FC = () => {
                 <Typography
                   style={[styles.description, { color: colors.secondaryText }]}
                 >
-                  {isJapanese
-                    ? '加速度センサーとジャイロセンサーで列車の発車・停車を判定し、次の駅への接近や到着の案内に使います。記録は自動送信しません。'
-                    : 'Use the accelerometer and gyroscope to detect departures and stops and help announce the next station. Recordings are not uploaded automatically.'}
+                  {translate('trainMotionDetectionDescription')}
                 </Typography>
                 {imuShadowEnabled && (
                   <View style={styles.toggleSpacer}>
                     <ToggleItem
-                      title={
-                        isJapanese
-                          ? '停車判定に磁気を併用'
-                          : 'Use magnetic field for stop detection'
-                      }
+                      title={translate('magneticStopDetectionTitle')}
                       state={magneticGuidance}
                       onToggle={toggleMagneticGuidance}
                     />
