@@ -83,6 +83,7 @@ import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import lineState from '~/store/atoms/line';
 import { rideLogEnabledAtom } from '~/store/atoms/rideLog';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
+import { expireBusSearchTargetAtom } from '~/store/atoms/stationSearchPrompt';
 import { isLEDThemeAtom, themeAtom } from '~/store/atoms/theme';
 import tuningState from '~/store/atoms/tuning';
 import { isJapanese, translate } from '~/translation';
@@ -409,6 +410,10 @@ const MainScreen: React.FC = () => {
   ]);
 
   const resetMainState = useResetMainState();
+  const expireBusSearchTarget = useSetAtom(expireBusSearchTargetAtom);
+  useEffect(() => {
+    expireBusSearchTarget();
+  }, [expireBusSearchTarget]);
 
   const { pause: pauseBottomTimer } = useUpdateBottomState();
 

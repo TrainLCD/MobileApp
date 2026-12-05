@@ -43,9 +43,13 @@ import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import {
   approachingAtom,
   arrivedAtom,
+  imuEtaTargetAtom,
   stationAtom,
 } from '~/store/atoms/station';
-import { getAccuracyBonus } from '~/utils/accuracyBonus';
+import {
+  getAccuracyBonus,
+  getEffectiveArrivalThreshold,
+} from '~/utils/accuracyBonus';
 import { getBackgroundLocationDiagnostics } from '~/utils/backgroundLocationDiagnostics';
 import { copyTextToClipboard } from '~/utils/clipboard';
 import { formatDevDiagnosticsSnapshot } from '~/utils/devDiagnosticsSnapshot';
@@ -62,6 +66,7 @@ import {
   getLocationInputDisplacementHistory,
   getLocationPipelineCounts,
 } from '~/utils/locationPipelineStats';
+import { sameStop } from '~/utils/stationVisits';
 import AccuracyHistoryChart from './AccuracyHistoryChart';
 import { ImuShadowPanel } from './ImuShadowPanel';
 import Typography from './Typography';
@@ -510,6 +515,7 @@ const DevOverlay: React.FC<Props> = ({ unrotated = false }) => {
   const arrived = useAtomValue(arrivedAtom);
   const approaching = useAtomValue(approachingAtom);
   const accuracyOutlier = useAtomValue(locationAccuracyOutlierAtom);
+  const etaTarget = useAtomValue(imuEtaTargetAtom);
   const nearestStation = useNearestStation();
   const { arrivedThreshold, approachingThreshold } = useThreshold();
   const etaAssistEnabled = isEtaAssistEnabled();
@@ -641,7 +647,13 @@ const DevOverlay: React.FC<Props> = ({ unrotated = false }) => {
       approaching,
       nearestStation,
       distanceToNearestStation,
-      arrivedThreshold: arrivedThreshold + accuracyBonus,
+      arrivedThreshold: getEffectiveArrivalThreshold(
+        arrivedThreshold,
+        simulatedLocation?.coords.accuracy,
+        etaTarget && nearestStation && sameStop(nearestStation, etaTarget)
+          ? simulatedLocation?.coords.speed
+          : null
+      ),
       approachingThreshold: approachingThreshold + accuracyBonus,
       nextStation,
       distanceToNextStation,

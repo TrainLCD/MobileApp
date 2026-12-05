@@ -1,9 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { renderHook } from '@testing-library/react-native';
-import { useAtomValue } from 'jotai';
+import { createStore, useAtomValue } from 'jotai';
 import { TransportType } from '~/@types/graphql';
 import { gqlRequest, queryClient } from '~/lib/gql';
-import { busSearchTargetAtom } from '~/store/atoms/stationSearchPrompt';
+import {
+  busSearchTargetAtom,
+  expireBusSearchTargetAtom,
+} from '~/store/atoms/stationSearchPrompt';
 import { createLine, createStation } from '~/utils/test/factories';
 import { refreshNearbyBusLines, useNearbyBusLines } from './useNearbyBusLines';
 
@@ -99,4 +102,35 @@ it('未購読の座標でもバス取得の完了を待ち、同じ座標で再�
   await refresh;
   expect(queryClient.getQueryData([coords])).toEqual({ nearbyBusStops: [] });
   queryClient.clear();
+});
+
+it('出発駅に戻っても乗車前の検索座標を使わない', () => {
+  const store = createStore();
+  const coords = { latitude: 34, longitude: 135 };
+  const station = createStation(1, coords);
+  const initial = { latitude: 35, longitude: 139 };
+  store.set(busSearchTargetAtom, { stationId: station.id, coords: initial });
+  (useAtomValue as jest.Mock).mockImplementation(() =>
+    store.get(busSearchTargetAtom)
+  );
+  (useQuery as jest.Mock).mockReturnValue({ data: undefined });
+  const { rerender } = renderHook<
+    ReturnType<typeof useNearbyBusLines>,
+    { focused: boolean }
+  >(({ focused }) => useNearbyBusLines(station, focused), {
+    initialProps: { focused: true },
+  });
+  expect(useQuery).toHaveBeenLastCalledWith(
+    expect.objectContaining({ queryKey: [initial] })
+  );
+  store.set(expireBusSearchTargetAtom);
+  rerender({ focused: false });
+  expect(useQuery).toHaveBeenLastCalledWith(
+    expect.objectContaining({ enabled: false })
+  );
+  rerender({ focused: true });
+  expect(useQuery).toHaveBeenLastCalledWith(
+    expect.objectContaining({ queryKey: [coords] })
+  );
+  expect(store.get(busSearchTargetAtom)).not.toBeNull();
 });

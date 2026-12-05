@@ -200,6 +200,33 @@ describe('recovery from coarse fixes during an ETA leg', () => {
     return { store, context, now };
   };
 
+  it.each([
+    { distanceM: 800, ageMs: 7574, applies: true },
+    { distanceM: 500, ageMs: 7574, applies: true },
+    { distanceM: 800, ageMs: 10_001, applies: true },
+  ])(
+    'keeps sensor arrival available after a precise fix followed by coarse GPS ($distanceM m, $ageMs ms)',
+    ({ distanceM, ageMs, applies }) => {
+      jest.useFakeTimers();
+      try {
+        const { store, context, now } = depart(true);
+        store.set(locationAtom, location(35.01, 24, now + 60_000));
+        jest.setSystemTime(now + 107_446);
+        store.set(
+          locationAtom,
+          location(35.02 - distanceM / 111_000, 233.688, Date.now() - ageMs)
+        );
+        expect(store.get(holdingImuProgressAtom)).toBe(true);
+        expect(store.set(applyImuArrivalAtom, context)).toBe(applies);
+        expect(store.get(stationAtom)).toBe(
+          applies ? context.target : context.origin
+        );
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
   it('releases an overdue leg on a newer fix identifying a later scheduled stop', () => {
     const { store, now } = depart(true);
     for (const [lat, elapsed, held] of [

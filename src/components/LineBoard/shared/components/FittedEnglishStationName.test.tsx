@@ -63,7 +63,11 @@ it.each([true, false])(
   (hasFit) => {
     const result = render(
       <FittedEnglishStationName
-        station={{ nameRoman: 'Nerima-kasugacho' } as Station}
+        station={
+          {
+            nameRoman: hasFit ? 'Nerima-kasugacho' : 'Nerima-kasugachō',
+          } as Station
+        }
         passed={false}
         bottom={0}
         pitch={98}
@@ -160,4 +164,29 @@ it('keeps all four rotated lines inside the left edge of the board', () => {
     const left = 16 - (80 - line.y) * Math.sin((55 * Math.PI) / 180) * scale;
     expect(left).toBeGreaterThanOrEqual(0);
   }
+});
+
+it('reuses a completed fit after remount and measures a changed layout', () => {
+  const label = (pitch: number) => (
+    <FittedEnglishStationName
+      station={{ nameRoman: 'Cached station' } as Station}
+      passed={false}
+      bottom={0}
+      pitch={pitch}
+    />
+  );
+  const layout = { nativeEvent: { layout: { height: 100 } } };
+  const first = render(label(98));
+  fireEvent(first.UNSAFE_getByType(View), 'layout', layout);
+  fireEvent(first.UNSAFE_getByType(Text), 'textLayout', {
+    nativeEvent: { lines: [{ x: 0, y: 0, width: 20, height: 10 }] },
+  });
+  first.unmount();
+  const next = render(label(98));
+  fireEvent(next.UNSAFE_getByType(View), 'layout', layout);
+  expect(next.UNSAFE_getByType(Text).props.onTextLayout).toBeUndefined();
+  next.rerender(label(72));
+  expect(next.UNSAFE_getByType(Text).props.onTextLayout).toEqual(
+    expect.any(Function)
+  );
 });

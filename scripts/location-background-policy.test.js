@@ -64,6 +64,35 @@ int main(void) {
   double receivedAt = 9;
   double deadline = receivedAt + EXTrainLCDDeferredFlushDelay(intervalMs, 9);
   assert(deadline == 10);
+  // A moving fix 8s after the coarse report receives its own delivery. The
+  // next regular callback still uses the original report as its time origin.
+  EXTrainLCDMovingFixState state = {0};
+  EXTrainLCDReportedBatch(&state, 234);
+  assert(!EXTrainLCDMovingFixRequest(&state, 1, 36, -1));
+  assert(!EXTrainLCDMovingFixRequest(&state, 2, 36, NAN));
+  assert(!EXTrainLCDMovingFixRequest(&state, 3, 234, 15));
+  uint64_t request = EXTrainLCDMovingFixRequest(&state, 4, 36, 15);
+  assert(request == 4);
+  assert(EXTrainLCDDeliveryAction(0, 0, request) == EXTrainLCDPreviewFix);
+  assert(8 + EXTrainLCDDeferredFlushDelay(intervalMs, 8) == 10);
+  EXTrainLCDAcceptMovingFix(&state, request);
+  assert(!EXTrainLCDMovingFixRequest(&state, 5, 20, 0));
+  assert(EXTrainLCDDeliveryAction(EXTrainLCDDeferredFlushDelay(intervalMs, 10) == 0,
+    0, 0) == EXTrainLCDFinishBatch);
+
+  // No acceptance on speed rejection. A regular deadline in between must
+  // neither finish the request nor postpone the next precise, slower point.
+  EXTrainLCDReportedBatch(&state, 234);
+  request = EXTrainLCDMovingFixRequest(&state, 6, 36, 15);
+  assert(request == 6);
+  EXTrainLCDReportedBatch(&state, 36);
+  EXTrainLCDAcceptMovingFix(&state, 4);  // stale acknowledgement
+  assert(EXTrainLCDMovingFixRequest(&state, 7, 36, 0) == request);
+  assert(EXTrainLCDDeliveryAction(0, 0, state.pending != 0) == EXTrainLCDPreviewFix);
+  EXTrainLCDAcceptMovingFix(&state, request);
+  assert(!EXTrainLCDMovingFixRequest(&state, 8, 36, 15));
+  assert(EXTrainLCDDeliveryAction(0, 0, 0) == EXTrainLCDKeepBatch);
+  assert(EXTrainLCDDeliveryAction(0, 1, 1) == EXTrainLCDFinishBatch);
   // An initial background batch also gets a deadline without a second fix.
   assert(EXTrainLCDDeferredFlushDelay(intervalMs, 0) == 10);
   // A sample spanning the interval can be sent immediately.
