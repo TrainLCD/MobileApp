@@ -43,9 +43,10 @@ const appendDecision = (
     last.source === decision.source &&
     last.sensorMs <= decision.sensorMs
   )
-    return;
+    return false;
   history.push(decision);
   if (history.length > historyLimit) history.shift();
+  return true;
 };
 
 export const recordImuDecision = (
@@ -53,8 +54,9 @@ export const recordImuDecision = (
   handoffHistory?: TimedImuDecision[]
 ) => {
   const timed = { ...decision, atMs: Date.now() };
-  appendDecision(recent, timed);
+  const added = appendDecision(recent, timed);
   if (handoffHistory) appendDecision(handoffHistory, timed);
+  return added ? timed : null;
 };
 
 export const getImuDecisionDiagnostics = () => ({

@@ -57,11 +57,16 @@ import {
   stationObservationTimeAtom,
   stationsAtom,
 } from '~/store/atoms/station';
+import { telemetryEnabledAtom } from '~/store/atoms/telemetry';
 import { approachLeadMinutes } from '~/utils/etaFallback';
 import {
   recordImuDecision,
   type TimedImuDecision,
 } from '~/utils/imuDecisionDiagnostics';
+import {
+  type ImuTelemetryStop,
+  scheduleImuDecision,
+} from '~/utils/imuDecisionTelemetry';
 import { getTimetableService } from '~/utils/isPass';
 import { monotonicNow } from '~/utils/monotonicNow';
 
@@ -149,6 +154,7 @@ export const DevImuArrival = () => {
     timeMs: number | null;
     phase: StopTrialPhase;
     firstDeparture: ReturnType<typeof observeDeparture> | null;
+    telemetryStop: ImuTelemetryStop;
     pendingStopArrival: boolean;
     heldAtTarget: boolean;
     distanceInterrupted: boolean;
@@ -266,6 +272,7 @@ export const DevImuArrival = () => {
             phase: 'waiting' as StopTrialPhase,
             firstDeparture: null,
             heldAtTarget: false,
+            telemetryStop: {},
             pendingStopArrival: false,
             distanceInterrupted: false,
           };
@@ -310,7 +317,7 @@ export const DevImuArrival = () => {
     ) => {
       if (!shadowEnabled) return;
       const fix = store.get(locationAtom);
-      recordImuDecision(
+      const added = recordImuDecision(
         {
           originId: origin.id ?? null,
           targetId: target.id ?? null,
@@ -329,6 +336,10 @@ export const DevImuArrival = () => {
         },
         ride.handoffHistory
       );
+      if (added)
+        scheduleImuDecision(added, ride.telemetryStop, () =>
+          store.get(telemetryEnabledAtom)
+        );
     };
     const applyArrival = (timeMs: number, distance = false) => {
       const applied = store.set(applyImuArrivalAtom, context);
@@ -353,6 +364,9 @@ export const DevImuArrival = () => {
         return;
       const previousPhase = ride.phase;
       ride.phase = phase ?? 'waiting';
+      // A distance-based arrival can already be held on this run before the classifier stops.
+      if (previousPhase === 'waiting' && ride.phase === 'stop')
+        ride.telemetryStop = {};
       if (previousPhase !== ride.phase) record('phase', timeMs);
       if (phase === 'running') {
         if (
@@ -368,11 +382,13 @@ export const DevImuArrival = () => {
             target: null,
             firstDeparture: observeDeparture(timeMs),
             heldAtTarget: false,
+            telemetryStop: {},
             pendingStopArrival: false,
             distanceInterrupted: false,
           };
           return;
         }
+        ride.telemetryStop = {};
         ride.pendingStopArrival = false;
         ride.firstDeparture ??= observeDeparture(timeMs);
         ride.correction = store.get(manualStationCorrectionAtom);
@@ -410,6 +426,7 @@ export const DevImuArrival = () => {
             target: null,
             firstDeparture: null,
             heldAtTarget: false,
+            telemetryStop: {},
             pendingStopArrival: false,
             distanceInterrupted: false,
           };
