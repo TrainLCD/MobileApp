@@ -105,8 +105,8 @@ jest.mock('expo-file-system', () => ({
       return mockExportedFiles.has(name);
     },
     writeSync: (data: string) => {
-      mockWriteRecording(data);
       mockExportedFiles.add(name);
+      mockWriteRecording(data);
     },
   })),
 }));
@@ -387,7 +387,13 @@ test('starts automatically at a known stopped station and advances after a singl
     await exportImuShadow();
     expect(mockWriteRecording).not.toHaveBeenCalled();
     recording?.battery.push({ atMs: Date.now(), level: 0.42, state: null });
+    mockWriteRecording.mockImplementationOnce(() => {
+      throw new Error('disk full');
+    });
+    await expect(exportImuShadow()).rejects.toThrow('disk full');
+    mockWriteRecording.mockClear();
     await exportImuShadow();
+    expect(mockWriteRecording).toHaveBeenCalledTimes(1);
     expect(mockExportedFiles.size).toBe(2);
     expect(
       JSON.parse(mockWriteRecording.mock.calls[0][0]).battery.at(-1).level

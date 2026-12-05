@@ -3,9 +3,12 @@ import { File, Paths } from 'expo-file-system';
 import Share from 'react-native-share';
 import {
   getLastImuShadowRecording,
+  type Recording,
   serializeImuShadowRecording,
   waitForFinalBatteryObservation,
 } from '~/lib/imuShadowRecording';
+
+const lastExport = new WeakMap<Recording, string>();
 
 /** Export only from an explicit button press. Never send a recording to telemetry. */
 export const exportImuShadow = async (): Promise<void> => {
@@ -18,7 +21,10 @@ export const exportImuShadow = async (): Promise<void> => {
   const json = serializeImuShadowRecording(recording);
   const digest = await digestStringAsync(CryptoDigestAlgorithm.SHA256, json);
   const file = new File(Paths.cache, `imu-shadow-${digest}.json`);
-  if (!file.exists) file.writeSync(json);
+  if (lastExport.get(recording) !== digest || !file.exists) {
+    file.writeSync(json);
+    lastExport.set(recording, digest);
+  }
   await Share.open({
     url: file.uri,
     type: 'application/json',
