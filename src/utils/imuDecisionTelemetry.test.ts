@@ -36,6 +36,7 @@ const stop: TimedImuDecision = {
 
 const originalFetch = global.fetch;
 afterEach(() => {
+  jest.restoreAllMocks();
   global.fetch = originalFetch;
   jest.useRealTimers();
 });
@@ -45,7 +46,16 @@ it('keeps the occurrence time and stop identity across rejection and network ret
   const send = jest
     .fn()
     .mockRejectedValueOnce(new Error('lost response'))
-    .mockResolvedValue({ status: 200 });
+    .mockImplementation((_, options) => ({
+      status: 200,
+      json: async () => ({
+        data: {
+          sendImuArrivalDecision: {
+            eventId: JSON.parse(options.body).variables.input.eventId,
+          },
+        },
+      }),
+    }));
   global.fetch = send;
   const context = {};
   for (const outcome of ['phase', 'before-arrival-window'] as const) {
@@ -113,3 +123,78 @@ it('only emits the first of repeated held decisions', () => {
     recordImuDecision({ ...held, sensorMs: held.sensorMs + 100 })
   ).toBeNull();
 });
+
+it.each([
+  [444810.9697265625, 444810],
+  [0, 0],
+  [-0.3, null],
+  [Number.POSITIVE_INFINITY, null],
+  [Number.NaN, null],
+  [null, null],
+  [2 ** 63, null],
+])('serializes fixAgeMs %s as %s', async (fixAgeMs, expected) => {
+  jest.useFakeTimers();
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  const send = jest.fn(async (_, options) => {
+    const { input } = JSON.parse(options.body).variables;
+    expect(input).toMatchObject({
+      fixAgeMs: expected,
+      fixAccuracyMeters: 2.75,
+      elapsedSeconds: 18.6,
+      etaSeconds: 78.3,
+    });
+    return {
+      status: 200,
+      json: async () => ({
+        data: { sendImuArrivalDecision: { eventId: input.eventId } },
+      }),
+    };
+  });
+  global.fetch = send as unknown as typeof fetch;
+  scheduleImuDecision(
+    { ...stop, fixAgeMs, fixAccuracy: 2.75 },
+    {},
+    () => true,
+    'base',
+    'test'
+  );
+  await jest.runAllTimersAsync();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(warn).not.toHaveBeenCalled();
+});
+
+it.each([
+  [
+    200,
+    { errors: [{ message: 'Invalid value for argument "input"' }] },
+    1,
+    'invalid-input',
+  ],
+  [200, { errors: [{ message: 'storage unavailable' }] }, 2, 'graphql'],
+  [
+    200,
+    { data: { sendImuArrivalDecision: { eventId: 'wrong' } } },
+    2,
+    'invalid-response',
+  ],
+  [200, undefined, 2, 'invalid-response'],
+  [400, null, 1, 'http-400'],
+  [503, null, 2, 'http-503'],
+] as const)(
+  'diagnoses delivery failure for %s %j',
+  async (status, result, attempts, reason) => {
+    jest.useFakeTimers();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const send = jest.fn().mockResolvedValue({
+      status,
+      json: async () => JSON.parse(JSON.stringify(result)),
+    });
+    global.fetch = send;
+    scheduleImuDecision(stop, {}, () => true, 'base', 'test');
+    await jest.runAllTimersAsync();
+    expect(send).toHaveBeenCalledTimes(attempts);
+    expect(warn.mock.calls).toEqual([
+      ['IMU telemetry delivery failed', reason],
+    ]);
+  }
+);
