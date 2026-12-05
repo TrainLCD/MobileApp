@@ -162,7 +162,6 @@ const StationColumn: React.FC<ColumnProps> = ({
       </Typography>
       <Typography
         numberOfLines={2}
-        adjustsFontSizeToFit={hasPlatformLabel}
         style={{
           maxWidth: hasPlatformLabel ? '100%' : undefined,
           height: metrics.nameRowHeight,

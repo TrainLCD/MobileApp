@@ -272,6 +272,9 @@ describe.each([
       .findAllByType(LinearGradient)
       .find((layer) => StyleSheet.flatten(layer.props.style)?.bottom === 16);
     expect(banner).toBeDefined();
+    expect(banner?.findByType(Typography).props.adjustsFontSizeToFit).toBe(
+      false
+    );
     expect(StyleSheet.flatten(banner?.props.style).position).toBe('absolute');
     expect(row.findAll((node) => node === banner).length === 0).toBe(true);
   });
