@@ -111,6 +111,7 @@ export const handleTrackingLocation = (
     }
     const outcome = processTrackingLocation(trackingLocation);
     finish(outcome ?? 'unreported');
+    return outcome;
   } catch (error) {
     finish('error');
     throw error;

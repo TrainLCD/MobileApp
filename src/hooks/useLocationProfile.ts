@@ -72,6 +72,7 @@ export const useLocationProfile = (): LocationProfile => {
   const iosTaskOptions = useMemo(
     () => ({
       ...IOS_TASK_OPTIONS_WITH_DISTANCE_FILTER,
+      trainLCDAcknowledgeMovingFix: true,
       trainLCDBackgroundHeartbeatStartDelay: startDelay,
       trainLCDBackgroundHeartbeatMaxAccuracy: maxAccuracy,
     }),

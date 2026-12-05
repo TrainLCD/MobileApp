@@ -1,11 +1,15 @@
 diff --git a/node_modules/expo-location/ios/LocationModule.swift b/node_modules/expo-location/ios/LocationModule.swift
-index c733522..8a1e2f7 100644
+index c733522..a9c39a8 100644
 --- a/node_modules/expo-location/ios/LocationModule.swift
 +++ b/node_modules/expo-location/ios/LocationModule.swift
-@@ -44,6 +44,11 @@ public final class LocationModule: Module {
+@@ -44,6 +44,15 @@ public final class LocationModule: Module {
        EXPermissionsMethodsDelegate.register(requesters, withPermissionsManager: permissionsManager)
      }
  
++    AsyncFunction("acceptTrainLCDMovingFix") { (token: String) in
++      EXLocationTaskConsumer.acceptMovingFix(token)
++    }.runOnQueue(.main)
++
 +    // Snapshot only; never start a location request when copying diagnostics.
 +    AsyncFunction("getTrainLCDBackgroundDiagnosticsAsync") { () -> [String: Any] in
 +      return EXLocationTaskConsumer.trainLCDBackgroundDiagnostics()
@@ -15,23 +19,25 @@ index c733522..8a1e2f7 100644
        return [
          "locationServicesEnabled": CLLocationManager.locationServicesEnabled(),
 diff --git a/node_modules/expo-location/ios/TaskConsumers/EXLocationTaskConsumer.h b/node_modules/expo-location/ios/TaskConsumers/EXLocationTaskConsumer.h
-index 4d7ff94..0041dab 100644
+index 4d7ff94..1835c22 100644
 --- a/node_modules/expo-location/ios/TaskConsumers/EXLocationTaskConsumer.h
 +++ b/node_modules/expo-location/ios/TaskConsumers/EXLocationTaskConsumer.h
-@@ -9,6 +9,8 @@ NS_ASSUME_NONNULL_BEGIN
+@@ -9,6 +9,10 @@ NS_ASSUME_NONNULL_BEGIN
  
  @property (nonatomic, strong) id<EXTaskInterface> task;
  
+++ (void)acceptMovingFix:(NSString *)token NS_SWIFT_NAME(acceptMovingFix(_:));
++
 ++ (NSDictionary<NSString *, id> *)trainLCDBackgroundDiagnostics NS_SWIFT_NAME(trainLCDBackgroundDiagnostics());
 +
  @end
  
  NS_ASSUME_NONNULL_END
 diff --git a/node_modules/expo-location/ios/TaskConsumers/EXLocationTaskConsumer.m b/node_modules/expo-location/ios/TaskConsumers/EXLocationTaskConsumer.m
-index b7132b8..89ccf72 100644
+index b7132b8..a13300d 100644
 --- a/node_modules/expo-location/ios/TaskConsumers/EXLocationTaskConsumer.m
 +++ b/node_modules/expo-location/ios/TaskConsumers/EXLocationTaskConsumer.m
-@@ -2,34 +2,176 @@
+@@ -2,34 +2,189 @@
  
  #import <CoreLocation/CLLocationManager.h>
  #import <CoreLocation/CLErrorDomain.h>
@@ -65,6 +71,9 @@ index b7132b8..89ccf72 100644
 +@property (nonatomic, assign) NSTimeInterval trainLCDLastSampleTimestamp;
 +@property (nonatomic, assign) NSTimeInterval trainLCDRetryAfter;
 +
++@property (nonatomic, assign) EXTrainLCDMovingFixState trainLCDMovingFix;
++@property (nonatomic, strong) CLLocation *trainLCDPreviewedLocation;
++
 +- (NSDictionary *)trainLCDCurrentState;
  
  @end
@@ -90,6 +99,16 @@ index b7132b8..89ccf72 100644
 +
  @implementation EXLocationTaskConsumer
  
+++ (void)acceptMovingFix:(NSString *)token
++{
++  for (EXLocationTaskConsumer *consumer in trainLCDConsumers) {
++    uint64_t pending = consumer->_trainLCDMovingFix.pending;
++    if (!pending) continue;
++    NSString *expected = [NSString stringWithFormat:@"%@:%llu", trainLCDDiagnosticSessionId, (unsigned long long)pending];
++    if ([expected isEqualToString:token]) EXTrainLCDAcceptMovingFix(&consumer->_trainLCDMovingFix, pending);
++  }
++}
++
 ++ (NSDictionary<NSString *, id> *)trainLCDBackgroundDiagnostics
 +{
 +  NSMutableArray *consumers = [NSMutableArray new];
@@ -208,7 +227,7 @@ index b7132b8..89ccf72 100644
    [self reset];
  }
  
-@@ -45,8 +187,11 @@
+@@ -45,8 +200,11 @@
    [EXUtilities performSynchronouslyOnMainThread:^{
      CLLocationManager *locationManager = [CLLocationManager new];
  
@@ -220,10 +239,12 @@ index b7132b8..89ccf72 100644
  
      locationManager.delegate = self;
      locationManager.allowsBackgroundLocationUpdates = YES;
-@@ -64,33 +209,373 @@
+@@ -64,33 +222,389 @@
  - (void)setOptions:(NSDictionary *)options
  {
    [EXUtilities performSynchronouslyOnMainThread:^{
++    self->_trainLCDMovingFix = (EXTrainLCDMovingFixState){0};
++    EXTrainLCDReportedBatch(&self->_trainLCDMovingFix, self->_lastReportedLocation.horizontalAccuracy);
 +    [self trainLCDRecordCancellation:@"options-changed"];
 +    [self trainLCDCancelHeartbeat];
 +    self->_trainLCDHeartbeatInterval = [self numberToDouble:options[@"trainLCDBackgroundHeartbeatInterval"] defaultValue:0] / 1000.0;
@@ -249,9 +270,9 @@ index b7132b8..89ccf72 100644
      [locationManager startUpdatingLocation];
      [locationManager startMonitoringSignificantLocationChanges];
 +    [self trainLCDScheduleHeartbeat];
-+  }];
-+}
-+
+   }];
+ }
+ 
 +// Keep the background-capable manager alive across AppState transitions. A JS timer or
 +// foreground watch cannot provide this recovery while the app is suspended.
 +- (void)trainLCDDidEnterBackground:(NSNotification *)notification
@@ -318,7 +339,7 @@ index b7132b8..89ccf72 100644
 +  __weak EXLocationTaskConsumer *weakSelf = self;
 +  NSTimer *timer = [NSTimer timerWithTimeInterval:delay repeats:NO block:^(NSTimer *firedTimer) {
 +    [weakSelf trainLCDFlushDeferredLocations];
-   }];
++  }];
 +  _trainLCDFlushTimer = timer;
 +  UIBackgroundTaskIdentifier taskId = [[UIApplication sharedApplication]
 +    beginBackgroundTaskWithName:@"TrainLCDLocationBatch"
@@ -483,8 +504,8 @@ index b7132b8..89ccf72 100644
 +  [[NSRunLoop mainRunLoop] addTimer:_trainLCDHeartbeatTimer forMode:NSRunLoopCommonModes];
 +  [self trainLCDRecordDiagnostic:@"started" details:@{}];
 +  [manager startUpdatingLocation];
- }
- 
++}
++
  # pragma mark - CLLocationManagerDelegate
  
  - (void)locationManager:(CLLocationManager *)manager didUpdateLocations:(NSArray<CLLocation *> *)locations
@@ -564,18 +585,32 @@ index b7132b8..89ccf72 100644
 +    return;
 +  }
 +  if (locations.count > 0) {
++    BOOL candidate = _trainLCDInBackground && !_locationManager.pausesLocationUpdatesAutomatically &&
++      [_task.options[@"trainLCDAcknowledgeMovingFix"] boolValue] &&
++      fresh != nil && fresh == locations.lastObject;
++    uint64_t request = candidate ? EXTrainLCDMovingFixRequest(&_trainLCDMovingFix,
++      trainLCDSampleSequence, fresh.horizontalAccuracy, fresh.speed) : 0;
++    if (request) {
++      NSMutableDictionary *tagged = [freshMetadata mutableCopy];
++      tagged[@"movingFixToken"] = [NSString stringWithFormat:@"%@:%llu", trainLCDDiagnosticSessionId,
++        (unsigned long long)request];
++      metadata[metadata.count - 1] = tagged;
++      freshMetadata = tagged;
++    }
 +    [self deferLocations:recoverySample ? @[fresh] : locations];
 +    [_trainLCDDeferredMetadata addObjectsFromArray:recoverySample ? @[freshMetadata] : metadata];
-+    // Deliver a recovered moving fix before a pending coarse position can
-+    // be used for an IMU stop. Keep ordinary background batching otherwise.
-+    BOOL resumedMotion = _trainLCDInBackground && !_locationManager.pausesLocationUpdatesAutomatically &&
-+      fresh == locations.lastObject && fresh != nil && _lastReportedLocation != nil &&
-+      EXTrainLCDRecoveredMovingFix(_lastReportedLocation.horizontalAccuracy,
-+        fresh.horizontalAccuracy, fresh.speed);
-+    if ((recovering && fresh != nil) || resumedMotion) {
++    EXTrainLCDBatchAction action = EXTrainLCDDeliveryAction([self shouldReportDeferredLocations],
++      recovering && fresh != nil, request != 0);
++    if (action == EXTrainLCDFinishBatch) {
 +      [self trainLCDFlushDeferredLocations];
 +    } else {
-+      [self maybeReportDeferredLocations];
++      [self trainLCDScheduleDeferredFlush];
++      // The regular flush owns the deadline and the distance accumulator.
++      // Only preview a point that is still queued after scheduling that flush.
++      if (action == EXTrainLCDPreviewFix && _deferredLocations.lastObject == fresh) {
++        [self trainLCDDispatchLocations:@[fresh] metadata:@[freshMetadata]];
++        _trainLCDPreviewedLocation = fresh;
++      }
 +    }
    }
  }
@@ -599,7 +634,7 @@ index b7132b8..89ccf72 100644
  }
  
  # pragma mark - internal
-@@ -98,9 +583,14 @@
+@@ -98,9 +612,16 @@
  - (void)reset
  {
    [EXUtilities performSynchronouslyOnMainThread:^{
@@ -611,23 +646,29 @@ index b7132b8..89ccf72 100644
      [self->_locationManager stopMonitoringSignificantLocationChanges];
      [self->_deferredLocations removeAllObjects];
 +    [self->_trainLCDDeferredMetadata removeAllObjects];
++    self->_trainLCDMovingFix = (EXTrainLCDMovingFixState){0};
++    self->_trainLCDPreviewedLocation = nil;
      self->_lastReportedLocation = nil;
      self->_deferredDistance = 0.0;
      self->_locationManager = nil;
-@@ -111,19 +601,44 @@
- - (void)executeTaskWithDeferredLocations
+@@ -108,22 +629,57 @@
+   }];
+ }
+ 
+-- (void)executeTaskWithDeferredLocations
++- (void)trainLCDDispatchLocations:(NSArray<CLLocation *> *)locations metadata:(NSArray<NSDictionary *> *)metadata
  {
-   // Execute task with deferred locations.
+-  // Execute task with deferred locations.
 -  NSDictionary *data = @{ @"locations": [EXLocationTaskConsumer _exportLocations:_deferredLocations] };
-+  NSArray<NSDictionary *> *exported = [EXLocationTaskConsumer _exportLocations:_deferredLocations];
++  NSArray<NSDictionary *> *exported = [EXLocationTaskConsumer _exportLocations:locations];
 +  NSMutableArray<NSDictionary *> *diagnosed = [NSMutableArray new];
 +  double dispatchedAtMs = NSDate.date.timeIntervalSince1970 * 1000;
 +  double dispatchedUptimeMs = NSProcessInfo.processInfo.systemUptime * 1000;
 +  for (NSUInteger index = 0; index < exported.count; index++) {
 +    NSMutableDictionary *location = [exported[index] mutableCopy];
 +    // Diagnostic metadata must never prevent delivery if the queues differ.
-+    if (index < _trainLCDDeferredMetadata.count) {
-+      NSMutableDictionary *sample = [_trainLCDDeferredMetadata[index] mutableCopy];
++    if (index < metadata.count) {
++      NSMutableDictionary *sample = [metadata[index] mutableCopy];
 +      sample[@"dispatchedAtMs"] = @(dispatchedAtMs);
 +      sample[@"dispatchedUptimeMs"] = @(dispatchedUptimeMs);
 +      sample[@"dispatchedInBackground"] = @(_trainLCDInBackground);
@@ -642,7 +683,18 @@ index b7132b8..89ccf72 100644
 +  }
 +  NSDictionary *data = @{ @"locations": diagnosed };
    [_task executeWithData:data withError:nil];
++}
  
++- (void)executeTaskWithDeferredLocations
++{
++  CLLocation *latest = _deferredLocations.lastObject;
++  // JS processes only the batch tail. If it already received that tail there
++  // is no new point to send, but the ordinary interval still ends here.
++  if (latest != _trainLCDPreviewedLocation) {
++    [self trainLCDDispatchLocations:_deferredLocations metadata:_trainLCDDeferredMetadata];
++  }
++  _trainLCDPreviewedLocation = nil;
++  EXTrainLCDReportedBatch(&_trainLCDMovingFix, latest.horizontalAccuracy);
    // Reset deferring state.
    _lastReportedLocation = _deferredLocations.lastObject;
    _deferredDistance = 0.0;
@@ -662,20 +714,55 @@ index b7132b8..89ccf72 100644
  
 diff --git a/node_modules/expo-location/ios/TaskConsumers/EXTrainLCDLocationPolicy.h b/node_modules/expo-location/ios/TaskConsumers/EXTrainLCDLocationPolicy.h
 new file mode 100644
-index 0000000..98fbfab
+index 0000000..2325701
 --- /dev/null
 +++ b/node_modules/expo-location/ios/TaskConsumers/EXTrainLCDLocationPolicy.h
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,94 @@
 +// TrainLCD: keep the configured foreground and power-saving distance filters.
 +#ifndef EX_TRAINLCD_LOCATION_POLICY_H
 +#define EX_TRAINLCD_LOCATION_POLICY_H
 +
 +#include <math.h>
++#include <stdint.h>
 +
-+// Mirrors the coarse GPS boundary and moving-arrival thresholds in the app.
-+static inline int EXTrainLCDRecoveredMovingFix(double previous, double accuracy, double speed) {
-+  return isfinite(previous) && previous >= 200 && accuracy > 0 && accuracy < 75 &&
-+    isfinite(speed) && speed >= 9;
++typedef struct {
++  int coarseBatch;
++  uint64_t pending;
++} EXTrainLCDMovingFixState;
++
++static inline void EXTrainLCDReportedBatch(EXTrainLCDMovingFixState *state, double accuracy) {
++  state->coarseBatch = isfinite(accuracy) && accuracy >= 200;
++}
++
++// Keep the same request across ordinary deadlines and rejected samples. The
++// sample sequence is unique in this process, including across task restarts.
++static inline uint64_t EXTrainLCDMovingFixRequest(EXTrainLCDMovingFixState *state,
++    uint64_t sequence, double accuracy, double speed) {
++  if (!(accuracy > 0 && accuracy < 75)) return 0;
++  if (!state->pending && state->coarseBatch && isfinite(speed) && speed >= 9) {
++    state->pending = sequence;
++    state->coarseBatch = 0;
++  }
++  return state->pending;
++}
++
++static inline void EXTrainLCDAcceptMovingFix(EXTrainLCDMovingFixState *state, uint64_t sequence) {
++  if (state->pending == sequence) state->pending = 0;
++}
++
++// Only a regular flush advances the batch clock. A preview uses a separate
++// task delivery while the accumulated distance, queue and timer stay intact.
++typedef enum {
++  EXTrainLCDKeepBatch,
++  EXTrainLCDPreviewFix,
++  EXTrainLCDFinishBatch
++} EXTrainLCDBatchAction;
++
++static inline EXTrainLCDBatchAction EXTrainLCDDeliveryAction(int regularDue, int recoveryDue,
++    int previewRequested) {
++  if (regularDue || recoveryDue) return EXTrainLCDFinishBatch;
++  if (previewRequested) return EXTrainLCDPreviewFix;
++  return EXTrainLCDKeepBatch;
 +}
 +
 +static inline double EXTrainLCDDistanceFilter(
