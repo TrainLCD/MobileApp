@@ -13,6 +13,12 @@ export const stationResolveFailedAtom = atom(false);
 // バス一覧は駅の確定時の座標を使う。検索候補のための測位には追従しない。
 export type BusSearchCoords = { latitude: number; longitude: number };
 export const busSearchTargetAtom = atom<{
-  stationId: Station['id'];
+  stationId: Station['id'] | null;
   coords: BusSearchCoords | null;
 } | null>(null);
+
+// 乗車前の検索と、測位・通信の完了を待っている検索の両方を失効させる。
+// null で開始した非同期処理とも参照が一致しないようにする。
+export const expireBusSearchTargetAtom = atom(null, (_get, set) => {
+  set(busSearchTargetAtom, { stationId: null, coords: null });
+});

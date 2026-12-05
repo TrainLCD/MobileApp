@@ -94,6 +94,7 @@ jest.mock('expo-file-system', () => ({
   Paths: { cache: 'cache' },
   File: jest.fn(() => ({
     uri: 'file:///imu.json',
+    exists: true,
     writeSync: mockWriteRecording,
   })),
 }));
@@ -370,6 +371,9 @@ test('starts automatically at a known stopped station and advances after a singl
     });
     expect(recording?.endedAtMs).not.toBeNull();
     expect(exportImuShadow).toHaveBeenCalledTimes(1);
+    mockWriteRecording.mockClear();
+    await exportImuShadow();
+    expect(mockWriteRecording).not.toHaveBeenCalled();
     expect(mockRequestPermissions).toHaveBeenCalledTimes(1);
     screen.unmount();
   } finally {
