@@ -201,11 +201,11 @@ describe('recovery from coarse fixes during an ETA leg', () => {
   };
 
   it.each([
-    { distanceM: 800, ageMs: 7574, applies: false },
+    { distanceM: 800, ageMs: 7574, applies: true },
     { distanceM: 500, ageMs: 7574, applies: true },
     { distanceM: 800, ageMs: 10_001, applies: true },
   ])(
-    'uses a recent coarse fix to rule out an IMU arrival ($distanceM m, $ageMs ms)',
+    'keeps sensor arrival available after a precise fix followed by coarse GPS ($distanceM m, $ageMs ms)',
     ({ distanceM, ageMs, applies }) => {
       jest.useFakeTimers();
       try {

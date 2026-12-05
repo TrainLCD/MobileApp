@@ -220,7 +220,7 @@ index b7132b8..89ccf72 100644
  
      locationManager.delegate = self;
      locationManager.allowsBackgroundLocationUpdates = YES;
-@@ -64,33 +209,367 @@
+@@ -64,33 +209,373 @@
  - (void)setOptions:(NSDictionary *)options
  {
    [EXUtilities performSynchronouslyOnMainThread:^{
@@ -566,7 +566,13 @@ index b7132b8..89ccf72 100644
 +  if (locations.count > 0) {
 +    [self deferLocations:recoverySample ? @[fresh] : locations];
 +    [_trainLCDDeferredMetadata addObjectsFromArray:recoverySample ? @[freshMetadata] : metadata];
-+    if (recovering && fresh != nil) {
++    // Deliver a recovered moving fix before a pending coarse position can
++    // be used for an IMU stop. Keep ordinary background batching otherwise.
++    BOOL resumedMotion = _trainLCDInBackground && !_locationManager.pausesLocationUpdatesAutomatically &&
++      fresh == locations.lastObject && fresh != nil && _lastReportedLocation != nil &&
++      EXTrainLCDRecoveredMovingFix(_lastReportedLocation.horizontalAccuracy,
++        fresh.horizontalAccuracy, fresh.speed);
++    if ((recovering && fresh != nil) || resumedMotion) {
 +      [self trainLCDFlushDeferredLocations];
 +    } else {
 +      [self maybeReportDeferredLocations];
@@ -593,7 +599,7 @@ index b7132b8..89ccf72 100644
  }
  
  # pragma mark - internal
-@@ -98,9 +577,14 @@
+@@ -98,9 +583,14 @@
  - (void)reset
  {
    [EXUtilities performSynchronouslyOnMainThread:^{
@@ -608,7 +614,7 @@ index b7132b8..89ccf72 100644
      self->_lastReportedLocation = nil;
      self->_deferredDistance = 0.0;
      self->_locationManager = nil;
-@@ -111,19 +595,44 @@
+@@ -111,19 +601,44 @@
  - (void)executeTaskWithDeferredLocations
  {
    // Execute task with deferred locations.
@@ -659,12 +665,18 @@ new file mode 100644
 index 0000000..98fbfab
 --- /dev/null
 +++ b/node_modules/expo-location/ios/TaskConsumers/EXTrainLCDLocationPolicy.h
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,59 @@
 +// TrainLCD: keep the configured foreground and power-saving distance filters.
 +#ifndef EX_TRAINLCD_LOCATION_POLICY_H
 +#define EX_TRAINLCD_LOCATION_POLICY_H
 +
 +#include <math.h>
++
++// Mirrors the coarse GPS boundary and moving-arrival thresholds in the app.
++static inline int EXTrainLCDRecoveredMovingFix(double previous, double accuracy, double speed) {
++  return isfinite(previous) && previous >= 200 && accuracy > 0 && accuracy < 75 &&
++    isfinite(speed) && speed >= 9;
++}
 +
 +static inline double EXTrainLCDDistanceFilter(
 +  int inBackground,

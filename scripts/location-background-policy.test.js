@@ -14,6 +14,12 @@ test('background tracking removes the distance gate and restores foreground/powe
 #include <assert.h>
 #include "EXTrainLCDLocationPolicy.h"
 int main(void) {
+  assert(EXTrainLCDRecoveredMovingFix(233.688, 36, 15));
+  assert(!EXTrainLCDRecoveredMovingFix(233.688, 36, -1));
+  assert(!EXTrainLCDRecoveredMovingFix(233.688, 36, NAN));
+  assert(!EXTrainLCDRecoveredMovingFix(233.688, 234, 15));
+  assert(!EXTrainLCDRecoveredMovingFix(36, 36, 15));
+  assert(!EXTrainLCDRecoveredMovingFix(233.688, 36, 0));
   const double none = -1;
   // Foreground -> background -> foreground, without restarting the manager.
   assert(EXTrainLCDDistanceFilter(0, 1, 0, 10, none) == 10);

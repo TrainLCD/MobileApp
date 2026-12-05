@@ -14,7 +14,6 @@ import { getIsHoliday } from '~/utils/isHoliday';
 import { sameStop } from '~/utils/stationVisits';
 import {
   lastGpsRecoveryAtom,
-  lastPreciseFixTimeAtom,
   lastUsableRecoveryFixAtom,
   locationAtom,
   type RecoveredVisit,
@@ -312,31 +311,6 @@ export const applyGpsRecoveryAtom = atom(
   }
 );
 
-// Coarse fixes can stay at the departure station in a tunnel. Keep IMU
-// fallback for those, but use a fix away from both stations to rule out arrival.
-const isAwayFromLegStops = (
-  fix: LocationObject,
-  { origin, target }: ImuLegContext
-) => {
-  const accuracy = fix.coords?.accuracy;
-  if (
-    accuracy == null ||
-    !Number.isFinite(accuracy) ||
-    accuracy < BAD_ACCURACY_THRESHOLD
-  )
-    return false;
-
-  const distance = ({ latitude, longitude }: Station) =>
-    latitude != null && longitude != null
-      ? getDistance(fix.coords, { latitude, longitude })
-      : Number.NaN;
-  return (
-    distance(origin) > accuracy &&
-    distance(target) >
-      accuracy + ARRIVED_MAX_THRESHOLD + getAccuracyBonus(accuracy)
-  );
-};
-
 const mayUseImu = (
   get: Getter,
   ctx: ImuLegContext,
@@ -356,14 +330,9 @@ const mayUseImu = (
       correction.stations === ctx.stations) ||
     (fix &&
       atMs - fix.timestamp <= LOCATION_TIME_INTERVAL &&
-      ((departure?.etaDeparture &&
-        fix.timestamp > departure.etaDeparture.observedAtMs &&
-        (get(lastPreciseFixTimeAtom) ?? Number.NEGATIVE_INFINITY) >
-          departure.etaDeparture.observedAtMs &&
-        isAwayFromLegStops(fix, ctx)) ||
-        (!coversBothStops(fix, ctx) &&
-          !(departure && get(departureFixAtom) === 'hold') &&
-          !get(holdingGpsRecoveryAtom))))
+      !coversBothStops(fix, ctx) &&
+      !(departure && get(departureFixAtom) === 'hold') &&
+      !get(holdingGpsRecoveryAtom))
   );
 };
 

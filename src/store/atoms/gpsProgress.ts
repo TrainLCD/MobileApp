@@ -2,29 +2,11 @@ import type { LocationObject } from 'expo-location';
 import getDistance from 'geolib/es/getDistance';
 import { atom, type ExtractAtomValue } from 'jotai';
 import type { Station } from '~/@types/graphql';
-import { BAD_ACCURACY_THRESHOLD } from '~/constants/threshold';
 import { sameStop } from '~/utils/stationVisits';
 import type { manualStationCorrectionAtom } from './manualStationCorrection';
 
 // Shared by the location pipeline and station transitions without importing the pipeline.
-export const lastPreciseFixTimeAtom = atom<number | null>(null);
-type Fix = LocationObject | null;
-export const locationAtom = atom(
-  null as Fix,
-  (get, set, update: Fix | ((prev: Fix) => Fix)) => {
-    const fix =
-      typeof update === 'function' ? update(get(locationAtom)) : update;
-    const accuracy = fix?.coords?.accuracy;
-    if (!fix) set(lastPreciseFixTimeAtom, null);
-    else if (
-      accuracy != null &&
-      accuracy > 0 &&
-      accuracy < BAD_ACCURACY_THRESHOLD
-    )
-      set(lastPreciseFixTimeAtom, fix.timestamp);
-    set(locationAtom, fix);
-  }
-);
+export const locationAtom = atom<LocationObject | null>(null);
 
 // GPS can pick a passing line-specific alias at a shared station. Only use
 // the served platform while the observation still covers that platform.
