@@ -142,6 +142,8 @@ export const DevImuArrival = () => {
   const displayedLeg = useRef<Leg | null>(null);
   const session = useRef<{
     recording: boolean;
+    requestedMotionPermission: boolean;
+    pendingMotionPermission: Promise<boolean> | null;
     awaitingHandoffSample: boolean;
     handoffHistory: TimedImuDecision[] | undefined;
     trial: ImuStopTrial | null;
@@ -259,6 +261,8 @@ export const DevImuArrival = () => {
         ? saved
         : {
             recording,
+            requestedMotionPermission: false,
+            pendingMotionPermission: null,
             awaitingHandoffSample: false,
             handoffHistory: undefined,
             trial: null,
@@ -490,16 +494,31 @@ export const DevImuArrival = () => {
         if (disposed || !available) return;
         if (Platform.OS !== 'android') {
           // A new leg can start while locked. Only ask for a new grant in the foreground.
-          let permission = await sensor.getPermissionsAsync();
+          let { granted } = await sensor.getPermissionsAsync();
           if (disposed) return;
-          if (!permission.granted) {
-            if (AppState.currentState !== 'active') {
-              started = false;
-              return;
+          if (!granted) {
+            if (
+              !ride.requestedMotionPermission &&
+              AppState.currentState === 'active'
+            ) {
+              ride.requestedMotionPermission = true;
+              ride.pendingMotionPermission = sensor
+                .requestPermissionsAsync()
+                .then((result) => result.granted)
+                .catch(() => {
+                  ride.requestedMotionPermission = false;
+                  return false;
+                })
+                .finally(() => {
+                  ride.pendingMotionPermission = null;
+                });
             }
-            permission = await sensor.requestPermissionsAsync();
+            granted = (await ride.pendingMotionPermission) ?? false;
           }
-          if (disposed || !permission.granted) return;
+          if (disposed || !granted) {
+            started = false;
+            return;
+          }
         }
         if (!store.get(arrivedAtom) && ride.timeMs == null) {
           started = false;
