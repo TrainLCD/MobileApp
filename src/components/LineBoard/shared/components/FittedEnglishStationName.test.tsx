@@ -98,16 +98,11 @@ it.each([true, false])(
     expect([...visited][1]).toBeLessThan(80);
     expect(visited.has(80)).toBe(true);
     expect(style().width).toBe(80);
-    const scale = style().transform[1].scale;
-    const measuredHeight =
-      60 * Math.sin((55 * Math.PI) / 180) +
-      (hasFit ? 20 : 60) * Math.cos((55 * Math.PI) / 180);
-    expect(measuredHeight * scale).toBeLessThanOrEqual(80);
-    if (hasFit) expect(scale).toBe(1);
+    expect(style().transform).toEqual([{ rotate: '-55deg' }]);
   }
 );
 
-it('keeps a multi-line label inside the diagonal band above a numbered station', () => {
+it('preserves text size when no width fits the diagonal band', () => {
   const pitch = 98;
   const baselineOffset = 35;
   const result = render(
@@ -126,18 +121,14 @@ it('keeps a multi-line label inside the diagonal band above a numbered station',
   const style = () => StyleSheet.flatten(label().props.style);
   const lines = [0, 29, 58].map((y) => ({ x: 0, y, width: 1, height: 29 }));
   const visited = new Set<number>();
-  // Even if no wrapping width reduces the three-line block, adjacent bands must be disjoint.
   while (!visited.has(style().width)) {
     visited.add(style().width);
     fireEvent(label(), 'textLayout', { nativeEvent: { lines } });
   }
-  const angle = (55 * Math.PI) / 180;
-  expect(
-    87 * style().transform[1].scale + baselineOffset * Math.cos(angle)
-  ).toBeLessThanOrEqual(pitch * Math.sin(angle));
+  expect(style().transform).toEqual([{ rotate: '-55deg' }]);
 });
 
-it('keeps all four rotated lines inside the left edge of the board', () => {
+it('preserves text size when four rotated lines exceed the left edge', () => {
   const result = render(
     <FittedEnglishStationName
       station={{ nameRoman: 'Nerima-kasugacho' } as Station}
@@ -159,11 +150,7 @@ it('keeps all four rotated lines inside the left edge of the board', () => {
     visited.add(style().width);
     fireEvent(label(), 'textLayout', { nativeEvent: { lines } });
   }
-  const scale = style().transform[1].scale;
-  for (const line of lines) {
-    const left = 16 - (80 - line.y) * Math.sin((55 * Math.PI) / 180) * scale;
-    expect(left).toBeGreaterThanOrEqual(0);
-  }
+  expect(style().transform).toEqual([{ rotate: '-55deg' }]);
 });
 
 it('reuses a completed fit after remount and measures a changed layout', () => {

@@ -41,7 +41,7 @@ export const NextStopBanner = ({ stations }: { stations: Station[] }) => {
       locations={[0, 0.1, 0.9, 1]}
       style={styles.banner}
     >
-      <Heading style={styles.text}>
+      <Heading adjustsFontSizeToFit={false} style={styles.text}>
         {`${nextStation.name}のつぎは${afterNextStation.name}にとまります`}
       </Heading>
     </LinearGradient>

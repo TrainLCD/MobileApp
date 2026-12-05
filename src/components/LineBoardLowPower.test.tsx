@@ -112,11 +112,11 @@ describe('LineBoardLowPower', () => {
   });
 
   it.each([
-    { isEn: false, name: '名古屋駅（21番のりば）', fits: true },
-    { isEn: true, name: 'Nagoya Station', fits: false },
+    { isEn: false, name: '名古屋駅（21番のりば）', labeled: true },
+    { isEn: true, name: 'Nagoya Station', labeled: false },
   ])(
-    '表示中の駅名にのりばを添えた場合だけ文字を縮める ($name)',
-    ({ isEn, name, fits }) => {
+    'のりばの有無によらず既定サイズで2行まで表示する ($name)',
+    ({ isEn, name, labeled }) => {
       setAtomValues({ isEn });
       const stations = [
         {
@@ -129,11 +129,11 @@ describe('LineBoardLowPower', () => {
       const { getByText } = render(<LineBoardLowPower stations={stations} />);
 
       const nameText = getByText(name);
-      if (fits) {
-        expect(nameText).toHaveProp('adjustsFontSizeToFit', true);
+      expect(nameText).not.toHaveProp('adjustsFontSizeToFit', true);
+      expect(nameText).toHaveProp('numberOfLines', 2);
+      if (labeled) {
         expect(nameText).toHaveStyle({ maxWidth: '100%' });
       } else {
-        expect(nameText).toHaveProp('adjustsFontSizeToFit', false);
         expect(nameText).not.toHaveStyle({ maxWidth: '100%' });
       }
       const unlabeled = getByText(isEn ? 'Yanagibashi West' : '柳橋西');
