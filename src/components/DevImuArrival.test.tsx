@@ -10,10 +10,10 @@ import {
   TransportType,
 } from '~/@types/graphql';
 import { useNextStation } from '~/hooks/useNextStation';
-import type { RouteStop } from '~/lib/imuShadow';
+import { ImuShadowEstimator, type RouteStop } from '~/lib/imuShadow';
 import * as recordingStore from '~/lib/imuShadowRecording';
 import { ImuStopTrial, type StopTrialPhase } from '~/lib/imuStopTrial';
-import { rememberTrackDistances } from '~/lib/trackDistances';
+import * as trackDistances from '~/lib/trackDistances';
 import {
   holdingImuArrivalAtom,
   holdingImuProgressAtom,
@@ -43,6 +43,7 @@ import stationState, {
   stationsAtom,
 } from '~/store/atoms/station';
 import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
+import * as imuTelemetry from '~/utils/imuDecisionTelemetry';
 import * as appVariant from '~/utils/isDevApp';
 import { createStation, createStationNumber } from '~/utils/test/factories';
 import { EnabledImuArrival } from './DevImuArrival';
@@ -259,6 +260,22 @@ it.each([
         lastTimeMs = timeMs;
       });
     };
+    if (heldStop && !recording) {
+      jest.spyOn(trackDistances, 'getTrackDistance').mockReturnValue(300);
+      const stepDistance = ImuShadowEstimator.prototype.step;
+      jest
+        .spyOn(ImuShadowEstimator.prototype, 'step')
+        .mockImplementation(function (
+          this: ImuShadowEstimator,
+          sample,
+          receivedAt
+        ) {
+          return {
+            ...stepDistance.call(this, sample, receivedAt),
+            arrivalCandidate: sample.timeMs === 59900,
+          };
+        });
+    }
     const view = render(
       <Provider store={store}>
         <EnabledImuArrival />
@@ -300,6 +317,7 @@ it.each([
         expect(store.get(activeImuDepartureAtom)?.target).toBe(stops[1]);
         return;
       }
+      const telemetry = jest.spyOn(imuTelemetry, 'scheduleImuDecision');
       await send('stop', 5000);
       expect(store.get(stationAtom)).toBe(stops[0]);
       expect(view.toJSON()).toBeNull();
@@ -325,6 +343,30 @@ it.each([
           expect(store.get(stationAtom)).toBe(stops[0]);
         }
         await send('stop', 70500);
+        if (!recording) {
+          const events = telemetry.mock.calls.filter(
+            ([decision]) => decision.phase === 'stop'
+          );
+          const contextFor = (outcome: string, time: number) =>
+            events.find(
+              ([d]) => d.outcome === outcome && d.sensorMs === time
+            )?.[1];
+          const early = contextFor('phase', 5000);
+          const later = contextFor('phase', 60000);
+          expect(early).toBeDefined();
+          expect(later).toBeDefined();
+          expect(later).not.toBe(early);
+          const distanceHeld = telemetry.mock.calls.find(
+            ([d]) =>
+              d.outcome === 'distance-arrival-held' &&
+              d.phase === 'running' &&
+              d.sensorMs === 59900
+          );
+          expect(distanceHeld?.[1]).toBe(later);
+          expect(contextFor('before-arrival-window', 5000)).toBe(early);
+          expect(contextFor('arrival-held', 60000)).toBe(later);
+          expect(contextFor('arrival-applied', 60100)).toBe(later);
+        }
         expect(getImuDecisionDiagnostics().recent).toEqual(
           expect.arrayContaining([
             expect.objectContaining({
@@ -608,7 +650,7 @@ it.each([
     store.set(stationsAtom, [origin, mockTarget]);
     store.set(selectedDirectionAtom, 'INBOUND');
     store.set(selectedBoundAtom, mockTarget);
-    rememberTrackDistances([
+    trackDistances.rememberTrackDistances([
       { id: 1 },
       { id: 2, trackDistanceFromPrevious: 300 },
     ]);
@@ -697,7 +739,7 @@ it.each([
     store.set(stationsAtom, [origin, mockTarget]);
     store.set(selectedDirectionAtom, 'INBOUND');
     store.set(selectedBoundAtom, mockTarget);
-    rememberTrackDistances([
+    trackDistances.rememberTrackDistances([
       { id: 1 },
       { id: 2, trackDistanceFromPrevious: 300 },
     ]);
