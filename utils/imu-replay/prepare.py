@@ -82,7 +82,9 @@ def prepare(manifest, split, allow_download=False, max_archives=1):
     groups = {}
     for case in cases:
         group = case.get('group')
-        if group is not None and groups.setdefault(group, case['split']) != case['split']:
+        if not isinstance(group, str) or not group.strip():
+            raise ValueError('Missing journey group')
+        if groups.setdefault(group, case['split']) != case['split']:
             raise ValueError('Journey group crosses splits')
         if 'shadowFile' in case:
             if 'traintrack' in case:

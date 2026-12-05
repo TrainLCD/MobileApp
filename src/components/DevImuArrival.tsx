@@ -503,7 +503,13 @@ export const DevImuArrival = () => {
               return;
             }
             ride.requestedMotionPermission = true;
-            permission = await sensor.requestPermissionsAsync();
+            try {
+              permission = await sensor.requestPermissionsAsync();
+            } catch {
+              ride.requestedMotionPermission = false;
+              started = false;
+              return;
+            }
           }
           if (disposed || !permission.granted) {
             started = false;

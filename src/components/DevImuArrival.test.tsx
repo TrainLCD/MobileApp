@@ -1021,7 +1021,10 @@ it('rechecks motion permission after Settings without prompting again on the sam
   AppState.currentState = 'active';
   mockListener = undefined;
   mockGetMotionPermission.mockResolvedValue({ granted: false });
-  mockRequestMotionPermission.mockClear().mockResolvedValue({ granted: false });
+  mockRequestMotionPermission
+    .mockClear()
+    .mockRejectedValueOnce(new Error('permission service unavailable'))
+    .mockResolvedValue({ granted: false });
   const store = createStore();
   const origin = {
     id: 1,
@@ -1041,6 +1044,8 @@ it('rechecks motion permission after Settings without prompting again on the sam
     );
     await act(async () => {});
     expect(mockRequestMotionPermission).toHaveBeenCalledTimes(1);
+    await act(async () => DeviceEventEmitter.emit('change', 'active'));
+    expect(mockRequestMotionPermission).toHaveBeenCalledTimes(2);
     await act(async () =>
       store.set(imuMagneticGuidanceAtom, !store.get(imuMagneticGuidanceAtom))
     );
@@ -1049,7 +1054,7 @@ it('rechecks motion permission after Settings without prompting again on the sam
     mockGetMotionPermission.mockResolvedValue({ granted: true });
     await act(async () => DeviceEventEmitter.emit('change', 'active'));
     expect(mockListener).toBeDefined();
-    expect(mockRequestMotionPermission).toHaveBeenCalledTimes(1);
+    expect(mockRequestMotionPermission).toHaveBeenCalledTimes(2);
   } finally {
     AppState.currentState = previous;
     mockGetMotionPermission.mockResolvedValue({ granted: true });
