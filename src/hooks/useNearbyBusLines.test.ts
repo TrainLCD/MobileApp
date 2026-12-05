@@ -114,12 +114,21 @@ it('出発駅に戻っても乗車前の検索座標を使わない', () => {
     store.get(busSearchTargetAtom)
   );
   (useQuery as jest.Mock).mockReturnValue({ data: undefined });
-  const { rerender } = renderHook(() => useNearbyBusLines(station));
+  const { rerender } = renderHook<
+    ReturnType<typeof useNearbyBusLines>,
+    { focused: boolean }
+  >(({ focused }) => useNearbyBusLines(station, focused), {
+    initialProps: { focused: true },
+  });
   expect(useQuery).toHaveBeenLastCalledWith(
     expect.objectContaining({ queryKey: [initial] })
   );
   store.set(expireBusSearchTargetAtom);
-  rerender({});
+  rerender({ focused: false });
+  expect(useQuery).toHaveBeenLastCalledWith(
+    expect.objectContaining({ enabled: false })
+  );
+  rerender({ focused: true });
   expect(useQuery).toHaveBeenLastCalledWith(
     expect.objectContaining({ queryKey: [coords] })
   );

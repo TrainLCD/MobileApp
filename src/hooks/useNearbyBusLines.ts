@@ -18,7 +18,10 @@ const nearbyBusQuery = (coords?: BusSearchCoords) => ({
     gqlRequest<{ nearbyBusStops: BusStop[] }>(GET_NEARBY_BUS_STOPS, coords),
 });
 
-export const useNearbyBusLines = (station: Station | null) => {
+export const useNearbyBusLines = (
+  station: Station | null,
+  isFocused = true
+) => {
   const target = useAtomValue(busSearchTargetAtom);
   const variables = useMemo(() => {
     if (!station) return undefined;
@@ -33,7 +36,7 @@ export const useNearbyBusLines = (station: Station | null) => {
   }, [station, target]);
   const { data } = useQuery({
     ...nearbyBusQuery(variables),
-    enabled: !!variables,
+    enabled: isFocused && !!variables,
   });
 
   const stationWithNearbyBuses = useMemo(() => {
