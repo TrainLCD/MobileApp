@@ -21,6 +21,7 @@ import {
   activeImuDepartureAtom,
   confirmedGpsRecoveryAtom,
   etaApproachStationAtom,
+  imuEtaTargetAtom,
   lastGpsRecoveryAtom,
   markImuEtaApproachAtom,
   observeStationVisitAtom,
@@ -30,9 +31,13 @@ import navigationState from '../store/atoms/navigation';
 import notifyState from '../store/atoms/notify';
 import stationState from '../store/atoms/station';
 import { isJapanese, translate } from '../translation';
-import { getAccuracyBonus } from '../utils/accuracyBonus';
+import {
+  getAccuracyBonus,
+  getEffectiveArrivalThreshold,
+} from '../utils/accuracyBonus';
 import getIsPass from '../utils/isPass';
 import sendNotificationAsync from '../utils/native/ios/sensitiveNotificationMoudle';
+import { sameStop } from '../utils/stationVisits';
 import { useApproachingStation } from './useApproachingStation';
 import { useCanGoForward } from './useCanGoForward';
 import { useNearestStation } from './useNearestStation';
@@ -77,6 +82,7 @@ export const useRefreshStation = (): void => {
     useAtomValue(notifyState);
 
   const etaApproachStation = useAtomValue(etaApproachStationAtom);
+  const etaTarget = useAtomValue(imuEtaTargetAtom);
   const imuArrivalStation = useAtomValue(heldEtaArrivalStationAtom);
   const nearest = useNearestStation();
   const recoveryStation = useAtomValue(gpsRecoveryStationAtom);
@@ -104,7 +110,13 @@ export const useRefreshStation = (): void => {
   // (呼び出し側で組み直すと、持ち出した実効閾値が実際の判定と食い違う)
   const accuracyBonus = useMemo(() => getAccuracyBonus(accuracy), [accuracy]);
 
-  const effectiveArrivedThreshold = arrivedThreshold + accuracyBonus;
+  const effectiveArrivedThreshold = getEffectiveArrivalThreshold(
+    arrivedThreshold,
+    accuracy,
+    etaTarget && nearestStation && sameStop(nearestStation, etaTarget)
+      ? location?.coords.speed
+      : null
+  );
   const effectiveApproachingThreshold = approachingThreshold + accuracyBonus;
 
   const arrival = useMemo(() => {
