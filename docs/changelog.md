@@ -6,6 +6,16 @@ CLAUDE.md「Security & Configuration Guardrails」に従い、依存更新後に
 
 新しいエントリを上に追加する。
 
+## 2026-12-05 — App Clip の依存更新後の検証
+
+#7535 で更新した `react-native-app-clip` について、Node.js 24.22.2 で検証しました。
+`npm ls react-native-app-clip` で 0.10.0 を確認しました。
+`npx expo-modules-autolinking resolve --platform apple --json` では、同じバージョンの Pod と Swift モジュール `ReactNativeAppClip` を解決できました。
+
+- `npm run lint`、`npm run typecheck`、`npm test -- --maxWorkers=3` は成功しました。
+- `expo-doctor` 1.21.9 は19項目中17項目が成功しました。React Native Directory の照合では `react-native-edge-to-edge` の保守状況と `audio-focus` のメタデータ欠落を指摘されました。Expo SDK の依存照合では34パッケージのバージョンに差がありました。
+- Linux 環境で検証したため、Xcode による App Clip のビルドと起動は未実施です。
+
 ## 2026-11-23 — iOSのバックグラウンド補完測位の開始待ち
 
 通常の位置更新が途絶えてから補完測位を始めるまでの既定値を5秒から10秒に延ばしました。Workers KV の `config:remote` に数値 `ios_background_heartbeat_start_delay_ms` を追加すると、アプリの次回起動時に反映します。5,000〜30,000ミリ秒の整数を指定できます。未設定や範囲外の場合は10秒で動作します。

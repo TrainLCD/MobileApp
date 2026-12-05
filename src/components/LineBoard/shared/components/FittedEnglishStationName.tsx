@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { type TextProps, View } from 'react-native';
+import { type TextProps, useWindowDimensions, View } from 'react-native';
 import type { Station } from '~/@types/graphql';
 import getStationNameR from '~/utils/getStationNameR';
 import Typography from '../../../Typography';
@@ -15,7 +15,13 @@ const metroWidth = getHorizontalStationNameWidth(
   HORIZONTAL_STATION_NAME_MAX_CHARS
 );
 
+type Fit = { width: number; scale: number };
+const fittedLabels = new Map<string, Fit>();
+// Keep recent boards without retaining every station visited during a long ride.
+const maxCachedLabels = 64;
+
 const DiagonalLabel = ({
+  cacheKey,
   name,
   available,
   left,
@@ -24,6 +30,7 @@ const DiagonalLabel = ({
   band,
   passed,
 }: {
+  cacheKey: string;
   name: string;
   available: number;
   left: number;
@@ -36,15 +43,26 @@ const DiagonalLabel = ({
     maxWidth,
     Math.max(1, Math.floor(available / Math.sin(angle)))
   );
-  const [width, setWidth] = useState(initialWidth);
+  const cached = fittedLabels.get(cacheKey);
+  const [width, setWidth] = useState(cached?.width ?? initialWidth);
   // Publish the label only once its wrapping width and scale are final.
-  const [scale, setScale] = useState<number | null>(null);
+  const [scale, setScale] = useState<number | null>(cached?.scale ?? null);
   const search = useRef({
     seen: new Set<number>(),
     best: { width: initialWidth, scale: 0 },
     cursor: Math.floor(maxWidth),
-    done: false,
+    done: !!cached,
   });
+  const finish = (fit: Fit) => {
+    search.current.done = true;
+    fittedLabels.set(cacheKey, fit);
+    if (fittedLabels.size > maxCachedLabels) {
+      const oldest = fittedLabels.keys().next();
+      if (!oldest.done) fittedLabels.delete(oldest.value);
+    }
+    setWidth(fit.width);
+    setScale(fit.scale);
+  };
   const onTextLayout: TextProps['onTextLayout'] = ({
     nativeEvent: { lines },
   }) => {
@@ -73,8 +91,7 @@ const DiagonalLabel = ({
       overhang > 0 ? leftSpace / overhang : 1
     );
     if (fit === 1) {
-      state.done = true;
-      setScale(1);
+      finish({ width, scale: 1 });
       return;
     }
     if (fit > state.best.scale) state.best = { width, scale: fit };
@@ -102,14 +119,12 @@ const DiagonalLabel = ({
       setWidth(state.cursor);
       return;
     }
-    state.done = true;
-    setWidth(state.best.width);
-    setScale(state.best.scale);
+    finish(state.best);
   };
   return (
     <Typography
       key={width}
-      onTextLayout={onTextLayout}
+      onTextLayout={scale === null ? onTextLayout : undefined}
       style={[
         styles.stationNameHorizontal,
         styles.englishStationNameSpacing,
@@ -150,6 +165,7 @@ export const FittedEnglishStationName = ({
   baselineOffset?: number;
 }) => {
   const [height, setHeight] = useState(0);
+  const { scale, fontScale } = useWindowDimensions();
   const name = getStationNameR(station);
   const maxWidth =
     rightSpace == null
@@ -163,6 +179,15 @@ export const FittedEnglishStationName = ({
     1,
     pitch * Math.sin(angle) - baselineOffset * Math.cos(angle)
   );
+  const cacheKey = JSON.stringify([
+    name,
+    height,
+    maxWidth,
+    band,
+    leftSpace,
+    scale,
+    fontScale,
+  ]);
   return (
     <View
       onLayout={({ nativeEvent }) => setHeight(nativeEvent.layout.height)}
@@ -170,7 +195,8 @@ export const FittedEnglishStationName = ({
     >
       {height > 0 && (
         <DiagonalLabel
-          key={`${name}-${height}-${maxWidth}-${band}-${leftSpace}`}
+          key={cacheKey}
+          cacheKey={cacheKey}
           name={name}
           available={height}
           band={band}

@@ -17,6 +17,8 @@ import { isLEDThemeAtom } from '~/store/atoms/theme';
 import { createLine, createStation } from '~/utils/test/factories';
 import SelectLineScreen from './SelectLineScreen';
 
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
+
 // --- モジュールモック ---
 
 jest.mock('react-native-device-info', () => ({

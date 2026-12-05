@@ -1,3 +1,4 @@
+import { useIsFocused } from '@react-navigation/native';
 import { Orientation } from 'expo-screen-orientation';
 import { useAtomValue, useSetAtom } from 'jotai';
 import React, {
@@ -118,8 +119,9 @@ const SelectLineScreen = () => {
 
   // --- カスタムフック ---
   const { station, nearbyStationLoading, refetch } = useInitialNearbyStation();
-  const { stationWithNearbyBuses } = useNearbyBusLines(station);
-  useStationsCache(stationWithNearbyBuses);
+  const isFocused = useIsFocused();
+  const { stationWithNearbyBuses } = useNearbyBusLines(station, isFocused);
+  useStationsCache(isFocused ? stationWithNearbyBuses : null);
   const { carouselData, routes, isRoutesDBInitialized } =
     usePresetCarouselData();
   const {
