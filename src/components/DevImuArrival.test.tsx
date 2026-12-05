@@ -1016,48 +1016,53 @@ describe('Canary ETA for a single rail leg', () => {
   );
 });
 
-it('rechecks motion permission after Settings without prompting again on the same leg', async () => {
-  const previous = AppState.currentState;
-  AppState.currentState = 'active';
-  mockListener = undefined;
-  mockGetMotionPermission.mockResolvedValue({ granted: false });
-  mockRequestMotionPermission
-    .mockClear()
-    .mockRejectedValueOnce(new Error('permission service unavailable'))
-    .mockResolvedValue({ granted: false });
-  const store = createStore();
-  const origin = {
-    id: 1,
-    line: { lineType: LineType.Subway, transportType: TransportType.Rail },
-  } as Station;
-  mockTarget = { ...origin, id: 2 };
-  store.set(imuShadowEnabledAtom, true);
-  store.set(stationAtom, origin);
-  store.set(stationsAtom, [origin, mockTarget]);
-  store.set(selectedDirectionAtom, 'INBOUND');
-  store.set(selectedBoundAtom, mockTarget);
-  try {
-    render(
-      <Provider store={store}>
-        <EnabledImuArrival />
-      </Provider>
-    );
-    await act(async () => {});
-    expect(mockRequestMotionPermission).toHaveBeenCalledTimes(1);
-    await act(async () => DeviceEventEmitter.emit('change', 'active'));
-    expect(mockRequestMotionPermission).toHaveBeenCalledTimes(2);
-    await act(async () =>
-      store.set(imuMagneticGuidanceAtom, !store.get(imuMagneticGuidanceAtom))
-    );
-    await act(async () => DeviceEventEmitter.emit('change', 'active'));
-    expect(mockListener).toBeUndefined();
-    mockGetMotionPermission.mockResolvedValue({ granted: true });
-    await act(async () => DeviceEventEmitter.emit('change', 'active'));
-    expect(mockListener).toBeDefined();
-    expect(mockRequestMotionPermission).toHaveBeenCalledTimes(2);
-  } finally {
-    AppState.currentState = previous;
-    mockGetMotionPermission.mockResolvedValue({ granted: true });
-    mockRequestMotionPermission.mockResolvedValue({ granted: true });
+it.each([true, false])(
+  'recovers motion permission on the same leg (pending request granted: %s)',
+  async (granted) => {
+    const pending = Promise.withResolvers<{ granted: boolean }>();
+    const previous = AppState.currentState;
+    AppState.currentState = 'active';
+    mockListener = undefined;
+    mockGetMotionPermission.mockResolvedValue({ granted: false });
+    mockRequestMotionPermission
+      .mockClear()
+      .mockRejectedValueOnce(new Error('permission service unavailable'))
+      .mockReturnValueOnce(pending.promise);
+    const store = createStore();
+    const origin = {
+      id: 1,
+      line: { lineType: LineType.Subway, transportType: TransportType.Rail },
+    } as Station;
+    mockTarget = { ...origin, id: 2 };
+    store.set(imuShadowEnabledAtom, true);
+    store.set(stationAtom, origin);
+    store.set(stationsAtom, [origin, mockTarget]);
+    store.set(selectedDirectionAtom, 'INBOUND');
+    store.set(selectedBoundAtom, mockTarget);
+    try {
+      render(
+        <Provider store={store}>
+          <EnabledImuArrival />
+        </Provider>
+      );
+      await act(async () => {});
+      expect(mockRequestMotionPermission).toHaveBeenCalledTimes(1);
+      await act(async () => DeviceEventEmitter.emit('change', 'active'));
+      expect(mockRequestMotionPermission).toHaveBeenCalledTimes(2);
+      await act(async () =>
+        store.set(imuMagneticGuidanceAtom, !store.get(imuMagneticGuidanceAtom))
+      );
+      await act(async () => pending.resolve({ granted }));
+      if (granted) expect(mockListener).toBeDefined();
+      else expect(mockListener).toBeUndefined();
+      mockGetMotionPermission.mockResolvedValue({ granted: true });
+      await act(async () => DeviceEventEmitter.emit('change', 'active'));
+      expect(mockListener).toBeDefined();
+      expect(mockRequestMotionPermission).toHaveBeenCalledTimes(2);
+    } finally {
+      AppState.currentState = previous;
+      mockGetMotionPermission.mockResolvedValue({ granted: true });
+      mockRequestMotionPermission.mockResolvedValue({ granted: true });
+    }
   }
-});
+);

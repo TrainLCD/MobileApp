@@ -143,6 +143,7 @@ export const DevImuArrival = () => {
   const session = useRef<{
     recording: boolean;
     requestedMotionPermission: boolean;
+    pendingMotionPermission: Promise<boolean> | null;
     awaitingHandoffSample: boolean;
     handoffHistory: TimedImuDecision[] | undefined;
     trial: ImuStopTrial | null;
@@ -261,6 +262,7 @@ export const DevImuArrival = () => {
         : {
             recording,
             requestedMotionPermission: false,
+            pendingMotionPermission: null,
             awaitingHandoffSample: false,
             handoffHistory: undefined,
             trial: null,
@@ -492,26 +494,28 @@ export const DevImuArrival = () => {
         if (disposed || !available) return;
         if (Platform.OS !== 'android') {
           // A new leg can start while locked. Only ask for a new grant in the foreground.
-          let permission = await sensor.getPermissionsAsync();
+          let { granted } = await sensor.getPermissionsAsync();
           if (disposed) return;
-          if (!permission.granted) {
+          if (!granted) {
             if (
-              AppState.currentState !== 'active' ||
-              ride.requestedMotionPermission
+              !ride.requestedMotionPermission &&
+              AppState.currentState === 'active'
             ) {
-              started = false;
-              return;
+              ride.requestedMotionPermission = true;
+              ride.pendingMotionPermission = sensor
+                .requestPermissionsAsync()
+                .then((result) => result.granted)
+                .catch(() => {
+                  ride.requestedMotionPermission = false;
+                  return false;
+                })
+                .finally(() => {
+                  ride.pendingMotionPermission = null;
+                });
             }
-            ride.requestedMotionPermission = true;
-            try {
-              permission = await sensor.requestPermissionsAsync();
-            } catch {
-              ride.requestedMotionPermission = false;
-              started = false;
-              return;
-            }
+            granted = (await ride.pendingMotionPermission) ?? false;
           }
-          if (disposed || !permission.granted) {
+          if (disposed || !granted) {
             started = false;
             return;
           }
