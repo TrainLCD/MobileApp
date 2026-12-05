@@ -43,6 +43,7 @@ import stationState, {
   stationsAtom,
 } from '~/store/atoms/station';
 import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
+import * as imuTelemetry from '~/utils/imuDecisionTelemetry';
 import * as appVariant from '~/utils/isDevApp';
 import { createStation, createStationNumber } from '~/utils/test/factories';
 import { EnabledImuArrival } from './DevImuArrival';
@@ -300,6 +301,7 @@ it.each([
         expect(store.get(activeImuDepartureAtom)?.target).toBe(stops[1]);
         return;
       }
+      const telemetry = jest.spyOn(imuTelemetry, 'scheduleImuDecision');
       await send('stop', 5000);
       expect(store.get(stationAtom)).toBe(stops[0]);
       expect(view.toJSON()).toBeNull();
@@ -325,6 +327,23 @@ it.each([
           expect(store.get(stationAtom)).toBe(stops[0]);
         }
         await send('stop', 70500);
+        if (!recording) {
+          const events = telemetry.mock.calls.filter(
+            ([decision]) => decision.phase === 'stop'
+          );
+          const contextFor = (outcome: string, time: number) =>
+            events.find(
+              ([d]) => d.outcome === outcome && d.sensorMs === time
+            )?.[1];
+          const early = contextFor('phase', 5000);
+          const later = contextFor('phase', 60000);
+          expect(early).toBeDefined();
+          expect(later).toBeDefined();
+          expect(later).not.toBe(early);
+          expect(contextFor('before-arrival-window', 5000)).toBe(early);
+          expect(contextFor('arrival-held', 60000)).toBe(later);
+          expect(contextFor('arrival-applied', 60100)).toBe(later);
+        }
         expect(getImuDecisionDiagnostics().recent).toEqual(
           expect.arrayContaining([
             expect.objectContaining({
