@@ -24,7 +24,7 @@ class PrepareTests(unittest.TestCase):
             outer.writestr('recording.zip', nested.getvalue())
         checksum = hashlib.sha256(self.archive.read_bytes()).hexdigest()
         (self.cache / 'sha256sums.txt').write_text(f'{checksum}  {self.archive.name}\n')
-        self.case = {'split': 'train', 'directory': 'ride', 'traintrack': {'archive': self.archive.name, 'innerZip': 'recording.zip', 'members': {name: 'sensor/' + name for name in SENSORS}}}
+        self.case = {'group': 'ride-1', 'split': 'train', 'directory': 'ride', 'traintrack': {'archive': self.archive.name, 'innerZip': 'recording.zip', 'members': {name: 'sensor/' + name for name in SENSORS}}}
 
     def run_prepare(self, *other_cases):
         path = self.root / 'manifest.json'
@@ -36,13 +36,13 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (self.root / 'ride').iterdir()), sorted(SENSORS))
 
     def test_rejects_mixed_shadow_and_traintrack_before_extracting_any_split(self):
-        mixed = {**self.case, 'split': 'test', 'shadowFile': 'ride.json'}
+        mixed = {**self.case, 'group': 'another-ride', 'split': 'test', 'shadowFile': 'ride.json'}
         with self.assertRaisesRegex(ValueError, 'shadowFile.*traintrack'):
             self.run_prepare(mixed)
         self.assertFalse((self.root / 'ride').exists())
 
     def test_skips_shadow_only_case_without_a_directory(self):
-        self.run_prepare({'split': 'train', 'shadowFile': 'ride.json', 'legIndex': 0})
+        self.run_prepare({'group': 'other-ride', 'split': 'train', 'shadowFile': 'ride.json', 'legIndex': 0})
         self.assertTrue((self.root / 'ride' / SENSORS[0]).is_file())
 
     def test_refuses_corrupt_archive(self):
@@ -61,7 +61,7 @@ class PrepareTests(unittest.TestCase):
             self.run_prepare()
 
     def test_refuses_directory_alias_across_splits_before_extraction(self):
-        other = {'split': 'test', 'directory': './ride'}
+        other = {'group': 'other-ride', 'split': 'test', 'directory': './ride'}
         with self.assertRaisesRegex(ValueError, 'crosses splits'):
             self.run_prepare(other)
         self.assertFalse((self.root / 'ride').exists())
@@ -70,6 +70,18 @@ class PrepareTests(unittest.TestCase):
         other = {**self.case, 'directory': './ride', 'traintrack': {**self.case['traintrack'], 'innerZip': 'other.zip'}}
         with self.assertRaisesRegex(ValueError, 'different recordings'):
             self.run_prepare(other)
+        self.assertFalse((self.root / 'ride').exists())
+
+    def test_refuses_two_devices_on_one_ride_across_splits(self):
+        self.case['group'] = 'shared-ride'
+        other = {'group': 'shared-ride', 'split': 'test', 'shadowFile': 'second-device.json'}
+        with self.assertRaisesRegex(ValueError, 'Journey group crosses splits'):
+            self.run_prepare(other)
+        self.assertFalse((self.root / 'ride').exists())
+
+    def test_refuses_missing_journey_group_on_another_split(self):
+        with self.assertRaisesRegex(ValueError, 'Missing journey group'):
+            self.run_prepare({'split': 'test', 'shadowFile': 'other.json'})
         self.assertFalse((self.root / 'ride').exists())
 
     def test_allows_segments_from_same_recording_in_same_split(self):
