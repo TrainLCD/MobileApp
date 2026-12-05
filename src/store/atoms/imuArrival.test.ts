@@ -210,6 +210,7 @@ describe('recovery from coarse fixes during an ETA leg', () => {
       jest.useFakeTimers();
       try {
         const { store, context, now } = depart(true);
+        store.set(locationAtom, location(35.01, 24, now + 60_000));
         jest.setSystemTime(now + 107_446);
         store.set(
           locationAtom,

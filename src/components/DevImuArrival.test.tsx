@@ -829,6 +829,34 @@ describe('Canary ETA for a single rail leg', () => {
     return { store, send, fix };
   };
 
+  it.each([false, true])(
+    '地下で終点まで精密な測位がなくても一駅ずつ案内する（粗い測位あり %s）',
+    (coarse) => {
+      const { store, send, fix } = start();
+      let sensorMs = 1000;
+      for (const [from, to] of [
+        [origin, target],
+        [target, terminus],
+      ]) {
+        if (!coarse) expect(store.get(locationAtom)).toBeNull();
+        send('running', sensorMs);
+        expect(store.get(imuEtaTargetAtom)).toBe(to);
+        advance(120_000);
+        sensorMs += 120_000;
+        expect(store.get(displayApproachingAtom)).toBe(true);
+        expect(store.get(stationAtom)).toBe(from);
+        if (coarse)
+          fix(234, { ...from, latitude: Number(from.latitude) + 0.0075 });
+        send('stop', sensorMs);
+        expect(store.get(stationAtom)).toBe(to);
+        expect(store.get(displayArrivedAtom)).toBe(true);
+        advance(20_000);
+        sensorMs += 20_000;
+      }
+      expect(store.get(imuEtaTargetAtom)).toBeNull();
+    }
+  );
+
   it('announces only the next stop and requires new evidence to arrive and depart again', () => {
     const { store, send, fix } = start();
     advance(240_000);

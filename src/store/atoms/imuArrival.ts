@@ -14,6 +14,7 @@ import { getIsHoliday } from '~/utils/isHoliday';
 import { sameStop } from '~/utils/stationVisits';
 import {
   lastGpsRecoveryAtom,
+  lastPreciseFixTimeAtom,
   lastUsableRecoveryFixAtom,
   locationAtom,
   type RecoveredVisit,
@@ -357,6 +358,8 @@ const mayUseImu = (
       atMs - fix.timestamp <= LOCATION_TIME_INTERVAL &&
       ((departure?.etaDeparture &&
         fix.timestamp > departure.etaDeparture.observedAtMs &&
+        (get(lastPreciseFixTimeAtom) ?? Number.NEGATIVE_INFINITY) >
+          departure.etaDeparture.observedAtMs &&
         isAwayFromLegStops(fix, ctx)) ||
         (!coversBothStops(fix, ctx) &&
           !(departure && get(departureFixAtom) === 'hold') &&
