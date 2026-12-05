@@ -10,10 +10,10 @@ import {
   TransportType,
 } from '~/@types/graphql';
 import { useNextStation } from '~/hooks/useNextStation';
-import type { RouteStop } from '~/lib/imuShadow';
+import { ImuShadowEstimator, type RouteStop } from '~/lib/imuShadow';
 import * as recordingStore from '~/lib/imuShadowRecording';
 import { ImuStopTrial, type StopTrialPhase } from '~/lib/imuStopTrial';
-import { rememberTrackDistances } from '~/lib/trackDistances';
+import * as trackDistances from '~/lib/trackDistances';
 import {
   holdingImuArrivalAtom,
   holdingImuProgressAtom,
@@ -260,6 +260,22 @@ it.each([
         lastTimeMs = timeMs;
       });
     };
+    if (heldStop && !recording) {
+      jest.spyOn(trackDistances, 'getTrackDistance').mockReturnValue(300);
+      const stepDistance = ImuShadowEstimator.prototype.step;
+      jest
+        .spyOn(ImuShadowEstimator.prototype, 'step')
+        .mockImplementation(function (
+          this: ImuShadowEstimator,
+          sample,
+          receivedAt
+        ) {
+          return {
+            ...stepDistance.call(this, sample, receivedAt),
+            arrivalCandidate: sample.timeMs === 59900,
+          };
+        });
+    }
     const view = render(
       <Provider store={store}>
         <EnabledImuArrival />
@@ -340,6 +356,13 @@ it.each([
           expect(early).toBeDefined();
           expect(later).toBeDefined();
           expect(later).not.toBe(early);
+          const distanceHeld = telemetry.mock.calls.find(
+            ([d]) =>
+              d.outcome === 'distance-arrival-held' &&
+              d.phase === 'running' &&
+              d.sensorMs === 59900
+          );
+          expect(distanceHeld?.[1]).toBe(later);
           expect(contextFor('before-arrival-window', 5000)).toBe(early);
           expect(contextFor('arrival-held', 60000)).toBe(later);
           expect(contextFor('arrival-applied', 60100)).toBe(later);
@@ -627,7 +650,7 @@ it.each([
     store.set(stationsAtom, [origin, mockTarget]);
     store.set(selectedDirectionAtom, 'INBOUND');
     store.set(selectedBoundAtom, mockTarget);
-    rememberTrackDistances([
+    trackDistances.rememberTrackDistances([
       { id: 1 },
       { id: 2, trackDistanceFromPrevious: 300 },
     ]);
@@ -716,7 +739,7 @@ it.each([
     store.set(stationsAtom, [origin, mockTarget]);
     store.set(selectedDirectionAtom, 'INBOUND');
     store.set(selectedBoundAtom, mockTarget);
-    rememberTrackDistances([
+    trackDistances.rememberTrackDistances([
       { id: 1 },
       { id: 2, trackDistanceFromPrevious: 300 },
     ]);

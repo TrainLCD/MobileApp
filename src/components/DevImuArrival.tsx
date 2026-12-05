@@ -364,7 +364,8 @@ export const DevImuArrival = () => {
         return;
       const previousPhase = ride.phase;
       ride.phase = phase ?? 'waiting';
-      if (previousPhase !== ride.phase && ride.phase === 'stop')
+      // A distance-based arrival can already be held on this run before the classifier stops.
+      if (previousPhase === 'waiting' && ride.phase === 'stop')
         ride.telemetryStop = {};
       if (previousPhase !== ride.phase) record('phase', timeMs);
       if (phase === 'running') {
