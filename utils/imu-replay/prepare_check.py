@@ -72,6 +72,13 @@ class PrepareTests(unittest.TestCase):
             self.run_prepare(other)
         self.assertFalse((self.root / 'ride').exists())
 
+    def test_refuses_two_devices_on_one_ride_across_splits(self):
+        self.case['group'] = 'shared-ride'
+        other = {'group': 'shared-ride', 'split': 'test', 'shadowFile': 'second-device.json'}
+        with self.assertRaisesRegex(ValueError, 'Journey group crosses splits'):
+            self.run_prepare(other)
+        self.assertFalse((self.root / 'ride').exists())
+
     def test_allows_segments_from_same_recording_in_same_split(self):
         self.run_prepare({**self.case, 'directory': './ride'})
         self.assertEqual(sorted(p.name for p in (self.root / 'ride').iterdir()), sorted(SENSORS))

@@ -79,7 +79,11 @@ def prepare(manifest, split, allow_download=False, max_archives=1):
     cases = json.loads(manifest.read_text())['cases']
     directories = {}
     recordings = {}
+    groups = {}
     for case in cases:
+        group = case.get('group')
+        if group is not None and groups.setdefault(group, case['split']) != case['split']:
+            raise ValueError('Journey group crosses splits')
         if 'shadowFile' in case:
             if 'traintrack' in case:
                 raise ValueError('Cannot specify both shadowFile and traintrack')

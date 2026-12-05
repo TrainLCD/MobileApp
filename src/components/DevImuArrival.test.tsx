@@ -60,6 +60,8 @@ let mockRoute: { stops: RouteStop[] } = {
 };
 let mockListener: ((data: DeviceMotionMeasurement) => void) | undefined;
 const mockRemove = jest.fn();
+const mockGetMotionPermission = jest.fn(async () => ({ granted: true }));
+const mockRequestMotionPermission = jest.fn(async () => ({ granted: true }));
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
 jest.mock('~/hooks/useNextStation', () => ({ useNextStation: jest.fn() }));
 jest.mock('~/hooks/useEstimateArrivalTimesRoute', () => ({
@@ -71,9 +73,9 @@ jest.mock('~/hooks/useEstimateArrivalTimesRoute', () => ({
 jest.mock('~/lib/imuShadowSensor', () => ({
   ...jest.requireActual('~/lib/imuShadowSensor'),
   loadImuShadowSensor: async () => ({
-    getPermissionsAsync: async () => ({ granted: true }),
+    getPermissionsAsync: mockGetMotionPermission,
     isAvailableAsync: async () => true,
-    requestPermissionsAsync: async () => ({ granted: true }),
+    requestPermissionsAsync: mockRequestMotionPermission,
     setUpdateInterval: jest.fn(),
     addListener: (listener: typeof mockListener) => {
       mockListener = listener;
@@ -1012,4 +1014,42 @@ describe('Canary ETA for a single rail leg', () => {
       expect(store.get(displayApproachingAtom)).toBe(false);
     }
   );
+});
+
+it('rechecks motion permission after Settings without prompting again on the same leg', async () => {
+  const previous = AppState.currentState;
+  AppState.currentState = 'active';
+  mockListener = undefined;
+  mockGetMotionPermission.mockResolvedValue({ granted: false });
+  mockRequestMotionPermission.mockClear().mockResolvedValue({ granted: false });
+  const store = createStore();
+  const origin = {
+    id: 1,
+    line: { lineType: LineType.Subway, transportType: TransportType.Rail },
+  } as Station;
+  mockTarget = { ...origin, id: 2 };
+  store.set(imuShadowEnabledAtom, true);
+  store.set(stationAtom, origin);
+  store.set(stationsAtom, [origin, mockTarget]);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  store.set(selectedBoundAtom, mockTarget);
+  try {
+    render(
+      <Provider store={store}>
+        <EnabledImuArrival />
+      </Provider>
+    );
+    await act(async () => {});
+    expect(mockRequestMotionPermission).toHaveBeenCalledTimes(1);
+    await act(async () => DeviceEventEmitter.emit('change', 'active'));
+    expect(mockListener).toBeUndefined();
+    mockGetMotionPermission.mockResolvedValue({ granted: true });
+    await act(async () => DeviceEventEmitter.emit('change', 'active'));
+    expect(mockListener).toBeDefined();
+    expect(mockRequestMotionPermission).toHaveBeenCalledTimes(1);
+  } finally {
+    AppState.currentState = previous;
+    mockGetMotionPermission.mockResolvedValue({ granted: true });
+    mockRequestMotionPermission.mockResolvedValue({ granted: true });
+  }
 });

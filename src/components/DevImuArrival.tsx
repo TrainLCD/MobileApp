@@ -478,6 +478,7 @@ export const DevImuArrival = () => {
 
     let disposed = false;
     let started = false;
+    let requestedPermission = false;
     let fieldSubscription: { remove(): void } | null = null;
     let subscription: { remove(): void } | undefined;
     const start = async () => {
@@ -493,13 +494,17 @@ export const DevImuArrival = () => {
           let permission = await sensor.getPermissionsAsync();
           if (disposed) return;
           if (!permission.granted) {
-            if (AppState.currentState !== 'active') {
+            if (AppState.currentState !== 'active' || requestedPermission) {
               started = false;
               return;
             }
+            requestedPermission = true;
             permission = await sensor.requestPermissionsAsync();
           }
-          if (disposed || !permission.granted) return;
+          if (disposed || !permission.granted) {
+            started = false;
+            return;
+          }
         }
         if (!store.get(arrivedAtom) && ride.timeMs == null) {
           started = false;

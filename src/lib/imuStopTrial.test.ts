@@ -129,3 +129,15 @@ test.each([
     });
   }
 );
+
+test('waits for a complete new motion window after a gap and preserves the departure', () => {
+  const trial = new ImuStopTrial();
+  for (let i = 0; i <= 240; i++) trial.step(sample(i));
+  for (let i = 500; i < 740; i++) {
+    expect(trial.step(sample(i))?.stopProbability ?? null).toBeNull();
+  }
+  expect(trial.step(sample(740))).toMatchObject({
+    baseline: 'running',
+    stopProbability: expect.any(Number),
+  });
+});

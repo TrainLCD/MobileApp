@@ -215,17 +215,19 @@ export class ImuStopTrial {
     // Use the training clock's units for feature window boundaries. Converting
     // both sides to milliseconds first can include a different boundary sample.
     const seconds = t / 1000;
-    if (!this.previous) {
+    const gapMs = this.previous
+      ? t - this.previous.timeMs
+      : Number.POSITIVE_INFINITY;
+    if (gapMs > MAX_GAP_SECONDS * 1000) {
+      // Restart the model window without resetting the confirmed travel phase.
+      this.frames = [];
       this.nextScoreSeconds = seconds + 24;
     }
     const up = gravity.map((v) => v / norm);
     const vertical = a.x * up[0] + a.y * up[1] + a.z * up[2];
     const horizontal = [a.x, a.y, a.z].map((v, i) => v - vertical * up[i]);
-    const last = this.previous?.acceleration ?? a;
+    const last = (this.frames.length && this.previous?.acceleration) || a;
     const change = Math.hypot(a.x - last.x, a.y - last.y, a.z - last.z);
-    const gapMs = this.previous
-      ? t - this.previous.timeMs
-      : Number.POSITIVE_INFINITY;
     this.frames.push({
       seconds,
       horizontal,
@@ -245,17 +247,7 @@ export class ImuStopTrial {
     let veto = false;
     if (seconds >= this.nextScoreSeconds) {
       this.nextScoreSeconds = seconds + 0.45;
-      // Follow the frozen replay cadence across gaps. A feature window is
-      // usable again once it no longer spans a gap between observations.
-      if (
-        this.frames.every(
-          (frame, i) =>
-            i === 0 ||
-            frame.seconds - this.frames[i - 1].seconds <= MAX_GAP_SECONDS
-        )
-      ) {
-        p = probability(this.frames, seconds);
-      }
+      p = probability(this.frames, seconds);
       const field = this.field.filter(
         (f) => f.timeMs >= t - 2000 && f.timeMs <= t
       );
