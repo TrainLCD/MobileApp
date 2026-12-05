@@ -4,6 +4,7 @@ import { type Station, TransportType } from '~/@types/graphql';
 import type { Leg, RouteStop } from '~/lib/imuShadow';
 import type { HeaderTransitionState } from '~/models/HeaderTransitionState';
 import getIsPass, { type getTimetableService } from '~/utils/isPass';
+import { freshRailSpeed, MAX_STOP_SPEED_MPS } from '~/utils/railStopSpeed';
 import { stationOnObservationDay } from '~/utils/stationOnObservationDay';
 import { sameStop, stationVisitIndices } from '~/utils/stationVisits';
 import type { LineDirection } from '../../models/Bound';
@@ -271,6 +272,13 @@ export const showImuDepartureAtom = atom(
       currentStations.find(
         (s) => s.id != null && leg.toAliases?.includes(s.id) && eligible(s)
       );
+    const speed = freshRailSpeed(get(locationAtom), Date.now());
+    if (
+      !get(activeImuDepartureAtom) &&
+      speed != null &&
+      speed <= MAX_STOP_SPEED_MPS
+    )
+      return false;
     if (
       (!get(arrivedAtom) && etaDeparture == null) ||
       !origin ||

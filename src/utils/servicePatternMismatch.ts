@@ -3,6 +3,7 @@ import getDistance from 'geolib/es/getDistance';
 import getDistanceFromLine from 'geolib/es/getDistanceFromLine';
 import { type Station, StopCondition } from '~/@types/graphql';
 import { getIsPassFromStopCondition } from './isPass';
+import { MAX_STOP_SPEED_MPS } from './railStopSpeed';
 
 export type PatternStation = Pick<
   Station,
@@ -29,7 +30,7 @@ const MIN_PASS_SPEED_MPS = 9;
 const RAIL_PASS_RADIUS_M = 70;
 // 駅の代表座標と実際の停車位置にはずれがあるため、座標をまたいだ直後は確定しない。
 const MIN_PASS_SIDE_DISTANCE_M = 40;
-const MAX_STOP_SPEED_MPS = 1.5;
+
 const MIN_STOP_DURATION_MS = 6_000;
 const MAX_STOP_APPROACH_MS = 45_000;
 

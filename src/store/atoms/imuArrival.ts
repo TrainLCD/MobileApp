@@ -11,6 +11,7 @@ import {
 import { nextScheduledVisit } from '~/lib/imuShadow';
 import { getAccuracyBonus } from '~/utils/accuracyBonus';
 import { getIsHoliday } from '~/utils/isHoliday';
+import { freshRailSpeed, MAX_STOP_SPEED_MPS } from '~/utils/railStopSpeed';
 import { sameStop } from '~/utils/stationVisits';
 import {
   lastGpsRecoveryAtom,
@@ -319,6 +320,8 @@ const mayUseImu = (
 ) => {
   const fix = get(locationAtom);
   const correction = get(manualStationCorrectionAtom);
+  const speed = freshRailSpeed(fix, atMs);
+  if (speed != null && speed > MAX_STOP_SPEED_MPS) return false;
   return !(
     get(autoModeEnabledAtom) ||
     get(stationAtom) !== ctx.origin ||

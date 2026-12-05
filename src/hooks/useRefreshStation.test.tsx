@@ -478,12 +478,13 @@ describe('useRefreshStation', () => {
 
   it.each([
     { speed: 14.63, latitude: 35.00117, expectedArrival: false },
-    { speed: 14.63, latitude: 35.0004, expectedArrival: true },
+    { speed: 14.63, latitude: 35.0004, expectedArrival: false },
     { speed: 0, latitude: 35.00117, expectedArrival: true },
     { speed: null, latitude: 35.00117, expectedArrival: true },
+    { speed: 14.63, latitude: 35.0004, expectedArrival: false, gpsOnly: true },
   ])(
     '判定中の次の停車駅で、走行中は到着圏の外側で進めない ($speed, $latitude)',
-    ({ speed, latitude, expectedArrival }) => {
+    ({ speed, latitude, expectedArrival, gpsOnly = false }) => {
       const local = createStore();
       const line = { transportType: TransportType.Rail } as Station['line'];
       const origin = {
@@ -500,19 +501,20 @@ describe('useRefreshStation', () => {
       local.set(selectedBoundAtom, target);
       local.set(selectedDirectionAtom, 'INBOUND');
       local.set(arrivedAtom, true);
-      local.set(showImuDepartureAtom, {
-        leg: {
-          fromId: 20,
-          toId: 1,
-          etaSeconds: 95,
-          distanceM: 1100,
-          missingPairs: [],
-        },
-        stations,
-        bound: target,
-        direction: 'INBOUND',
-        etaDeparture: { observedAtMs: Date.now() - 15_000, clockMs: 0 },
-      });
+      if (!gpsOnly)
+        local.set(showImuDepartureAtom, {
+          leg: {
+            fromId: 20,
+            toId: 1,
+            etaSeconds: 95,
+            distanceM: 1100,
+            missingPairs: [],
+          },
+          stations,
+          bound: target,
+          direction: 'INBOUND',
+          etaDeparture: { observedAtMs: Date.now() - 15_000, clockMs: 0 },
+        });
       local.set(locationAtom, {
         timestamp: Date.now(),
         coords: { latitude, longitude: 135, accuracy: 14.84, speed },
@@ -550,7 +552,7 @@ describe('useRefreshStation', () => {
           isWrongDirection: false,
           isLoopLineWrongDirection: false,
         });
-      renderHook(useRefreshStation, {
+      const { rerender } = renderHook(useRefreshStation, {
         wrapper: ({ children }) => (
           <Provider store={local}>{children}</Provider>
         ),
@@ -566,6 +568,53 @@ describe('useRefreshStation', () => {
             })
         )
       ).toBe(expectedArrival);
+      if (speed === 14.63) {
+        for (const [elapsed, measuredSpeed, arrived] of [
+          [19_000, 5, false],
+          [36_000, 0.4, true],
+        ] as const) {
+          jest.spyOn(Date, 'now').mockReturnValue(100_000 + elapsed);
+          local.set(locationAtom, {
+            timestamp: Date.now(),
+            coords: {
+              latitude,
+              longitude: 135,
+              accuracy: 14.84,
+              speed: measuredSpeed,
+            },
+          } as LocationObject);
+          rerender({});
+          expect(local.get(arrivedAtom)).toBe(arrived);
+        }
+      }
+      if (speed === 0) {
+        const observe = (
+          seconds: number,
+          offset: number,
+          measuredSpeed: number | null,
+          expected: boolean
+        ) => {
+          jest.spyOn(Date, 'now').mockReturnValue(100_000 + seconds * 1000);
+          local.set(locationAtom, {
+            timestamp: Date.now(),
+            coords: {
+              latitude: latitude + offset,
+              longitude: 135,
+              accuracy: 15,
+              speed: measuredSpeed,
+            },
+          } as LocationObject);
+          rerender({});
+          expect(local.get(arrivedAtom)).toBe(expected);
+        };
+        observe(20, 0.002, 0, true);
+        observe(25, 0.002, null, true);
+        observe(25, 0.003, null, true);
+        observe(30, 0, null, true);
+        observe(50, 0.003, null, true);
+        observe(55, 0.004, null, false);
+        observe(60, 0.005, 8, false);
+      }
     }
   );
 

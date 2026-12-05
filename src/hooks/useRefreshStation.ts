@@ -1,8 +1,9 @@
 import * as Notifications from 'expo-notifications';
+import getDistance from 'geolib/es/getDistance';
 import isPointWithinRadius from 'geolib/es/isPointWithinRadius';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import type { Station } from '~/@types/graphql';
+import { type Station, TransportType } from '~/@types/graphql';
 import { ARRIVED_GRACE_PERIOD_MS } from '~/constants';
 import { LOCATION_TIME_INTERVAL } from '~/constants/location';
 import {
@@ -27,6 +28,7 @@ import {
   observeStationVisitAtom,
   stationsAtom,
 } from '~/store/atoms/station';
+import { freshRailSpeed, MAX_STOP_SPEED_MPS } from '~/utils/railStopSpeed';
 import navigationState from '../store/atoms/navigation';
 import notifyState from '../store/atoms/notify';
 import stationState from '../store/atoms/station';
@@ -78,6 +80,9 @@ export const useRefreshStation = (): void => {
   const arrivedNotifiedIdRef = useRef<number | null>(null);
   const lastArrivedTimeRef = useRef<number>(0);
   const lastArrivedStationIdRef = useRef<number | null>(null);
+  const outsideFix = useRef<{ timestamp: number; distance: number } | null>(
+    null
+  );
   const { targetStationIds, wrongDirectionNotifyEnabled } =
     useAtomValue(notifyState);
 
@@ -145,17 +150,54 @@ export const useRefreshStation = (): void => {
     // 実走させたところ到着判定がむしろ悪化したため撤去した(R1は最大500mまで到着圏を
     // 広げるので、ETAが実際の運行とずれた区間では駅から遠い地点で到着が確定する)。
     // ETAは測位の棄却(#6939)にのみ使い、到着判定を広げる用途には使わない。
-    return isPointWithinRadius(
-      { latitude, longitude },
-      {
-        latitude: nearestStation.latitude as number,
-        longitude: nearestStation.longitude as number,
-      },
+    const point = { latitude, longitude };
+    const center = {
+      latitude: nearestStation.latitude,
+      longitude: nearestStation.longitude,
+    };
+    const within = isPointWithinRadius(
+      point,
+      center,
       effectiveArrivedThreshold
-    )
-      ? { observedAtMs: Date.now() }
-      : false;
+    );
+    if (
+      (nearestStation.line?.transportType ?? nearestStation.transportType) ===
+        TransportType.Rail &&
+      !getIsPass(nearestStation, location?.timestamp)
+    ) {
+      const speed = freshRailSpeed(location, Date.now());
+      const atSameStop =
+        lastArrivedStationIdRef.current != null &&
+        nearestStation.id === lastArrivedStationIdRef.current;
+      if (within && !atSameStop && speed != null && speed > MAX_STOP_SPEED_MPS)
+        return false;
+      // 地下で駅の取りこぼしを復元した区間には、復元側の測位判定を使う。
+      if (
+        !within &&
+        atSameStop &&
+        location &&
+        !(recoveryVisit && sameStop(nearestStation, recoveryVisit.arrived))
+      ) {
+        if (speed != null) return speed <= MAX_STOP_SPEED_MPS;
+        // 配信が遅れた測位を発車確認の2点目にしない。
+        const age = Date.now() - location.timestamp;
+        if (!Number.isFinite(age) || age < 0 || age > LOCATION_TIME_INTERVAL)
+          return true;
+        const distance = getDistance(point, center);
+        const previous = outsideFix.current;
+        if (
+          !previous ||
+          location.timestamp <= previous.timestamp ||
+          distance <= previous.distance
+        )
+          return { outside: { timestamp: location.timestamp, distance } };
+        return false;
+      }
+    }
+    return within ? { observedAtMs: Date.now() } : false;
   }, [
+    location,
+    recoveryVisit,
     effectiveArrivedThreshold,
     latitude,
     longitude,
@@ -325,7 +367,17 @@ export const useRefreshStation = (): void => {
       store.set(markImuEtaApproachAtom, departure);
     }
 
-    if (typeof arrival === 'object') {
+    if (typeof arrival === 'object' && arrival.outside) {
+      if (
+        !outsideFix.current ||
+        arrival.outside.timestamp > outsideFix.current.timestamp
+      )
+        outsideFix.current = arrival.outside;
+    } else {
+      outsideFix.current = null;
+    }
+    if (!isArrived) lastArrivedStationIdRef.current = null;
+    if (typeof arrival === 'object' && arrival.observedAtMs != null) {
       lastArrivedTimeRef.current = arrival.observedAtMs;
       lastArrivedStationIdRef.current = nearestStation.id ?? null;
     }
