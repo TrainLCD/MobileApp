@@ -1041,6 +1041,9 @@ it('rechecks motion permission after Settings without prompting again on the sam
     );
     await act(async () => {});
     expect(mockRequestMotionPermission).toHaveBeenCalledTimes(1);
+    await act(async () =>
+      store.set(imuMagneticGuidanceAtom, !store.get(imuMagneticGuidanceAtom))
+    );
     await act(async () => DeviceEventEmitter.emit('change', 'active'));
     expect(mockListener).toBeUndefined();
     mockGetMotionPermission.mockResolvedValue({ granted: true });

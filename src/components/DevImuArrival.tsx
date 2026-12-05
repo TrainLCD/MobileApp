@@ -142,6 +142,7 @@ export const DevImuArrival = () => {
   const displayedLeg = useRef<Leg | null>(null);
   const session = useRef<{
     recording: boolean;
+    requestedMotionPermission: boolean;
     awaitingHandoffSample: boolean;
     handoffHistory: TimedImuDecision[] | undefined;
     trial: ImuStopTrial | null;
@@ -259,6 +260,7 @@ export const DevImuArrival = () => {
         ? saved
         : {
             recording,
+            requestedMotionPermission: false,
             awaitingHandoffSample: false,
             handoffHistory: undefined,
             trial: null,
@@ -478,7 +480,6 @@ export const DevImuArrival = () => {
 
     let disposed = false;
     let started = false;
-    let requestedPermission = false;
     let fieldSubscription: { remove(): void } | null = null;
     let subscription: { remove(): void } | undefined;
     const start = async () => {
@@ -494,11 +495,14 @@ export const DevImuArrival = () => {
           let permission = await sensor.getPermissionsAsync();
           if (disposed) return;
           if (!permission.granted) {
-            if (AppState.currentState !== 'active' || requestedPermission) {
+            if (
+              AppState.currentState !== 'active' ||
+              ride.requestedMotionPermission
+            ) {
               started = false;
               return;
             }
-            requestedPermission = true;
+            ride.requestedMotionPermission = true;
             permission = await sensor.requestPermissionsAsync();
           }
           if (disposed || !permission.granted) {
