@@ -39,6 +39,8 @@ export const scheduleImuDecision = (
     const { sessionId, platform, channel, appVersion } =
       getTelemetryEventContext();
     stop.id ??= randomUUID();
+    // THQ stores fixAgeMs as a nullable i64 and the other measurements as floats.
+    const fixAgeMs = measurement(decision.fixAgeMs);
     const input = {
       eventId: randomUUID(),
       stopId: stop.id,
@@ -52,7 +54,8 @@ export const scheduleImuDecision = (
       targetStationId: measurement(decision.targetId),
       etaSeconds: measurement(decision.etaSeconds),
       elapsedSeconds: measurement(decision.elapsedSeconds),
-      fixAgeMs: measurement(decision.fixAgeMs),
+      fixAgeMs:
+        fixAgeMs === null || fixAgeMs >= 2 ** 63 ? null : Math.floor(fixAgeMs),
       fixAccuracyMeters: measurement(decision.fixAccuracy),
     };
     const body = JSON.stringify({
@@ -61,6 +64,8 @@ export const scheduleImuDecision = (
       variables: { input },
     });
     for (let attempt = 0; attempt < 2 && enabled(); attempt++) {
+      let failure = 'network';
+      let retry = true;
       try {
         const response = await fetch(`${baseUrl}/graphql`, {
           method: 'POST',
@@ -70,13 +75,50 @@ export const scheduleImuDecision = (
           },
           body,
         });
-        if (response.status < 500) return;
+        failure = `http-${response.status}`;
+        retry = response.status >= 500;
+        if (response.status >= 200 && response.status < 300) {
+          failure = 'invalid-response';
+          retry = true;
+          const result = await response.json();
+          if (Array.isArray(result?.errors) && result.errors.length) {
+            const inputRejected = result.errors.some(
+              (
+                error: {
+                  message?: unknown;
+                  extensions?: { code?: string };
+                } | null
+              ) =>
+                ['BAD_USER_INPUT', 'GRAPHQL_VALIDATION_FAILED'].includes(
+                  error?.extensions?.code ?? ''
+                ) ||
+                (typeof error?.message === 'string' &&
+                  /^(Invalid value for argument |Expected input type |Failed to parse "|negative or nonfinite value$|empty identifier$)/.test(
+                    error.message
+                  ))
+            );
+            failure = inputRejected ? 'invalid-input' : 'graphql';
+            retry = !inputRejected;
+          } else if (
+            result &&
+            !('errors' in result) &&
+            result.data?.sendImuArrivalDecision?.eventId === input.eventId
+          ) {
+            return;
+          }
+        }
       } catch {
         // A lost response can follow a successful write. Retry with the same ID.
+      }
+      if (!retry || attempt === 1) {
+        console.warn('IMU telemetry delivery failed', failure);
+        return;
       }
     }
   };
   setTimeout(() => {
-    void send().catch(() => {});
+    void send().catch(() =>
+      console.warn('IMU telemetry delivery failed', 'dispatch')
+    );
   }, 0);
 };
