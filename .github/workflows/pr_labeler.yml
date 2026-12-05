@@ -1,14 +1,39 @@
 name: 'Pull Request Labeler'
 on:
-  - pull_request_target
+  workflow_run:
+    workflows: ['Code quality']
+    types: [requested]
 
 jobs:
   triage:
+    if: github.event.workflow_run.event == 'pull_request'
     permissions:
       contents: read
       pull-requests: write
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/labeler@v4
+      - name: Find pull requests for this run
+        id: prs
+        uses: actions/github-script@v8
         with:
-          repo-token: '${{ secrets.GITHUB_TOKEN }}'
+          result-encoding: string
+          script: |
+            const run = context.payload.workflow_run;
+            let prs = run.pull_requests;
+            // GitHub can omit associated PRs for runs from forks.
+            if (!prs.length && run.head_repository) {
+              const candidates = await github.paginate(github.rest.pulls.list, {
+                ...context.repo,
+                state: 'open',
+                head: `${run.head_repository.owner.login}:${run.head_branch}`,
+                per_page: 100,
+              });
+              prs = candidates.filter(pr =>
+                pr.head.repo?.id === run.head_repository.id && pr.head.sha === run.head_sha
+              );
+            }
+            return prs.map(pr => pr.number).join('\n');
+      - uses: actions/labeler@v4
+        if: steps.prs.outputs.result != ''
+        with:
+          pr-number: ${{ steps.prs.outputs.result }}

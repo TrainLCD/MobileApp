@@ -1,6 +1,10 @@
 import { act, fireEvent, render } from '@testing-library/react-native';
 import { StyleSheet } from 'react-native';
 import type { Line, Station } from '~/@types/graphql';
+import {
+  getHorizontalStationNameWidth,
+  HORIZONTAL_STATION_NAME_MAX_CHARS,
+} from './LineBoard/shared/styles/commonStyles';
 import LineBoardSanyo, {
   getPassBetween,
   SANYO_BAR_COLORS,
@@ -38,7 +42,7 @@ jest.mock('./PadLineMarks', () => ({
 describe('LineBoardSanyo', () => {
   const { useAtomValue } = require('jotai');
   const { useDisplayCurrentStation } = require('~/hooks');
-  const { arrivedAtom, stationsAtom } = require('~/store/atoms/station');
+  const { displayArrivedAtom, stationsAtom } = require('~/store/atoms/station');
   const { headerIsEnglishAtom } = require('~/store/atoms/navigation');
 
   // 直通先の阪神本線。路線色は山陽のバーの色と異なる
@@ -83,9 +87,9 @@ describe('LineBoardSanyo', () => {
   let allStations: Station[] = [];
 
   // 行の大きさが分かってから駅を描くため、レイアウトを発火させる
-  const renderBoard = () => {
+  const renderBoard = (visibleStations = stations) => {
     const utils = render(
-      <LineBoardSanyo stations={stations} hasTerminus={false} />
+      <LineBoardSanyo stations={visibleStations} hasTerminus={false} />
     );
     const row = utils.UNSAFE_root.findAll(
       (n) => typeof n.props.onLayout === 'function'
@@ -103,7 +107,7 @@ describe('LineBoardSanyo', () => {
     headerState = 'NEXT';
     allStations = stations;
     useAtomValue.mockImplementation((a: unknown) =>
-      a === arrivedAtom
+      a === displayArrivedAtom
         ? arrived
         : a === headerIsEnglishAtom
           ? headerState.endsWith('_EN')
@@ -164,6 +168,24 @@ describe('LineBoardSanyo', () => {
     expect(getByText('元')).toBeTruthy();
     expect(getByText('町')).toBeTruthy();
   });
+
+  it.each(['とうきょうスカイツリー', '東京ビッグサイト', 'センター'])(
+    '表示区間に「%s」があると短い駅名も共通の折り返し幅で斜め書きにする',
+    (name) => {
+      const { getByText } = renderBoard([
+        ...stations,
+        makeStation(4, name, 'HS-34'),
+      ]);
+      for (const label of [name, '元町']) {
+        expect(StyleSheet.flatten(getByText(label).props.style)).toMatchObject({
+          transform: [{ rotate: '-55deg' }],
+          width: getHorizontalStationNameWidth(
+            HORIZONTAL_STATION_NAME_MAX_CHARS
+          ),
+        });
+      }
+    }
+  );
 
   it('駅番号は路線記号の色に関わらず濃い灰色で、通過駅は灰色で出す', () => {
     const { getByText } = renderBoard();

@@ -32,17 +32,18 @@ jest.mock('../hooks', () => ({
 jest.mock('./TransferLineMark', () => () => null);
 
 jest.mock('./Typography', () => require('react-native').Text);
-jest.mock('~/translation', () => ({
-  isJapanese: true,
-  translate: (key: string, values?: { number?: string; count?: number }) =>
-    key === 'busPlatformHeading'
-      ? `${values?.number}番のりば`
-      : key === 'busRouteCount'
-        ? require('~/translation').isJapanese
-          ? `${values?.count}系統`
-          : `${values?.count} routes`
-        : 'その他',
-}));
+jest.mock('~/translation', () => {
+  const actual = jest.requireActual('~/translation');
+  actual.setI18nConfig();
+  return {
+    isJapanese: true,
+    translate: (key: string, values?: Record<string, string | number>) =>
+      actual.translate(key, {
+        locale: require('~/translation').isJapanese ? 'ja' : 'en',
+        ...values,
+      }),
+  };
+});
 
 const first = createLine(1, {
   company: createCompany(1),
@@ -134,6 +135,21 @@ it.each([
   expect(StyleSheet.flatten(header.props.style).backgroundColor).toBe(
     first.color ?? '#333'
   );
+});
+
+it('白い路線色では見出しと副題、展開した系統番号を濃色で表示する', () => {
+  const lines = [first, second].map((line) => ({ ...line, color: '#FFFFFF' }));
+  const ui = render(
+    <BusRouteList
+      groups={groupBusLinesByRoute(lines)}
+      onLineSelected={jest.fn()}
+    />
+  );
+  const title = ui.getByText('新前橋駅西口線');
+  expect(title).toHaveStyle({ color: '#333' });
+  expect(ui.getByText('2系統')).toHaveStyle({ color: '#333' });
+  fireEvent.press(title);
+  expect(ui.getByText('47A')).toHaveStyle({ color: '#333' });
 });
 
 it('降車などの文字列に番のりばを付けず、単独系統を直接選択する', () => {

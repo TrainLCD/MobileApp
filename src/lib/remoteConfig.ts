@@ -367,7 +367,6 @@ export const isTTSFeatureEnabled = (): boolean => {
 // 未配信・取得失敗時は既存挙動を維持するフォールバック(iOS=true / Android=false)を返す。
 // iOS/Android 以外(web など)はリモート再生経路を持たないため常に false。
 // 試験的機能の上書き設定(remoteTTSOverride)が 'on' / 'off' のときは配信値より優先する。
-// 実機でエンジンの切り替えを検証するための導線で、dev アプリ以外では常に 'auto' になる。
 export const isRemoteTTSEnabled = (): boolean => {
   if (Platform.OS !== 'ios' && Platform.OS !== 'android') {
     return false;

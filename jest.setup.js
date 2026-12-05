@@ -75,7 +75,7 @@ jest.mock("~/utils/isTablet", () => ({
 }));
 
 jest.mock("react-native-localize", () => ({
-  findBestLanguageTag: jest.fn(() => "ja"),
+  findBestLanguageTag: jest.fn(() => ({ languageTag: "en", isRTL: false })),
 }));
 
 // react-native-device-info はネイティブ依存（NativeEventEmitter）のためモックする。

@@ -1,6 +1,7 @@
 import { render } from '@testing-library/react-native';
 import type { Station } from '~/@types/graphql';
 import { StopCondition } from '~/@types/graphql';
+import { ENGLISH_STATION_NAME_LINE_HEIGHT } from './LineBoard/shared/styles/commonStyles';
 import LineBoardLowPower from './LineBoardLowPower';
 
 jest.mock('jotai', () => ({
@@ -31,7 +32,7 @@ const {
   useTransferLinesFromStation,
 } = require('~/hooks');
 const { headerStateAtom } = require('~/store/atoms/navigation');
-const { arrivedAtom } = require('~/store/atoms/station');
+const { displayArrivedAtom } = require('~/store/atoms/station');
 const { isEnAtom } = require('~/store/selectors/isEn');
 
 const makeStation = (id: number, name: string, nameRoman: string): Station =>
@@ -60,7 +61,7 @@ const setAtomValues = ({
   isEn?: boolean;
 } = {}) => {
   useAtomValue.mockImplementation((atom: unknown) => {
-    if (atom === arrivedAtom) return arrived;
+    if (atom === displayArrivedAtom) return arrived;
     if (atom === headerStateAtom) return headerState;
     if (atom === isEnAtom) return isEn;
     return undefined;
@@ -104,7 +105,9 @@ describe('LineBoardLowPower', () => {
       <LineBoardLowPower stations={STATIONS} />
     );
 
-    expect(getByText('Jiyugaoka')).toBeTruthy();
+    expect(getByText('Jiyugaoka')).toHaveStyle({
+      lineHeight: ENGLISH_STATION_NAME_LINE_HEIGHT,
+    });
     expect(queryByText('自由が丘')).toBeNull();
   });
 

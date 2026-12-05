@@ -2,7 +2,7 @@ import { queryCollectionOptions } from '@tanstack/query-db-collection';
 import { createCollection, useLiveQuery } from '@tanstack/react-db';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useMemo } from 'react';
-import type { Station } from '~/@types/graphql';
+import type { Station, TransportType } from '~/@types/graphql';
 import { gqlRequest, graphqlQueryKey } from '~/lib/gql';
 import { GET_STATIONS_NEARBY } from '~/lib/graphql/queries';
 
@@ -16,30 +16,24 @@ export const useNearbyStations = ({
   latitude,
   longitude,
   visible,
+  transportType,
 }: {
   latitude: number | undefined;
   longitude: number | undefined;
   visible: boolean;
+  transportType?: TransportType;
 }) => {
   const queryClient = useQueryClient();
   const id = useId();
   const enabled = visible && latitude != null && longitude != null;
-  const options = useMemo(
-    () => ({
-      queryKey: graphqlQueryKey(GET_STATIONS_NEARBY, {
-        latitude,
-        longitude,
-        limit: 10,
-      }),
+  const options = useMemo(() => {
+    const variables = { latitude, longitude, limit: 10, transportType };
+    return {
+      queryKey: graphqlQueryKey(GET_STATIONS_NEARBY, variables),
       queryFn: () =>
-        gqlRequest<NearbyStationsData>(GET_STATIONS_NEARBY, {
-          latitude,
-          longitude,
-          limit: 10,
-        }),
-    }),
-    [latitude, longitude]
-  );
+        gqlRequest<NearbyStationsData>(GET_STATIONS_NEARBY, variables),
+    };
+  }, [latitude, longitude, transportType]);
   // 通信状態は Query が管理し、DB は同じキャッシュを読み取る。
   // DB 側からの自動取得を止め、モーダルを閉じた後の購読猶予中も通信を始めない。
   const query = useQuery({ ...options, enabled });

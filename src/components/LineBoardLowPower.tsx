@@ -12,9 +12,10 @@ import {
 import { isEnAtom } from '~/store/selectors/isEn';
 import { FONTS, LOW_POWER_THEME_COLORS } from '../constants';
 import { headerStateAtom } from '../store/atoms/navigation';
-import { arrivedAtom } from '../store/atoms/station';
+import { displayArrivedAtom } from '../store/atoms/station';
 import getIsPass from '../utils/isPass';
 import isTablet from '../utils/isTablet';
+import { ENGLISH_STATION_NAME_LINE_HEIGHT } from './LineBoard/shared/styles/commonStyles';
 import Typography from './Typography';
 
 const { background, primary, secondary, muted, accent } =
@@ -170,7 +171,7 @@ const StationColumn: React.FC<ColumnProps> = ({
           textAlign: 'center',
           color: nameColor,
           fontSize: (isEn ? 12 : 15) * scale,
-          lineHeight: (isEn ? 14 : 17) * scale,
+          lineHeight: isEn ? ENGLISH_STATION_NAME_LINE_HEIGHT : 17 * scale,
           fontWeight: isCurrent || isNext ? 'bold' : 'normal',
         }}
       >
@@ -221,7 +222,7 @@ export type Props = {
 const LineBoardLowPower: React.FC<Props> = ({ stations }: Props) => {
   // ヘッダーと同じ実効領域から拡大率を起こし、外周にセーフエリアぶんの余白を足す
   const { scale, insets } = useLowPowerLayout();
-  const arrived = useAtomValue(arrivedAtom);
+  const arrived = useAtomValue(displayArrivedAtom);
   const headerState = useAtomValue(headerStateAtom);
   const isEn = useAtomValue(isEnAtom);
   const currentStation = useDisplayCurrentStation();
@@ -236,7 +237,10 @@ const LineBoardLowPower: React.FC<Props> = ({ stations }: Props) => {
       markerRowHeight: 16 * scale,
       markRowHeight: 16 * scale,
       etaRowHeight: 16 * scale,
-      nameRowHeight: 40 * scale,
+      nameRowHeight: Math.max(
+        40 * scale,
+        2 * ENGLISH_STATION_NAME_LINE_HEIGHT + 6 * scale
+      ),
       chipRowHeight: 18 * scale,
       markSize: 14 * scale,
     }),

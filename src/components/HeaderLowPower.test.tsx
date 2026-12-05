@@ -1,5 +1,6 @@
 import { render } from '@testing-library/react-native';
 import { createMockHeaderProps } from '~/__fixtures__/headerProps';
+import { setI18nConfig } from '~/translation';
 import HeaderLowPower from './HeaderLowPower';
 
 const NO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
@@ -16,23 +17,7 @@ jest.mock('~/hooks', () => ({
   useEstimatedMinutesByStationId: jest.fn(() => new Map()),
 }));
 
-jest.mock('~/translation', () => ({
-  translate: jest.fn((key: string) => {
-    const dict: Record<string, string> = {
-      local: '各駅停車',
-      localEn: 'Local',
-      arrivingIn: '到着まで',
-      arrivingInEn: 'Arriving in',
-      stopped: '停車中',
-      stoppedEn: 'Stopped',
-      soon: 'まもなく',
-      soonEn: 'Soon',
-      transferShort: 'のりかえ',
-      transferShortEn: 'Transfer',
-    };
-    return dict[key] ?? key;
-  }),
-}));
+beforeAll(setI18nConfig);
 
 const {
   useEstimatedMinutesByStationId,

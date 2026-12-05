@@ -1,0 +1,363 @@
+import type { LocationObject } from 'expo-location';
+import getDistance from 'geolib/es/getDistance';
+import { atom, type ExtractAtomValue, type Getter } from 'jotai';
+import type { Station } from '~/@types/graphql';
+import { LOCATION_TIME_INTERVAL } from '~/constants/location';
+import {
+  ARRIVED_MAX_THRESHOLD,
+  ARRIVED_MIN_THRESHOLD,
+  BAD_ACCURACY_THRESHOLD,
+} from '~/constants/threshold';
+import { nextScheduledVisit } from '~/lib/imuShadow';
+import { getAccuracyBonus } from '~/utils/accuracyBonus';
+import { getIsHoliday } from '~/utils/isHoliday';
+import { sameStop } from '~/utils/stationVisits';
+import {
+  lastGpsRecoveryAtom,
+  lastUsableRecoveryFixAtom,
+  locationAtom,
+  type RecoveredVisit,
+} from './gpsProgress';
+import { manualStationCorrectionAtom } from './manualStationCorrection';
+import { autoModeEnabledAtom, stationForHeaderAtom } from './navigation';
+import stationState, {
+  activeImuDepartureAtom,
+  approachingAtom,
+  arrivedAtom,
+  holdingGpsRecoveryAtom,
+  type ImuLegContext,
+  lastImuArrivalAtom,
+  observeStationVisitAtom,
+  sameRouteStation,
+  selectedBoundAtom,
+  selectedDirectionAtom,
+  stationAtom,
+  stationsAtom,
+} from './station';
+
+// Fresh underground fixes can cover both ends of the active leg.
+const coversBothStops = (
+  fix: LocationObject | null,
+  { origin, target }: Pick<ImuLegContext, 'origin' | 'target'>
+) => {
+  const accuracy = fix?.coords?.accuracy;
+  if (!fix || accuracy == null || !Number.isFinite(accuracy) || accuracy <= 0)
+    return false;
+  return [origin, target].every(
+    ({ latitude, longitude }) =>
+      latitude != null &&
+      longitude != null &&
+      getDistance(fix.coords, { latitude, longitude }) <= accuracy
+  );
+};
+
+// Only the two-station recovery records a visit for subsequent GPS decisions.
+type FixDecision = 'hold' | 'use-gps' | RecoveredVisit;
+
+const classifyCoarseFix = (
+  fix: LocationObject | null,
+  { target, stations, etaRoute }: ImuLegContext,
+  recovery: 'target-only' | 'after-arrival' | { targetArrivalMs: number }
+): FixDecision => {
+  const accuracy = fix?.coords?.accuracy;
+  if (!fix || accuracy == null || !Number.isFinite(accuracy) || accuracy <= 0)
+    return 'hold';
+  if (accuracy < BAD_ACCURACY_THRESHOLD) return 'use-gps';
+
+  const holiday = getIsHoliday(new Date(fix.timestamp));
+  const possiblePlatforms: { station: Station; distance: number }[] = [];
+  let targetDistance = Number.POSITIVE_INFINITY;
+  for (const station of stations) {
+    const { latitude, longitude } = station;
+    if (latitude == null || longitude == null) return 'hold';
+    const distance = getDistance(fix.coords, { latitude, longitude });
+    if (!Number.isFinite(distance)) return 'hold';
+    if (distance > accuracy) continue;
+    if (
+      etaRoute
+        ? etaRoute.service.matchesAt(station, etaRoute.targetIndex)
+        : sameStop(station, target)
+    ) {
+      targetDistance = Math.min(targetDistance, distance);
+      continue;
+    }
+    if (
+      possiblePlatforms.length &&
+      !sameStop(possiblePlatforms[0].station, station)
+    )
+      return 'hold';
+    possiblePlatforms.push({ station, distance });
+  }
+  if (!possiblePlatforms.length)
+    return Number.isFinite(targetDistance) ? 'use-gps' : 'hold';
+  if (recovery === 'target-only' || !etaRoute) return 'hold';
+
+  // More than one visit inside the error circle is ambiguous. A separate
+  // platform of the same group outside the circle cannot explain this fix.
+  const visits = etaRoute.service.visits.filter((visit) =>
+    visit.some((i) =>
+      possiblePlatforms.some(({ station }) =>
+        etaRoute.service.matchesAt(station, i)
+      )
+    )
+  );
+  const [visit] = visits;
+  const serves = (i: number) =>
+    etaRoute.stops[i].stopsHere === true &&
+    etaRoute.service.servesStop(etaRoute.stops[i], i, holiday);
+  if (
+    visits.length !== 1 ||
+    visit[0] <= etaRoute.targetIndex ||
+    !visit.some(serves)
+  )
+    return 'hold';
+  if (Number.isFinite(targetDistance)) {
+    // Require an arrival even with the smallest GPS arrival radius, and rule
+    // out the old target even with the largest. The error circle can cover both.
+    const servesPlatform = (station: Station) =>
+      visit.some((i) => etaRoute.service.servesPlatformAt(station, i, holiday));
+    const candidate = possiblePlatforms
+      .filter(({ station }) => servesPlatform(station))
+      .sort((a, b) => a.distance - b.distance)[0];
+    const bonus = getAccuracyBonus(accuracy);
+    if (
+      recovery === 'after-arrival' ||
+      !candidate ||
+      targetDistance <= ARRIVED_MAX_THRESHOLD + bonus ||
+      candidate.distance >= ARRIVED_MIN_THRESHOLD + bonus
+    )
+      return 'hold';
+    const targetHoliday = getIsHoliday(new Date(recovery.targetArrivalMs));
+    const retainedVisit =
+      targetHoliday === holiday
+        ? undefined
+        : etaRoute.service.visits.find((rows) =>
+            rows.includes(etaRoute.targetIndex)
+          );
+    const timings = etaRoute.service.timings(holiday, retainedVisit);
+    const targetMinutes = timings[etaRoute.targetIndex]?.cumulativeMinutes;
+    if (targetMinutes == null) return 'hold';
+    // ETA lists weekday- and holiday-only stops on both days. Use the same
+    // service-day decision as the GPS arrival, retaining unknown ETA rows.
+    const { nextIndex } = nextScheduledVisit(
+      etaRoute.stops,
+      etaRoute.targetIndex,
+      (stop, i) => etaRoute.service.servesStop(stop, i, holiday),
+      etaRoute.service.visits
+    );
+    const servedPlatformRow = (
+      station: Station,
+      rows: number[],
+      day: boolean
+    ) => {
+      const matches = rows.filter((i) =>
+        etaRoute.service.servesPlatformAt(station, i, day)
+      );
+      // An unlisted alias can match both ends of a transfer. Wait for the later row.
+      return (
+        matches.find(
+          (i) =>
+            station.id != null && etaRoute.stops[i].stationId === station.id
+        ) ?? matches.at(-1)
+      );
+    };
+    const platformRow = servedPlatformRow(candidate.station, visit, holiday);
+    if (platformRow == null || !visit.includes(nextIndex)) return 'hold';
+    const platformMinutes = timings[platformRow].platformArrivalMinutes;
+    if (platformMinutes == null) return 'hold';
+    // Arrival-to-arrival includes the dwell at the missed stop.
+    const remainingMs = (platformMinutes - targetMinutes) * 60_000;
+    if (
+      !Number.isFinite(remainingMs) ||
+      remainingMs <= 0 ||
+      fix.timestamp < recovery.targetArrivalMs + remainingMs
+    )
+      return 'hold';
+    const nextAfterRecovery = (onHoliday: boolean) =>
+      nextScheduledVisit(
+        etaRoute.stops,
+        nextIndex,
+        (stop, i) => etaRoute.service.servesStop(stop, i, onHoliday),
+        etaRoute.service.visits
+      ).nextIndex;
+    return {
+      servesPlatform,
+      isRecoveredPlatform: (station) =>
+        etaRoute.service.matchesAt(station, nextIndex),
+      atTimetableEnd: nextAfterRecovery(holiday) < 0,
+      isScheduledReturn: (station, atMs) => {
+        const day = getIsHoliday(new Date(atMs));
+        const next = nextAfterRecovery(day);
+        const nextVisit = etaRoute.service.visits.find((rows) =>
+          rows.includes(next)
+        );
+        const returnRow =
+          nextVisit && servedPlatformRow(station, nextVisit, day);
+        if (returnRow == null) return false;
+        const rows = etaRoute.service.timings(
+          day,
+          day === holiday ? undefined : visit
+        );
+        const from = rows[platformRow].platformArrivalMinutes;
+        const to = rows[returnRow].platformArrivalMinutes;
+        return (
+          from != null &&
+          to != null &&
+          to > from &&
+          atMs >= fix.timestamp + (to - from) * 60_000
+        );
+      },
+      indexOfStation: etaRoute.service.indexOfStation,
+      index: etaRoute.service.indexOfStation(candidate.station),
+      arrived: candidate.station,
+    };
+  }
+
+  return 'use-gps';
+};
+
+type Departure = NonNullable<ExtractAtomValue<typeof activeImuDepartureAtom>>;
+const classifyDepartureFix = (
+  fix: LocationObject | null,
+  departure: Departure
+): FixDecision => {
+  if (coversBothStops(fix, departure)) return 'hold';
+  const eta = departure.etaDeparture;
+  if (!eta) return 'use-gps';
+  if (!fix || fix.timestamp <= eta.observedAtMs) return 'hold';
+  const seconds = departure.leg.etaSeconds;
+  const targetArrivalMs =
+    seconds == null ? null : eta.observedAtMs + seconds * 1000;
+  return classifyCoarseFix(
+    fix,
+    departure,
+    targetArrivalMs != null && fix.timestamp >= targetArrivalMs
+      ? { targetArrivalMs }
+      : 'target-only'
+  );
+};
+
+// Delayed fixes observed before arrival can still be delivered during the same ride.
+export const holdingImuArrivalAtom = atom((get) => {
+  const fix = get(locationAtom);
+  const last = get(lastImuArrivalAtom);
+  return (
+    !!last &&
+    ((fix?.timestamp ?? Number.NEGATIVE_INFINITY) <= last.arrivedAtMs ||
+      coversBothStops(fix, last) ||
+      (last.usedLegEta &&
+        classifyCoarseFix(fix, last, 'after-arrival') === 'hold')) &&
+    last.correction === get(manualStationCorrectionAtom) &&
+    last.stations === get(stationsAtom) &&
+    last.target === get(stationAtom) &&
+    last.bound === get(selectedBoundAtom) &&
+    last.direction === get(selectedDirectionAtom) &&
+    !get(autoModeEnabledAtom)
+  );
+});
+
+export const heldEtaArrivalStationAtom = atom((get) => {
+  const last = get(lastImuArrivalAtom);
+  return last?.usedLegEta && get(holdingImuArrivalAtom) ? last.target : null;
+});
+
+const departureFixAtom = atom((get): FixDecision => {
+  const departure = get(activeImuDepartureAtom);
+  return departure
+    ? classifyDepartureFix(get(locationAtom), departure)
+    : 'use-gps';
+});
+
+export const gpsRecoveryStationAtom = atom((get) => {
+  const decision = get(departureFixAtom);
+  return typeof decision === 'object' ? decision.arrived : null;
+});
+
+export const holdingImuProgressAtom = atom(
+  (get) =>
+    get(holdingImuArrivalAtom) ||
+    get(departureFixAtom) === 'hold' ||
+    get(holdingGpsRecoveryAtom)
+);
+
+export const applyGpsRecoveryAtom = atom(
+  null,
+  (get, set, station: Station, fix: LocationObject, nextStation?: Station) => {
+    const departure = get(activeImuDepartureAtom);
+    const candidate = get(departureFixAtom);
+    if (
+      !departure ||
+      get(locationAtom) !== fix ||
+      typeof candidate !== 'object' ||
+      candidate.arrived !== station
+    )
+      return false;
+
+    set(stationState, (prev) => ({
+      ...prev,
+      station,
+      arrived: true,
+      approaching: false,
+    }));
+    set(stationForHeaderAtom, station);
+    set(lastUsableRecoveryFixAtom, fix);
+    set(lastGpsRecoveryAtom, {
+      ...candidate,
+      // At the timetable boundary the displayed service can wrap to its first row.
+      nextStation: candidate.atTimetableEnd ? nextStation : undefined,
+      correction: departure.correction,
+    });
+    return true;
+  }
+);
+
+const mayUseImu = (
+  get: Getter,
+  ctx: ImuLegContext,
+  atMs: number,
+  departure: Departure | null
+) => {
+  const fix = get(locationAtom);
+  const correction = get(manualStationCorrectionAtom);
+  return !(
+    get(autoModeEnabledAtom) ||
+    get(stationAtom) !== ctx.origin ||
+    get(stationsAtom) !== ctx.stations ||
+    get(selectedBoundAtom) !== ctx.bound ||
+    get(selectedDirectionAtom) !== ctx.direction ||
+    (correction &&
+      correction.location === fix &&
+      correction.stations === ctx.stations) ||
+    (fix &&
+      atMs - fix.timestamp <= LOCATION_TIME_INTERVAL &&
+      !coversBothStops(fix, ctx) &&
+      !(departure && get(departureFixAtom) === 'hold') &&
+      !get(holdingGpsRecoveryAtom))
+  );
+};
+
+export const applyImuArrivalAtom = atom(
+  null,
+  (get, set, ctx: ImuLegContext) => {
+    const arrivedAtMs = Date.now();
+    const departure = get(activeImuDepartureAtom);
+    const matchingDeparture =
+      departure && sameRouteStation(departure.target, ctx.target)
+        ? departure
+        : null;
+    if (!mayUseImu(get, ctx, arrivedAtMs, matchingDeparture)) return false;
+    set(lastGpsRecoveryAtom, null);
+    set(lastImuArrivalAtom, {
+      ...ctx,
+      arrivedAtMs,
+      usedLegEta: matchingDeparture?.etaDeparture != null,
+      correction: get(manualStationCorrectionAtom),
+    });
+    set(observeStationVisitAtom, ctx.target, arrivedAtMs, 'imu');
+    set(stationAtom, ctx.target);
+    set(approachingAtom, false);
+    set(arrivedAtom, true);
+    set(stationForHeaderAtom, ctx.target);
+    return true;
+  }
+);

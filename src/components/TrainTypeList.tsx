@@ -91,7 +91,7 @@ const ItemCell = React.memo(
             {isJapanese ? item.name : item.nameRoman}
           </Typography>
           <Typography style={styles.descriptionText}>
-            {isJapanese ? '直通運転なし' : 'Not connected to other line'}
+            {translate('noThroughService')}
           </Typography>
         </TouchableOpacity>
       );
@@ -104,10 +104,11 @@ const ItemCell = React.memo(
             {isJapanese ? item.name : item.nameRoman}
           </Typography>
           <Typography style={styles.descriptionText}>
-            {isJapanese
-              ? lines.map((l) => l?.nameShort).join('、')
-              : lines.map((l) => l.nameRoman ?? '').join(', ')}
-            {isJapanese ? '直通' : ''}
+            {translate('throughServiceLines', {
+              lines: lines
+                .map((l) => (isJapanese ? l.nameShort : l.nameRoman))
+                .join(translate('lineListSeparator')),
+            })}
           </Typography>
         </TouchableOpacity>
       );
@@ -119,18 +120,16 @@ const ItemCell = React.memo(
           {isJapanese ? item.name : item.nameRoman}
         </Typography>
         <Typography style={styles.descriptionText}>
-          {isJapanese
-            ? lines
-                .map((l) => `${l.nameShort}内${l.trainType?.name ?? ''}`)
-                .join('、')
-            : lines
-                .map(
-                  (l) =>
-                    `${l.nameRoman}${
-                      l.trainType?.nameRoman ? ` ${l.trainType.nameRoman}` : ''
-                    }`
-                )
-                .join(', ')}
+          {lines
+            .map((l) => {
+              const type =
+                (isJapanese ? l.trainType?.name : l.trainType?.nameRoman) ?? '';
+              return translate(type ? 'serviceOnLine' : 'lineWithoutService', {
+                line: String(isJapanese ? l.nameShort : l.nameRoman),
+                type,
+              });
+            })
+            .join(translate('lineListSeparator'))}
         </Typography>
       </TouchableOpacity>
     );

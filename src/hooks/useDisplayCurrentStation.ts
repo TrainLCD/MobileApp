@@ -3,6 +3,7 @@ import { useMemo } from 'react';
 import type { Station } from '~/@types/graphql';
 import {
   approachingAtom,
+  imuEtaTargetAtom,
   selectedDirectionAtom,
   stationsAtom,
 } from '../store/atoms/station';
@@ -32,6 +33,7 @@ import { useLoopLine } from './useLoopLine';
  */
 export const useDisplayCurrentStation = (): Station | undefined => {
   const approaching = useAtomValue(approachingAtom);
+  const etaTarget = useAtomValue(imuEtaTargetAtom);
   const stationsFromState = useAtomValue(stationsAtom);
   const selectedDirection = useAtomValue(selectedDirectionAtom);
   const currentStation = useCurrentStation();
@@ -41,7 +43,7 @@ export const useDisplayCurrentStation = (): Station | undefined => {
   const { isLoopLine } = useLoopLine();
 
   const healedStation = useMemo<Station | undefined>(() => {
-    if (!approaching || !approachingStation || isLoopLine) {
+    if (etaTarget || !approaching || !approachingStation || isLoopLine) {
       return undefined;
     }
 
@@ -96,6 +98,7 @@ export const useDisplayCurrentStation = (): Station | undefined => {
   }, [
     approaching,
     approachingStation,
+    etaTarget,
     currentStation,
     isLoopLine,
     selectedDirection,

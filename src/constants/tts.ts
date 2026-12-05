@@ -1,3 +1,4 @@
+import type { AppTheme } from '~/models/Theme';
 import {
   TTS_SPEED_PREFERENCE,
   type TTSSpeedPreference,
@@ -8,12 +9,29 @@ import {
 // remote_tts_enabled_android) が決めるため、端末内蔵 TTS (expo-speech) で読み上げる
 // 構成では参照されない。
 
-// 車内放送に使う女性声。Cloud TTS のボイス名は `<言語>-<地域>-<系統>-<記号>` で
-// ロケールを含むため、多言語共通のプリセットは無く日英で別々に指定する。系統は
-// 端末内蔵 TTS と同水準の Standard で揃える (Studio・Chirp3-HD 等は単価が桁違いで
-// Worker 側の許可リストにも入っていない)。
-export const REMOTE_TTS_VOICE_JA = 'ja-JP-Standard-B';
-export const REMOTE_TTS_VOICE_EN = 'en-US-Standard-G';
+const defaultVoices = {
+  jaVoiceName: 'ja-JP-Standard-B',
+  enVoiceName: 'en-US-Standard-G',
+};
+
+export const REMOTE_TTS_VOICES = {
+  TOKYO_METRO: defaultVoices,
+  YAMANOTE: defaultVoices,
+  JR_WEST: defaultVoices,
+  TY: defaultVoices,
+  SAIKYO: defaultVoices,
+  TOEI: defaultVoices,
+  LED: defaultVoices,
+  JO: defaultVoices,
+  JL: defaultVoices,
+  JR_KYUSHU: defaultVoices,
+  JR_315: defaultVoices,
+  ODAKYU: defaultVoices,
+  E231: defaultVoices,
+  E131: defaultVoices,
+  SANYO: defaultVoices,
+  LOW_POWER: defaultVoices,
+} satisfies Record<AppTheme, { jaVoiceName: string; enVoiceName: string }>;
 
 // 声の高さは Worker の TTS_PITCH で決まる。Standard 系は読み方のプロンプト指示を
 // 受け付けないため、アプリから調整する手段は無い。

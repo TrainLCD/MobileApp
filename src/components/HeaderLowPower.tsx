@@ -105,7 +105,9 @@ const HeaderLowPower: React.FC<CommonHeaderProps> = ({
   ).replace(parenthesisRegexp, '');
 
   const eta = useMemo(() => {
-    const unit = isJapaneseState ? '分' : 'min.';
+    const unit = translate('etaMinuteUnit', {
+      locale: isJapaneseState ? 'ja' : 'en',
+    });
     if (stoppingState === 'CURRENT') {
       return {
         label: '',
@@ -158,14 +160,19 @@ const HeaderLowPower: React.FC<CommonHeaderProps> = ({
       return '';
     }
 
-    const separator = isJapaneseState ? '・' : ', ';
+    const locale = isJapaneseState ? 'ja' : 'en';
+    const separator = translate('transferNameSeparator', { locale });
     const buildText = (count: number) => {
       const joined = names.slice(0, count).join(separator);
       const rest = names.length - count;
       if (!rest) {
         return joined;
       }
-      return isJapaneseState ? `${joined} 他${rest}線` : `${joined} +${rest}`;
+      return translate('additionalTransferLines', {
+        locale,
+        names: joined,
+        rest,
+      });
     };
 
     // 並べる件数は固定せず、右カラム2行に収まる文字数から決める。あふれた分は

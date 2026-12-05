@@ -126,7 +126,7 @@ After:  精度が足りないことは失敗の理由になりません。粗い
 - PRs follow `.github/pull_request_template.md` without adding or removing sections, open as ready for review (Draft only on request), and are assigned to `@TinyKitten`.
 - PR bodies include purpose and key changes, regression risk and mitigation, commands run locally, linked issues, and visual evidence for UI changes. Label each image with its source: a device name (e.g., Pixel 8), React Native Web, or an explicit note that it is a mockup and not a rendering of the implementation. With no image, state why.
 - Mockups of existing UI are read as the spec. For anything that varies by line, theme, or train type (numbering shape, palette, train-type badge, pass/stop treatment), trace what decides it and use the value for the depicted case. Numbering shape comes from the API's `lineSymbolShape`; `src/__fixtures__/station.ts` lists the pairs (JR East `JA` / `JB` / `JC` / `JO` / `JS` / `JY` are `SQUARE`; Tokyo Metro and Toei are `ROUND`). If you cannot confirm a value, depict a case without that element.
-- Canary promotion PRs (`dev` → `canary`) need no further review; merge once required CI passes and the PR is mergeable.
+- Canary promotion PRs may be merged once required CI passes and the PR is mergeable.
 - If CI fails, pause reviews until you add root-cause notes and reproduction steps, or open an issue for infrastructure problems.
 - **Keep PR metadata in sync with the branch state.** After pushing to an open PR, refresh the body (`変更の種類`, `変更内容`, test results) while preserving human-written prose unless the change invalidates it. If the title no longer covers the scope, propose a new one and apply it with `gh pr edit --title` after approval.
 
@@ -156,3 +156,17 @@ After:  精度が足りないことは失敗の理由になりません。粗い
 - **Report evidence precisely.** Separate planned checks from completed checks and automated tests from real UI or deployed-service verification. Do not call behavior unchanged, data unused, or a fix verified until the relevant path has been checked. State any remaining validation limits in the PR.
 
 For this app, trace GraphQL fields through atoms and hooks to both the initial card and the post-tap screens. Check rail and bus paths, iOS and Android where applicable, and the correspondence between line IDs and cached station arrays.
+
+## PR 提出前のローカルレビュー
+
+通常の PR では、提出前にコーディングエージェントがローカルの作業ツリーでベースブランチとの全差分をレビューします。人・Bot・エージェントによる提出、ドラフト、依存更新も対象です。自動作成元で実行できない場合は、担当者がレビューを手配します。
+
+`create-canary-pr` のカナリア昇格 PR と `create-release-pr` の本番リリース PR では、明示的に依頼された場合のみローカルレビューを実施します。省略する場合は、PR 本文のレビュー記録も不要です。
+
+レビューを実施する場合は、要修正の指摘を解消し、最終差分を再レビューしてから提出します。新しいコミットを push した場合やベースブランチを変更した場合は再レビューし、本文の記録を更新します。テストや GitHub 上のレビューは別途、既存の要件に従います。
+
+PR 本文には確認内容と指摘への対応を記載し、次の形式の行を1つ添えます。SHA には `git rev-parse HEAD` の完全な値を使います。
+
+```text
+Local-Agent-Review: PASS <head SHA> <base branch> by <agent name>
+```

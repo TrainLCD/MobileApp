@@ -113,6 +113,50 @@ describe('isBeyondEtaProgress', () => {
     ).toBe(true);
   });
 
+  it.each([true, false])(
+    '接続駅のもう一方のホームは前後1駅の許容を消費しない（格納順 %s）',
+    (forward) => {
+      const junction = { ...stations[1], id: 20, groupId: 2 };
+      const route = [
+        stations[0],
+        junction,
+        { ...junction, id: 2 },
+        ...stations.slice(2),
+      ];
+      const bounds = {
+        stations: forward ? route : route.reverse(),
+        anchorStationId: 20,
+        targetStationId: 20,
+        toleranceStations: 1,
+        scheduledStops: [1, 2, 3, 4].map((stationId) => ({ stationId })),
+      };
+      expect(isBeyondEtaProgress({ ...bounds, ...near(2) })).toBe(false);
+      expect(isBeyondEtaProgress({ ...bounds, ...near(3) })).toBe(true);
+    }
+  );
+
+  it('折り返しで同じ座標を通るとき、範囲内の訪問でも説明できる測位を受理する', () => {
+    const prior = { ...stations[4], id: 99 };
+    expect(
+      isBeyondEtaProgress({
+        ...base,
+        stations: [prior, ...stations],
+        anchorStationId: 4,
+        targetStationId: 4,
+        ...near(4),
+      })
+    ).toBe(false);
+    expect(
+      isBeyondEtaProgress({
+        ...base,
+        stations: [stations[3], ...stations],
+        anchorStationId: 4,
+        targetStationId: 4,
+        ...near(5),
+      })
+    ).toBe(false);
+  });
+
   it('アンカー駅または対象駅が路線の駅一覧に無い場合は判定しない', () => {
     expect(
       isBeyondEtaProgress({
@@ -148,15 +192,15 @@ describe('isBeyondEtaProgress', () => {
 
   // 通過駅を含む路線では許容を「停車駅いくつぶん」で数える。index差のまま数えると、
   // 急行が次の停車駅まで進んだだけの正常な測位を棄却する(#6939の上限時間まで凍結する)。
-  describe('通過駅がある場合(stopStationIds)', () => {
+  describe('通過駅がある場合(scheduledStops)', () => {
     // 停車駅は 1(idx0) / 5(idx4) / 7(idx6) / 9(idx8)。間は通過駅
-    const stopStationIds = [1, 5, 7, 9];
+    const scheduledStops = [1, 5, 7, 9].map((stationId) => ({ stationId }));
 
     it('停車推定でも次の停車駅までは許容する(通過駅ぶんは数えない)', () => {
       expect(
         isBeyondEtaProgress({
           ...base,
-          stopStationIds,
+          scheduledStops,
           anchorStationId: 1,
           targetStationId: 1,
           ...near(4),
@@ -168,7 +212,7 @@ describe('isBeyondEtaProgress', () => {
       expect(
         isBeyondEtaProgress({
           ...base,
-          stopStationIds,
+          scheduledStops,
           anchorStationId: 1,
           targetStationId: 1,
           ...near(6),
@@ -180,7 +224,7 @@ describe('isBeyondEtaProgress', () => {
       expect(
         isBeyondEtaProgress({
           ...base,
-          stopStationIds,
+          scheduledStops,
           anchorStationId: 1,
           targetStationId: 5,
           ...near(6),
@@ -189,7 +233,7 @@ describe('isBeyondEtaProgress', () => {
       expect(
         isBeyondEtaProgress({
           ...base,
-          stopStationIds,
+          scheduledStops,
           anchorStationId: 1,
           targetStationId: 5,
           ...near(8),
@@ -202,7 +246,7 @@ describe('isBeyondEtaProgress', () => {
       expect(
         isBeyondEtaProgress({
           ...base,
-          stopStationIds,
+          scheduledStops,
           anchorStationId: 5,
           targetStationId: 7,
           ...near(0),
@@ -211,7 +255,7 @@ describe('isBeyondEtaProgress', () => {
       expect(
         isBeyondEtaProgress({
           ...base,
-          stopStationIds,
+          scheduledStops,
           anchorStationId: 7,
           targetStationId: 9,
           ...near(0),
@@ -220,11 +264,11 @@ describe('isBeyondEtaProgress', () => {
     });
 
     it('全駅停車(停車駅リストが全駅)ならindex差で数えるのと同じ結果になる', () => {
-      const allStops = stations.map((st) => st.id as number);
+      const allStops = stations.map((st) => ({ stationId: st.id as number }));
       expect(
         isBeyondEtaProgress({
           ...base,
-          stopStationIds: allStops,
+          scheduledStops: allStops,
           anchorStationId: 3,
           targetStationId: 4,
           ...near(5),
@@ -233,7 +277,7 @@ describe('isBeyondEtaProgress', () => {
       expect(
         isBeyondEtaProgress({
           ...base,
-          stopStationIds: allStops,
+          scheduledStops: allStops,
           anchorStationId: 3,
           targetStationId: 4,
           ...near(4),
@@ -245,7 +289,7 @@ describe('isBeyondEtaProgress', () => {
       expect(
         isBeyondEtaProgress({
           ...base,
-          stopStationIds: [1, 5],
+          scheduledStops: [1, 5].map((stationId) => ({ stationId })),
           anchorStationId: 5,
           targetStationId: 5,
           ...near(9),

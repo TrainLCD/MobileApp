@@ -1,6 +1,7 @@
+import { useIsFocused } from '@react-navigation/native';
 import { render, within } from '@testing-library/react-native';
 import { useAtomValue, useSetAtom } from 'jotai';
-import type React from 'react';
+import React from 'react';
 import type { Line, Station } from '~/@types/graphql';
 import { TransportType } from '~/@types/graphql';
 import { useDeviceOrientation } from '~/hooks/useDeviceOrientation';
@@ -9,12 +10,17 @@ import { useLineSelection } from '~/hooks/useLineSelection';
 import { usePresetCarouselData } from '~/hooks/usePresetCarouselData';
 import { useSelectLineWalkthrough } from '~/hooks/useSelectLineWalkthrough';
 import { useStationsCache } from '~/hooks/useStationsCache';
+import { prefetchLineSelection } from '~/lib/prefetchLineSelection';
 import { pendingQuickActionRouteIdAtom } from '~/store/atoms/navigation';
 import { rideLogEnabledAtom } from '~/store/atoms/rideLog';
 import { stationsCacheAtom } from '~/store/atoms/station';
 import { isLEDThemeAtom } from '~/store/atoms/theme';
 import { createLine, createStation } from '~/utils/test/factories';
 import SelectLineScreen from './SelectLineScreen';
+
+jest.mock('@react-navigation/native', () => ({
+  useIsFocused: jest.fn(() => true),
+}));
 
 // --- モジュールモック ---
 
@@ -84,6 +90,7 @@ jest.mock('~/hooks/usePresetCarouselData');
 jest.mock('~/hooks/useLineSelection');
 jest.mock('~/hooks/useSelectLineWalkthrough');
 jest.mock('~/hooks/useDeviceOrientation');
+jest.mock('~/lib/prefetchLineSelection');
 
 // 子コンポーネント
 jest.mock('~/components/CommonCard', () => ({
@@ -289,6 +296,7 @@ const setupDefaults = ({
   pendingQuickActionRouteId = null as string | null,
   rideLogEnabled = false,
 } = {}) => {
+  jest.mocked(useIsFocused).mockReturnValue(true);
   (useInitialNearbyStation as jest.Mock).mockReturnValue({
     station,
     nearbyStationLoading,
@@ -367,6 +375,50 @@ describe('SelectLineScreen', () => {
   });
 
   describe('路線一覧の表示', () => {
+    it('一覧表示時は先頭路線だけ先読みし、選択は確定しない', () => {
+      const lines = [createLine(100), createLine(200)];
+      const lineSelection = defaultLineSelection();
+      setupDefaults({
+        station: createStation(1, { lines: lines as Station['lines'] }),
+        lineSelection,
+      });
+      render(<SelectLineScreen />);
+      expect(jest.mocked(prefetchLineSelection).mock.calls).toEqual([
+        [lines[0]],
+      ]);
+      expect(lineSelection.handleLineSelected).not.toHaveBeenCalled();
+    });
+
+    it('背面で到着駅が変わっても先読みせず、一覧に戻ったときに到着駅の路線を先読みする', () => {
+      const origin = createLine(100);
+      const arrival = createLine(200);
+      setupDefaults({
+        station: createStation(1, { lines: [origin] as Station['lines'] }),
+      });
+      const Focus = React.createContext({ focused: true });
+      jest
+        .mocked(useIsFocused)
+        .mockImplementation(() => React.useContext(Focus).focused);
+      const tree = (focused: boolean) => (
+        <Focus.Provider value={{ focused }}>
+          <SelectLineScreen />
+        </Focus.Provider>
+      );
+      const screen = render(tree(true));
+      screen.rerender(tree(false));
+      jest.mocked(useInitialNearbyStation).mockReturnValue({
+        ...jest.mocked(useInitialNearbyStation).mock.results[0].value,
+        station: createStation(2, { lines: [arrival] as Station['lines'] }),
+      });
+      screen.rerender(tree(false));
+      expect(jest.mocked(prefetchLineSelection).mock.calls).toEqual([[origin]]);
+      screen.rerender(tree(true));
+      expect(jest.mocked(prefetchLineSelection).mock.calls).toEqual([
+        [origin],
+        [arrival],
+      ]);
+    });
+
     it('駅がない場合はヘッディングが表示されない', () => {
       setupDefaults({ station: null });
 

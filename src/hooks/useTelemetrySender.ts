@@ -1,10 +1,6 @@
-import * as Application from 'expo-application';
 import * as Battery from 'expo-battery';
-import * as Crypto from 'expo-crypto';
-import * as Device from 'expo-device';
 import { useAtomValue } from 'jotai';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { Platform } from 'react-native';
 import {
   EXPERIMENTAL_TELEMETRY_ENDPOINT_URL,
   EXPERIMENTAL_TELEMETRY_TOKEN,
@@ -12,8 +8,13 @@ import {
 import { z } from 'zod';
 import { TELEMETRY_THROTTLE_MS } from '~/constants/telemetry';
 import { locationAtom } from '~/store/atoms/location';
-import { isDevApp } from '~/utils/isDevApp';
 import { sanitizeTelemetryMessage } from '~/utils/sanitizeTelemetryMessage';
+import {
+  getTelemetryEventContext,
+  sendLogEvent,
+  type TelemetryLog,
+  TelemetryPlatform,
+} from '~/utils/telemetryEvents';
 import { approachingAtom, arrivedAtom } from '../store/atoms/station';
 import { useCurrentLine } from './useCurrentLine';
 import { useCurrentStation } from './useCurrentStation';
@@ -42,10 +43,6 @@ const BATTERY_STATE_MAP: Record<Battery.BatteryState, TelemetryBatteryState> = {
   // 基盤側の enum に対応する値が無いため 'unknown' に寄せる。
   [Battery.BatteryState.NOT_CHARGING]: 'unknown',
 };
-
-// テレメトリ基盤のGraphQL enum Platform
-const TelemetryPlatform = z.enum(['ios', 'android', 'macos', 'unknown']);
-type TelemetryPlatform = z.infer<typeof TelemetryPlatform>;
 
 // テレメトリ基盤のGraphQL LocationEventInputに対応
 const LocationEventInput = z.object({
@@ -99,70 +96,10 @@ const SendLocationResponse = z
     message: 'Either data.sendLocation or non-empty errors is required',
   });
 
-// テレメトリ基盤がセッション単位でイベントを紐付けるためのID。
-// フックは複数コンポーネントから使われるため、インスタンス毎ではなく
-// アプリプロセス全体で共有し、位置情報・ログ・インタラクションを突合可能にする
-let telemetrySessionId: string | null = null;
-const getOrCreateSessionId = (): string => {
-  if (telemetrySessionId == null) {
-    telemetrySessionId = Crypto.randomUUID();
-  }
-  return telemetrySessionId;
-};
-
 // アプリプロセスごとに1回だけapp_launchイベントを送るためのフラグ。
 // telemetryEnabledはPermittedがMMKVからatomへ復元するまでfalseのため、
 // マウント時ではなく有効化を検知した時点で送信する
 let hasAppLaunchEventBeenSent = false;
-
-const getTelemetryPlatform = (): TelemetryPlatform => {
-  switch (Platform.OS) {
-    case 'ios':
-    case 'android':
-    case 'macos':
-      return Platform.OS;
-    default:
-      return 'unknown';
-  }
-};
-
-// テレメトリ基盤のGraphQL LogEventInputに対応
-const LogEventInput = z.object({
-  sessionId: z.string().min(1),
-  device: z.string().nullable().optional(),
-  appVersion: z.string().min(1),
-  platform: TelemetryPlatform,
-  channel: z.enum(['production', 'canary']),
-  timestamp: z.number(),
-  type: z.enum(['system', 'app', 'client']),
-  level: z.enum(['debug', 'info', 'warn', 'error']),
-  message: z.string().min(1),
-});
-
-const SEND_LOG_EVENT_MUTATION = `
-  mutation SendLogEvent($input: LogEventInput!) {
-    sendLogEvent(input: $input) {
-      sessionId
-    }
-  }
-`;
-
-const SendLogEventResponse = z
-  .object({
-    data: z
-      .object({
-        sendLogEvent: z.object({
-          sessionId: z.string(),
-        }),
-      })
-      .nullable()
-      .optional(),
-    errors: z.array(z.object({ message: z.string() })).optional(),
-  })
-  // {}のような空レスポンスを不正として弾く
-  .refine((res) => res.data != null || (res.errors?.length ?? 0) > 0, {
-    message: 'Either data.sendLogEvent or non-empty errors is required',
-  });
 
 // テレメトリ基盤のGraphQL Propertiesスカラーに対応。
 // フラットなmapのみ許容され、ネストしたオブジェクトや配列は基盤側で拒否される
@@ -253,11 +190,7 @@ export const useTelemetrySender = (
       }
 
       const payload = InteractionEventInput.safeParse({
-        sessionId: getOrCreateSessionId(),
-        device: Device.modelName ?? 'unknown',
-        appVersion: `${Application.nativeApplicationVersion}(${Application.nativeBuildVersion})`,
-        platform: getTelemetryPlatform(),
-        channel: isDevApp ? 'canary' : 'production',
+        ...getTelemetryEventContext(),
         timestamp: Date.now(),
         eventName,
         properties: properties ?? null,
@@ -322,75 +255,21 @@ export const useTelemetrySender = (
   );
 
   const sendLog = useCallback(
-    async (
-      message: string,
-      level: 'debug' | 'info' | 'warn' | 'error' = 'debug'
-    ) => {
+    async (message: string, level: TelemetryLog['level'] = 'debug') => {
       if (!isTelemetryEnabled || !baseUrl) {
         return;
       }
 
-      const now = Date.now();
-
-      const payload = LogEventInput.safeParse({
-        sessionId: getOrCreateSessionId(),
-        device: Device.modelName ?? 'unknown',
-        appVersion: `${Application.nativeApplicationVersion}(${Application.nativeBuildVersion})`,
-        platform: getTelemetryPlatform(),
-        channel: isDevApp ? 'canary' : 'production',
-        timestamp: now,
-        type: 'app',
-        level,
-        message: sanitizeTelemetryMessage(message),
-      });
-
-      if (payload.error) {
-        console.error('Invalid log payload:', payload.error);
-        return;
-      }
-
-      try {
-        const response = await fetch(`${baseUrl}/graphql`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            query: SEND_LOG_EVENT_MUTATION,
-            variables: { input: payload.data },
-          }),
-        });
-
-        if (!response.ok) {
-          console.error(
-            `HTTP error: ${response.status} ${response.statusText}`
-          );
-          return;
-        }
-
-        let json: unknown;
-        try {
-          json = await response.json();
-        } catch {
-          console.error('Failed to parse response JSON');
-          return;
-        }
-
-        const result = SendLogEventResponse.safeParse(json);
-        if (!result.success) {
-          console.error('Invalid log response:', result.error, json);
-          return;
-        }
-        if (result.data.errors?.length) {
-          console.warn(
-            'Log API error:',
-            result.data.errors.map((e) => e.message).join(', ')
-          );
-        }
-      } catch (error) {
-        console.error('Failed to send log:', error);
-      }
+      await sendLogEvent(
+        baseUrl,
+        token,
+        {
+          message: sanitizeTelemetryMessage(message),
+          level,
+          timestamp: Date.now(),
+        },
+        console
+      );
     },
     [isTelemetryEnabled, baseUrl, token]
   );
@@ -425,11 +304,7 @@ export const useTelemetrySender = (
     }
 
     const payload = LocationEventInput.safeParse({
-      sessionId: getOrCreateSessionId(),
-      device: Device.modelName ?? 'unknown',
-      appVersion: `${Application.nativeApplicationVersion}(${Application.nativeBuildVersion})`,
-      platform: getTelemetryPlatform(),
-      channel: isDevApp ? 'canary' : 'production',
+      ...getTelemetryEventContext(),
       state,
       lineId: line.id,
       stationId: station?.id ?? null,

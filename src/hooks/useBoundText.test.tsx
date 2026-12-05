@@ -2,6 +2,7 @@ import { render } from '@testing-library/react-native';
 import { useAtomValue } from 'jotai';
 import type React from 'react';
 import { Text } from 'react-native';
+import { setI18nConfig } from '~/translation';
 import { createStation } from '~/utils/test/factories';
 import { TOEI_OEDO_LINE_ID } from '../constants/line';
 import {
@@ -19,6 +20,8 @@ import { useBoundText } from './useBoundText';
 import { useCurrentLine } from './useCurrentLine';
 import { useCurrentStation } from './useCurrentStation';
 import { useLoopLine } from './useLoopLine';
+
+beforeAll(setI18nConfig);
 
 jest.mock('jotai', () => ({
   __esModule: true,

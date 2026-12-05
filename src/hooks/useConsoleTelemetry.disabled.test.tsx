@@ -1,5 +1,8 @@
 import { renderHook } from '@testing-library/react-native';
+import { getDefaultStore } from 'jotai';
 import { useConsoleTelemetry } from '~/hooks/useConsoleTelemetry';
+import { consoleLogOptInAtom } from '~/store/atoms/telemetry';
+import tuningState from '~/store/atoms/tuning';
 
 jest.mock('~/utils/telemetryConfig', () => ({
   isTelemetryEnabledByBuild: false,
@@ -9,18 +12,14 @@ jest.mock('expo-device', () => ({
   modelName: 'TestDevice',
 }));
 
-jest.mock('jotai', () => ({
-  atom: jest.fn(),
-  useAtomValue: jest.fn(() => ({
-    telemetryEnabled: false,
-  })),
-}));
-
 describe('useConsoleTelemetry (ENABLE_EXPERIMENTAL_TELEMETRY=false)', () => {
   let mockFetch: jest.Mock;
   const savedLog = console.log;
 
   beforeEach(() => {
+    const store = getDefaultStore();
+    store.set(tuningState, (prev) => ({ ...prev, telemetryEnabled: true }));
+    store.set(consoleLogOptInAtom, true);
     mockFetch = jest.fn();
     global.fetch = mockFetch;
   });

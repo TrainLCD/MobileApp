@@ -1,0 +1,66 @@
+import type { StopTrialObservation, StopTrialPhase } from '~/lib/imuStopTrial';
+
+type Decision = {
+  originId: number | null;
+  targetId: number | null;
+  source: 'sensor' | 'recording';
+  sensorMs: number;
+  phase: StopTrialPhase;
+  outcome:
+    | 'phase'
+    | 'gap-reset'
+    | 'before-arrival-window'
+    | 'arrival-held'
+    | 'arrival-applied'
+    | 'distance-arrival-held'
+    | 'distance-arrival-applied';
+  etaSeconds: number | null;
+  elapsedSeconds: number | null;
+  observation: StopTrialObservation | null;
+  magneticGuidance: boolean;
+  fixAccuracy: number | null;
+  fixAgeMs: number | null;
+};
+
+export type TimedImuDecision = Decision & { atMs: number };
+
+const historyLimit = 40;
+const recent: TimedImuDecision[] = [];
+
+// Keep transitions and their first outcome, without filling the buffer on
+// every repeated stop decision while the same arrival is held.
+const appendDecision = (
+  history: TimedImuDecision[],
+  decision: TimedImuDecision
+) => {
+  const last = history.at(-1);
+  if (
+    last &&
+    last.originId === decision.originId &&
+    last.targetId === decision.targetId &&
+    last.phase === decision.phase &&
+    last.outcome === decision.outcome &&
+    last.source === decision.source &&
+    last.sensorMs <= decision.sensorMs
+  )
+    return false;
+  history.push(decision);
+  if (history.length > historyLimit) history.shift();
+  return true;
+};
+
+export const recordImuDecision = (
+  decision: Decision,
+  handoffHistory?: TimedImuDecision[]
+) => {
+  const timed = { ...decision, atMs: Date.now() };
+  const added = appendDecision(recent, timed);
+  if (handoffHistory) appendDecision(handoffHistory, timed);
+  return added ? timed : null;
+};
+
+export const getImuDecisionDiagnostics = () => ({
+  scope: 'js-runtime' as const,
+  historyLimit,
+  recent: recent.slice(),
+});

@@ -74,10 +74,27 @@ jest.mock('~/hooks', () => ({
   })),
 }));
 
-jest.mock('~/translation', () => ({
-  isJapanese: true,
-  translate: jest.fn((key: string) => key),
-}));
+jest.mock('~/translation', () => {
+  const actual = jest.requireActual('~/translation');
+  actual.setI18nConfig();
+  return {
+    isJapanese: true,
+    translate: jest.fn(
+      (key: string, values?: Record<string, string | number>) =>
+        [
+          'stationRange',
+          'boundForNames',
+          'boundSeparator',
+          'loopDirectionNames',
+        ].includes(key)
+          ? actual.translate(key, {
+              locale: require('~/translation').isJapanese ? 'ja' : 'en',
+              ...values,
+            })
+          : key
+    ),
+  };
+});
 
 jest.mock('~/utils/isTablet', () => false);
 jest.mock('~/utils/line', () => ({

@@ -1,5 +1,7 @@
-import { act, render } from '@testing-library/react-native';
+import { act, fireEvent, render } from '@testing-library/react-native';
 import type { ReactNode } from 'react';
+import * as ReactNative from 'react-native';
+import { TransportType } from '~/@types/graphql';
 import { useLazyGraphQLQuery } from '~/hooks/useLazyGraphQLQuery';
 import { useNearbyStations } from '~/hooks/useNearbyStations';
 import { gqlClient } from '~/lib/gql';
@@ -10,8 +12,11 @@ import {
 import { showDialogWhilePresenting } from '~/utils/dialogPresentation';
 import { createStation } from '~/utils/test/factories';
 import { CommonCard } from './CommonCard';
+import { CustomModal } from './CustomModal';
+import { FilterValueChip } from './FilterValueChip';
 import { SearchBar } from './SearchBar';
 import { StationSearchModal } from './StationSearchModal';
+import { FilterAxisChip } from './TrainTypeFilterBar';
 
 jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
@@ -101,7 +106,9 @@ it('駅名を再検索した後に届いた詳細を破棄する', async () => {
     void press();
   });
   act(() => view.UNSAFE_getByType(SearchBar).props.onSearch('Maeb'));
-  expect(fetchCandidates).toHaveBeenCalledWith({ variables: { name: 'Maeb' } });
+  expect(fetchCandidates).toHaveBeenCalledWith({
+    variables: { name: 'Maeb', transportType: TransportType.Rail },
+  });
   await act(async () => {
     delayed.resolve({ data: { stations: [detail] } });
     await delayed.promise;
@@ -127,4 +134,49 @@ it('周辺駅から選ぶときは取得済みの詳細を使う', async () => {
   await act(press);
   expect(gqlClient.query).not.toHaveBeenCalled();
   expect(onSelect).toHaveBeenCalledWith(detail);
+});
+
+it('周辺駅と同じ条件で駅名を検索し、バスを切り替えると同じ駅名で再検索する', () => {
+  const { view } = setup(false);
+  act(() => view.UNSAFE_getByType(FilterAxisChip).props.onPress());
+  const chip = () => view.UNSAFE_getByType(FilterValueChip).props;
+  expect(chip().selected).toBe(false);
+  expect(useNearbyStations).toHaveBeenLastCalledWith(
+    expect.objectContaining({ transportType: TransportType.Rail })
+  );
+  act(() => view.UNSAFE_getByType(SearchBar).props.onSearch('東京'));
+  act(() => chip().onPress());
+  expect(chip().selected).toBe(true);
+  expect(fetchCandidates).toHaveBeenLastCalledWith({
+    variables: { name: '東京', transportType: TransportType.RailAndBus },
+  });
+  act(() => chip().onPress());
+  expect(fetchCandidates).toHaveBeenLastCalledWith({
+    variables: { name: '東京', transportType: TransportType.Rail },
+  });
+});
+
+it('ヘッダーの実測高に合わせてモーダルの高さを更新する', () => {
+  const dimensions = jest.spyOn(ReactNative, 'useWindowDimensions');
+  dimensions.mockReturnValue({
+    width: 400,
+    height: 800,
+    scale: 1,
+    fontScale: 1,
+  });
+  try {
+    const { view } = setup();
+    const height = () =>
+      ReactNative.StyleSheet.flatten(
+        view.UNSAFE_getByType(CustomModal).props.contentContainerStyle
+      ).height;
+    const header = view.UNSAFE_getByType(SearchBar).parent;
+    if (!header) throw new Error('Missing search header');
+    fireEvent(header, 'layout', { nativeEvent: { layout: { height: 360 } } });
+    expect(height()).toBe(600);
+    fireEvent(header, 'layout', { nativeEvent: { layout: { height: 184 } } });
+    expect(height()).toBe(424);
+  } finally {
+    dimensions.mockRestore();
+  }
 });

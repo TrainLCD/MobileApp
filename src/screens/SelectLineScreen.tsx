@@ -1,3 +1,4 @@
+import { useIsFocused } from '@react-navigation/native';
 import { Orientation } from 'expo-screen-orientation';
 import { useAtomValue, useSetAtom } from 'jotai';
 import React, {
@@ -29,11 +30,15 @@ import WalkthroughOverlay from '~/components/WalkthroughOverlay';
 import { useDeviceOrientation } from '~/hooks/useDeviceOrientation';
 import { useInitialNearbyStation } from '~/hooks/useInitialNearbyStation';
 import { useLineSelection } from '~/hooks/useLineSelection';
-import { useNearbyBusLines } from '~/hooks/useNearbyBusLines';
+import {
+  refreshNearbyBusLines,
+  useNearbyBusLines,
+} from '~/hooks/useNearbyBusLines';
 import { usePresetCarouselData } from '~/hooks/usePresetCarouselData';
 import { usePresetsWidgetSync } from '~/hooks/usePresetsWidgetSync';
 import { useSelectLineWalkthrough } from '~/hooks/useSelectLineWalkthrough';
 import { useStationsCache } from '~/hooks/useStationsCache';
+import { prefetchLineSelection } from '~/lib/prefetchLineSelection';
 import { useAppColors } from '~/providers/AppColorsProvider';
 import { groupBusLinesByRoute } from '~/utils/groupBusLinesByRoute';
 import isTablet from '~/utils/isTablet';
@@ -114,9 +119,9 @@ const SelectLineScreen = () => {
 
   // --- カスタムフック ---
   const { station, nearbyStationLoading, refetch } = useInitialNearbyStation();
-  const { stationWithNearbyBuses, refetchBusStops } =
-    useNearbyBusLines(station);
-  useStationsCache(stationWithNearbyBuses);
+  const isFocused = useIsFocused();
+  const { stationWithNearbyBuses } = useNearbyBusLines(station, isFocused);
+  useStationsCache(isFocused ? stationWithNearbyBuses : null);
   const { carouselData, routes, isRoutesDBInitialized } =
     usePresetCarouselData();
   const {
@@ -236,6 +241,11 @@ const SelectLineScreen = () => {
     [busesLines]
   );
 
+  const firstLine = stationLines[0] ?? busRouteGroups[0]?.lines[0];
+  useEffect(() => {
+    if (isFocused && firstLine) void prefetchLineSelection(firstLine);
+  }, [firstLine, isFocused]);
+
   const headingTitleForRailway = useMemo(() => {
     if (!station) return translate('selectLineTitle');
     const re = /\([^()]*\)/g;
@@ -271,11 +281,12 @@ const SelectLineScreen = () => {
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      await Promise.all([refetch(), refetchBusStops?.()]);
+      const coords = await refetch();
+      if (coords) await refreshNearbyBusLines(coords);
     } finally {
       setRefreshing(false);
     }
-  }, [refetch, refetchBusStops]);
+  }, [refetch]);
 
   // --- レンダーコールバック ---
   const renderLineCard = useCallback(
@@ -288,6 +299,7 @@ const SelectLineScreen = () => {
         <CommonCard
           targetStation={line.station ?? undefined}
           line={line}
+          onPressIn={() => void prefetchLineSelection(line)}
           onPress={() => handleLineSelected(line)}
           stations={stationsByLineId.get(line.id ?? -1)}
           loading={!stationsByLineId.has(line.id ?? -1)}
@@ -436,6 +448,7 @@ const SelectLineScreen = () => {
                     groups={busRouteGroups}
                     numColumns={numColumns}
                     stationsByLineId={stationsByLineId}
+                    onLinePressIn={prefetchLineSelection}
                     onLineSelected={handleLineSelected}
                     disabled={fetchStationsByLineIdLoading}
                   />

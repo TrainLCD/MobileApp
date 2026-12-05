@@ -1,30 +1,41 @@
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useAtom, useAtomValue } from 'jotai';
 import React, { useCallback, useRef, useState } from 'react';
 import {
+  Platform,
   Pressable,
   Animated as RNAnimated,
   StyleSheet,
   View,
 } from 'react-native';
+import { isClip } from 'react-native-app-clip';
 import Button from '~/components/Button';
 import FooterTabBar from '~/components/FooterTabBar';
 import { SettingsHeader } from '~/components/SettingsHeader';
 import { StatePanel } from '~/components/ToggleButton';
 import Typography from '~/components/Typography';
 import { useRemoteTTSOverride } from '~/hooks/useRemoteTTSOverride';
+import { useTelemetryEnabled } from '~/hooks/useTelemetryEnabled';
 import {
   REMOTE_TTS_OVERRIDE,
   type RemoteTTSOverride,
   setRemoteTTSOverride,
 } from '~/lib/remoteTTSOverride';
 import { useAppColors } from '~/providers/AppColorsProvider';
+import {
+  imuMagneticGuidanceAtom,
+  imuShadowEnabledAtom,
+} from '~/store/atoms/imuShadow';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
+import { consoleLogOptInAtom } from '~/store/atoms/telemetry';
 import { isLEDThemeAtom } from '~/store/atoms/theme';
 import tuningState from '~/store/atoms/tuning';
 import { translate } from '~/translation';
-import { showDialog } from '~/utils/dialogPresentation';
-import { isCanaryApp } from '~/utils/isDevApp';
+import {
+  showDialog,
+  showDialogWhilePresenting,
+} from '~/utils/dialogPresentation';
+import { isDevApp } from '~/utils/isDevApp';
 import { STORAGE_KEYS } from '../constants';
 import { storage } from '../lib/storage';
 
@@ -164,12 +175,28 @@ const ExperimentalSettingsScreen: React.FC = () => {
   const isLEDTheme = useAtomValue(isLEDThemeAtom);
   const colors = useAppColors();
   const [tuning, setTuning] = useAtom(tuningState);
+  const telemetryEnabled = useTelemetryEnabled();
+  const [consoleLogOptIn, setConsoleLogOptIn] = useAtom(consoleLogOptInAtom);
   const [servicePatternDetectionEnabled, setServicePatternDetectionEnabled] =
     useAtom(servicePatternDetectionEnabledAtom);
+  const [magneticGuidance, setMagneticGuidance] = useAtom(
+    imuMagneticGuidanceAtom
+  );
+  const [imuShadowEnabled, setImuShadowEnabled] = useAtom(imuShadowEnabledAtom);
   // 値の情報源はモジュール側のキャッシュなので、画面はローカル state を持たず購読する。
   const remoteTTSOverride = useRemoteTTSOverride();
 
   const navigation = useNavigation();
+
+  useFocusEffect(
+    useCallback(() => {
+      showDialogWhilePresenting(
+        'experimental-settings-notice',
+        translate('experimentalSettings'),
+        translate('experimentalSettingsWarning')
+      );
+    }, [])
+  );
 
   const handleSelectRemoteTTSOverride = useCallback(
     (value: RemoteTTSOverride) => {
@@ -213,6 +240,41 @@ const ExperimentalSettingsScreen: React.FC = () => {
     }
   }, [tuning.telemetryEnabled, setTuning]);
 
+  const handleToggleConsoleLogs = () => {
+    const enabled = !consoleLogOptIn;
+    try {
+      storage.set(STORAGE_KEYS.CONSOLE_LOGS_ENABLED, String(enabled));
+      setConsoleLogOptIn(enabled);
+    } catch (error) {
+      console.error('Failed to save console log setting', error);
+      showDialog(translate('errorTitle'), translate('failedToSavePreference'));
+    }
+  };
+
+  const toggleMagneticGuidance = () => {
+    try {
+      storage.set(
+        STORAGE_KEYS.IMU_MAGNETIC_GUIDANCE,
+        String(!magneticGuidance)
+      );
+      setMagneticGuidance(!magneticGuidance);
+    } catch (error) {
+      console.error('Failed to save magnetic guidance setting', error);
+      showDialog(translate('errorTitle'), translate('failedToSavePreference'));
+    }
+  };
+
+  const handleToggleImuShadow = () => {
+    const enabled = !imuShadowEnabled;
+    try {
+      storage.set(STORAGE_KEYS.IMU_SHADOW_ENABLED, String(enabled));
+      setImuShadowEnabled(enabled);
+    } catch (error) {
+      console.error('Failed to save IMU shadow mode setting', error);
+      showDialog(translate('errorTitle'), translate('failedToSavePreference'));
+    }
+  };
+
   const handleToggleServicePatternDetection = () => {
     const enabled = !servicePatternDetectionEnabled;
     try {
@@ -250,16 +312,37 @@ const ExperimentalSettingsScreen: React.FC = () => {
           onScroll={handleScroll}
           scrollEventThrottle={16}
         >
-          <ToggleItem
-            title={translate('optInTelemetryTitle')}
-            state={tuning.telemetryEnabled}
-            onToggle={handleToggleTelemetry}
-          />
-          <Typography
-            style={[styles.description, { color: colors.secondaryText }]}
-          >
-            {translate('telemetryDescription')}
-          </Typography>
+          {isDevApp && (
+            <>
+              <ToggleItem
+                title={translate('optInTelemetryTitle')}
+                state={tuning.telemetryEnabled}
+                onToggle={handleToggleTelemetry}
+              />
+              <Typography
+                style={[styles.description, { color: colors.secondaryText }]}
+              >
+                {translate('telemetryDescription')}
+              </Typography>
+              {telemetryEnabled && (
+                <View style={styles.toggleSpacer}>
+                  <ToggleItem
+                    title={translate('consoleLogTelemetryTitle')}
+                    state={consoleLogOptIn}
+                    onToggle={handleToggleConsoleLogs}
+                  />
+                  <Typography
+                    style={[
+                      styles.description,
+                      { color: colors.secondaryText },
+                    ]}
+                  >
+                    {translate('consoleLogTelemetryDescription')}
+                  </Typography>
+                </View>
+              )}
+            </>
+          )}
           <View style={styles.toggleSpacer}>
             <ToggleItem
               title={translate('untouchableModeTitle')}
@@ -272,7 +355,8 @@ const ExperimentalSettingsScreen: React.FC = () => {
           >
             {translate('untouchableModeDescription')}
           </Typography>
-          {isCanaryApp && (
+
+          {!isClip() && (
             <>
               <View style={styles.toggleSpacer}>
                 <ToggleItem
@@ -288,6 +372,32 @@ const ExperimentalSettingsScreen: React.FC = () => {
               </Typography>
             </>
           )}
+          {!isClip() &&
+            (Platform.OS === 'ios' || Platform.OS === 'android') && (
+              <>
+                <View style={styles.toggleSpacer}>
+                  <ToggleItem
+                    title={translate('trainMotionDetectionTitle')}
+                    state={imuShadowEnabled}
+                    onToggle={handleToggleImuShadow}
+                  />
+                </View>
+                <Typography
+                  style={[styles.description, { color: colors.secondaryText }]}
+                >
+                  {translate('trainMotionDetectionDescription')}
+                </Typography>
+                {imuShadowEnabled && (
+                  <View style={styles.toggleSpacer}>
+                    <ToggleItem
+                      title={translate('magneticStopDetectionTitle')}
+                      state={magneticGuidance}
+                      onToggle={toggleMagneticGuidance}
+                    />
+                  </View>
+                )}
+              </>
+            )}
           <Typography style={styles.sectionTitle}>
             {translate('remoteTTSOverrideTitle')}
           </Typography>

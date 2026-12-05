@@ -4,7 +4,10 @@ import type React from 'react';
 import { Text } from 'react-native';
 import { StopCondition } from '~/@types/graphql';
 import { createStation } from '~/utils/test/factories';
-import { approachingAtom, arrivedAtom } from '../store/atoms/station';
+import {
+  displayApproachingAtom,
+  displayArrivedAtom,
+} from '../store/atoms/station';
 import getIsPass from '../utils/isPass';
 import { useCurrentStation } from './useCurrentStation';
 import { useDisplayNextStation } from './useDisplayNextStation';
@@ -53,10 +56,10 @@ describe('useStoppingState', () => {
     approaching: boolean;
   }) => {
     mockUseAtomValue.mockImplementation((atom: unknown) => {
-      if (atom === arrivedAtom) {
+      if (atom === displayArrivedAtom) {
         return arrived;
       }
-      if (atom === approachingAtom) {
+      if (atom === displayApproachingAtom) {
         return approaching;
       }
       return undefined;

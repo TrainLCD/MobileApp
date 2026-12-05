@@ -410,59 +410,40 @@ export const SelectBoundModal: React.FC<Props> = ({
   const normalLineDirectionText = useCallback(
     (boundStations: Station[]) => {
       if (applicableWantedDestination) {
-        return isJapanese
-          ? `${applicableWantedDestination.name}方面`
-          : `for ${applicableWantedDestination.nameRoman}`;
-      }
-
-      if (isJapanese) {
-        return `${boundStations
-          .map((s) => s.name)
-          .slice(0, 2)
-          .join('・')}方面`;
+        return translate('boundForNames', {
+          names: String(
+            isJapanese
+              ? applicableWantedDestination.name
+              : applicableWantedDestination.nameRoman
+          ),
+        });
       }
       const names = boundStations
         .slice(0, 2)
-        .map((s) => s.nameRoman)
-        .filter(Boolean);
-      return names.length ? `for ${names.join(' and ')}` : '';
+        .map((s) => (isJapanese ? s.name : s.nameRoman));
+      const displayed = isJapanese ? names : names.filter(Boolean);
+      return isJapanese || displayed.length
+        ? translate('boundForNames', {
+            names: displayed.join(translate('boundSeparator')),
+          })
+        : '';
     },
     [applicableWantedDestination]
   );
 
-  const inboundNames = useMemo(
-    () => inboundStations.map((s) => s.name).join('・'),
-    [inboundStations]
-  );
-  const outboundNames = useMemo(
-    () => outboundStations.map((s) => s.name).join('・'),
-    [outboundStations]
-  );
-  const inboundNamesRoman = useMemo(
-    () => inboundStations.map((s) => s.nameRoman).join(' and '),
-    [inboundStations]
-  );
-  const outboundNamesRoman = useMemo(
-    () => outboundStations.map((s) => s.nameRoman).join(' and '),
-    [outboundStations]
-  );
-
   const loopLineDirectionText = useCallback(
     (direction: LineDirection) => {
-      const directionName = directionToDirectionName(line, direction);
-
-      if (isJapanese) {
-        if (direction === 'INBOUND') {
-          return `${directionName}(${inboundNames}方面)`;
-        }
-        return `${directionName}(${outboundNames}方面)`;
-      }
-      if (direction === 'INBOUND') {
-        return `for ${inboundNamesRoman}`;
-      }
-      return `for ${outboundNamesRoman}`;
+      const stations =
+        direction === 'INBOUND' ? inboundStations : outboundStations;
+      const names = stations
+        .map((s) => (isJapanese ? s.name : s.nameRoman))
+        .join(translate('boundSeparator'));
+      return translate('loopDirectionNames', {
+        direction: directionToDirectionName(line, direction),
+        names,
+      });
     },
-    [inboundNames, outboundNames, inboundNamesRoman, outboundNamesRoman, line]
+    [inboundStations, outboundStations, line]
   );
 
   const renderButton = useCallback(
@@ -597,11 +578,11 @@ export const SelectBoundModal: React.FC<Props> = ({
               disabled={isTransitioning}
               loading={isTransitioning}
               line={reverseLineForCard}
-              title={
-                isJapanese
-                  ? `${presetOrigin.name}方面`
-                  : `for ${presetOrigin.nameRoman ?? ''}`
-              }
+              title={translate('boundForNames', {
+                names: isJapanese
+                  ? String(presetOrigin.name)
+                  : (presetOrigin.nameRoman ?? ''),
+              })}
               shrinkBoundAffix
               subtitle={reverseSubtitle}
               targetStation={presetOrigin}
@@ -763,9 +744,10 @@ export const SelectBoundModal: React.FC<Props> = ({
   const presetDefaultName = useMemo(() => {
     if (transferPresetEndpoints) {
       const { from, to } = transferPresetEndpoints;
-      return isJapanese
-        ? `${getStationName(from)}〜${getStationName(to)}`
-        : `${getStationName(from)} - ${getStationName(to)}`;
+      return translate('stationRange', {
+        from: getStationName(from),
+        to: getStationName(to),
+      });
     }
     const trainName = pendingTrainType
       ? ((isJapanese ? pendingTrainType.name : pendingTrainType.nameRoman) ??

@@ -87,6 +87,32 @@ describe('findPassedStation', () => {
     ).toBeUndefined();
   });
 
+  it('休日停車駅を通り過ぎた測位は測位日の停車条件で判定する', () => {
+    const stop = { ...odawara, stopCondition: StopCondition.Holiday };
+    const route = [mishima, atami, stop, shinYokohama];
+    const { latitude, longitude } = BETWEEN_ODAWARA_AND_SHIN_YOKOHAMA;
+    expect(
+      findPassedStation(
+        route,
+        mishima,
+        latitude,
+        longitude,
+        7,
+        Date.parse('2026-12-06T23:59:59Z')
+      )
+    ).toBeUndefined();
+    expect(
+      findPassedStation(
+        route,
+        mishima,
+        latitude,
+        longitude,
+        7,
+        Date.parse('2026-12-07T00:00:01Z')
+      )
+    ).toBe(stop);
+  });
+
   it('現在駅より後方にいるときは進めない', () => {
     expect(
       findPassedStation(nozomi, mishima, 35.14, 138.85, 10)

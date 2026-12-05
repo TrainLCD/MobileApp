@@ -3,6 +3,11 @@ import { FONTS } from '~/constants';
 import isTablet from '~/utils/isTablet';
 import { RFValue } from '~/utils/rfValue';
 
+// iOS の標準フォントは一文字ごとの自然な行高が大きいため、縦書きは全角一文字分の高さに揃える。
+const VERTICAL_STATION_NAME_LINE_HEIGHT = Platform.select({
+  ios: RFValue(18),
+});
+
 // Shared bar positioning constants
 export const BAR_BOTTOM_WEST = isTablet ? 32 : 48;
 export const BAR_BOTTOM_JO = isTablet ? 32 : 48;
@@ -19,6 +24,10 @@ export const STATION_NAME_CONTAINER_BOTTOM: number | undefined = isTablet
 
 // 斜め書き駅名のフォントサイズ。1行に収まる文字数を決めるため折り返し幅の算出にも使う
 export const HORIZONTAL_STATION_NAME_FONT_SIZE = RFValue(18);
+// 英語駅名の行送りは、テーマ固有の文字サイズや配置にかかわらず東京メトロと揃える。
+export const ENGLISH_STATION_NAME_LINE_HEIGHT = Math.ceil(
+  HORIZONTAL_STATION_NAME_FONT_SIZE * 1.2
+);
 
 /** 斜め書きで1行に収める全角文字数の既定値 */
 export const HORIZONTAL_STATION_NAME_MAX_CHARS = 8.5;
@@ -34,7 +43,7 @@ export const getHorizontalStationNameWidth = (maxChars: number): number =>
   HORIZONTAL_STATION_NAME_FONT_SIZE * maxChars;
 
 /** 斜め書き駅名の回転角(度)。折り返し幅を変えたときの位置補正にも使う */
-const HORIZONTAL_STATION_NAME_ROTATION_DEG = 55;
+export const HORIZONTAL_STATION_NAME_ROTATION_DEG = 55;
 
 /**
  * 折り返し幅を変えたときに必要な位置補正を返す。
@@ -158,6 +167,7 @@ export const commonLineBoardStyles = StyleSheet.create({
     marginBottom: 16,
   },
   stationName: {
+    lineHeight: VERTICAL_STATION_NAME_LINE_HEIGHT,
     fontSize: RFValue(18),
     fontWeight: 'bold',
     marginLeft: 5,
@@ -165,6 +175,7 @@ export const commonLineBoardStyles = StyleSheet.create({
   },
   // Station name variant for West style
   stationNameWest: {
+    lineHeight: VERTICAL_STATION_NAME_LINE_HEIGHT,
     width: isTablet ? 48 : 32,
     fontSize: RFValue(18),
     fontWeight: 'bold',
@@ -174,11 +185,13 @@ export const commonLineBoardStyles = StyleSheet.create({
   },
   // Station name variant for JO style
   stationNameJO: {
+    lineHeight: VERTICAL_STATION_NAME_LINE_HEIGHT,
     fontSize: RFValue(18),
     fontWeight: 'bold',
     marginLeft: 12,
     marginBottom: Platform.select({ android: isTablet ? -8 : -6, ios: 0 }),
   },
+  englishStationNameSpacing: { lineHeight: ENGLISH_STATION_NAME_LINE_HEIGHT },
   stationNameHorizontal: {
     // 幅だけを制約して全文の高さを測り、駅番号側の下端に揃える。
     // 通常フローでは下余白が測定可能な高さを削り、3行目の途中で切れる。

@@ -5,7 +5,7 @@ import { Platform } from 'react-native';
 import { TransportType } from '~/@types/graphql';
 import { isRemoteTTSEnabled } from '~/lib/remoteConfig';
 import speechState, { resetFirstSpeechAtom } from '../store/atoms/speech';
-import { arrivedAtom, selectedBoundAtom } from '../store/atoms/station';
+import { displayArrivedAtom, selectedBoundAtom } from '../store/atoms/station';
 import { computeSuppressionDecision } from '../utils/computeSuppressionDecision';
 import type { SpeechEngine, SpeechEngineRequest } from './tts/speechEngine';
 import { useNativeSpeechEngine } from './tts/useNativeSpeechEngine';
@@ -46,7 +46,7 @@ type Announcement = {
 export const useTTS = (): void => {
   const { enabled, backgroundEnabled, ttsEnabledLanguages } =
     useAtomValue(speechState);
-  const arrived = useAtomValue(arrivedAtom);
+  const arrived = useAtomValue(displayArrivedAtom);
   const selectedBound = useAtomValue(selectedBoundAtom);
   const currentLine = useCurrentLine();
   const stoppingState = useStoppingState();

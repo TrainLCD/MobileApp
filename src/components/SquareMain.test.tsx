@@ -42,7 +42,13 @@ jest.mock('~/translation', () => {
   return {
     isJapanese: true,
     translate: (key: string, config?: Record<string, string | number>) =>
-      key === 'busPlatform' ? translation.translate(key, config) : key,
+      key.startsWith('square') ||
+      ['busPlatform', 'trainPassing', 'portraitPassLabel'].includes(key)
+        ? translation.translate(key, {
+            locale: require('~/translation').isJapanese ? 'ja' : 'en',
+            ...config,
+          })
+        : key,
   };
 });
 const mockNumbering = jest.fn();

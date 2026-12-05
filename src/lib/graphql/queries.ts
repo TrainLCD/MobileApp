@@ -363,8 +363,8 @@ export const GET_LINE_STATIONS = gql`
 export const GET_STATION_SEARCH_CANDIDATES = gql`
   ${LINE_SYMBOL_FRAGMENT}
   ${STATION_NUMBER_FRAGMENT}
-  query GetStationSearchCandidates($name: String!) {
-    stationsByName(name: $name) {
+  query GetStationSearchCandidates($name: String!, $transportType: TransportType) {
+    stationsByName(name: $name, transportType: $transportType) {
       id
       groupId
       name
@@ -601,6 +601,7 @@ export const GET_TRAIN_ROUTE = gql`
     ) {
       segments {
         station {
+          groupId
           trackDistanceFromPrevious
         }
         distanceFromPrevious
@@ -659,6 +660,7 @@ export const GET_ESTIMATED_TRAIN_ROUTE = gql`
     ) {
       segments {
         station {
+          groupId
           trackDistanceFromPrevious
         }
         distanceFromPrevious

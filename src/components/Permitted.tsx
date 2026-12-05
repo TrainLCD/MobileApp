@@ -317,15 +317,10 @@ const PermittedLayout: React.FC<Props> = ({ children }: Props) => {
       // 以前は jpeg を名乗っており、実データと MIME が食い違っていた
       const urlString = `data:image/png;base64,${base64}`;
 
-      const message = isJapanese
-        ? `${currentLine.nameShort?.replace(
-            parenthesisRegexp,
-            ''
-          )}で移動中です！ #TrainLCD https://trainlcd.app`
-        : `I'm riding ${currentLine.nameRoman?.replace(
-            parenthesisRegexp,
-            ''
-          )} with #TrainLCD https://trainlcd.app`;
+      const line = (
+        isJapanese ? currentLine.nameShort : currentLine.nameRoman
+      )?.replace(parenthesisRegexp, '');
+      const message = translate('rideShareMessage', { line: String(line) });
       const options = {
         title: 'TrainLCD',
         message,
