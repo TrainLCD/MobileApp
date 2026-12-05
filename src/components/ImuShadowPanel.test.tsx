@@ -90,12 +90,24 @@ jest.mock('~/lib/trackDistances', () => ({ getTrackDistance: () => 300 }));
 beforeAll(setI18nConfig);
 jest.mock('~/utils/etaPhaseNow', () => ({ getEtaPhaseNow: () => null }));
 const mockWriteRecording = jest.fn();
+const mockExportedFiles = new Set<string>();
+beforeEach(() => mockExportedFiles.clear());
+jest.mock('expo-crypto', () => ({
+  ...jest.requireActual('expo-crypto'),
+  digestStringAsync: async (_algorithm: string, value: string) =>
+    require('node:crypto').createHash('sha256').update(value).digest('hex'),
+}));
 jest.mock('expo-file-system', () => ({
   Paths: { cache: 'cache' },
-  File: jest.fn(() => ({
-    uri: 'file:///imu.json',
-    exists: true,
-    writeSync: mockWriteRecording,
+  File: jest.fn((_: string, name: string) => ({
+    uri: `file:///${name}`,
+    get exists() {
+      return mockExportedFiles.has(name);
+    },
+    writeSync: (data: string) => {
+      mockWriteRecording(data);
+      mockExportedFiles.add(name);
+    },
   })),
 }));
 jest.mock('react-native-share', () => ({
@@ -374,6 +386,12 @@ test('starts automatically at a known stopped station and advances after a singl
     mockWriteRecording.mockClear();
     await exportImuShadow();
     expect(mockWriteRecording).not.toHaveBeenCalled();
+    recording?.battery.push({ atMs: Date.now(), level: 0.42, state: null });
+    await exportImuShadow();
+    expect(mockExportedFiles.size).toBe(2);
+    expect(
+      JSON.parse(mockWriteRecording.mock.calls[0][0]).battery.at(-1).level
+    ).toBe(0.42);
     expect(mockRequestPermissions).toHaveBeenCalledTimes(1);
     screen.unmount();
   } finally {
