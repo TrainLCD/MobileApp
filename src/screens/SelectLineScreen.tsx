@@ -243,8 +243,8 @@ const SelectLineScreen = () => {
 
   const firstLine = stationLines[0] ?? busRouteGroups[0]?.lines[0];
   useEffect(() => {
-    if (firstLine) void prefetchLineSelection(firstLine);
-  }, [firstLine]);
+    if (isFocused && firstLine) void prefetchLineSelection(firstLine);
+  }, [firstLine, isFocused]);
 
   const headingTitleForRailway = useMemo(() => {
     if (!station) return translate('selectLineTitle');
