@@ -23,6 +23,7 @@ import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import {
   approachingAtom,
   arrivedAtom,
+  imuEtaTargetAtom,
   stationAtom,
 } from '~/store/atoms/station';
 import { isLEDThemeAtom } from '~/store/atoms/theme';
@@ -197,6 +198,7 @@ describe('DevOverlay', () => {
       if (atom === autoModeEnabledAtom) {
         return autoModeEnabled as never;
       }
+      if (atom === imuEtaTargetAtom) return null as never;
       if (atom === imuMagneticGuidanceAtom) return true as never;
       if (atom === imuShadowEnabledAtom) {
         return imuShadowEnabled as never;

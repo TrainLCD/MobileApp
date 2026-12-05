@@ -63,6 +63,7 @@ describe('useLocationProfile', () => {
       Platform.OS === 'ios'
         ? {
             ...LOCATION_TASK_OPTIONS,
+            trainLCDAcknowledgeMovingFix: true,
             trainLCDBypassBackgroundDistanceFilter: false,
             trainLCDBackgroundHeartbeatInterval:
               LOCATION_HEARTBEAT_STALE_THRESHOLD,
@@ -169,6 +170,7 @@ it.each(['ios', 'android'] as const)(
       os === 'ios'
         ? {
             ...LOCATION_TASK_OPTIONS,
+            trainLCDAcknowledgeMovingFix: true,
             trainLCDBypassBackgroundDistanceFilter: false,
             trainLCDBackgroundHeartbeatInterval:
               LOCATION_HEARTBEAT_STALE_THRESHOLD,

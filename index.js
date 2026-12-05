@@ -30,7 +30,7 @@ if (!TaskManager.isTaskDefined(LOCATION_TASK_NAME)) {
       return;
     }
 
-    handleLocationTaskBatch(data.locations);
+    return handleLocationTaskBatch(data.locations);
   });
 }
 

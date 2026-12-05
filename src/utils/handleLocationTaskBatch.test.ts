@@ -1,3 +1,4 @@
+import { requireOptionalNativeModule } from 'expo';
 import type * as Location from 'expo-location';
 import { Platform } from 'react-native';
 import { store } from '~/store';
@@ -14,6 +15,10 @@ import {
 } from './locationDeliveryDiagnostics';
 import { getLocationPipelineCounts } from './locationPipelineStats';
 
+jest.mock('expo', () => ({
+  ...jest.requireActual('expo'),
+  requireOptionalNativeModule: jest.fn(),
+}));
 jest.mock('~/lib/remoteConfig', () => ({
   getMaxPermitAccuracy: () => 3000,
   isEtaAssistEnabled: () => false,
@@ -95,4 +100,45 @@ it('does not carry native diagnostic transport metadata into application state',
   handleLocationTaskBatch([location]);
   expect(store.get(locationAtom)).not.toHaveProperty('trainLCDDiagnostic');
   expect(location.trainLCDDiagnostic).toEqual({ sampleId: '1' });
+});
+
+it('走行位置を速度外れ値として棄却した後、次に採用した位置で先行配信を終了する', async () => {
+  const acceptTrainLCDMovingFix = jest.fn().mockResolvedValue(undefined);
+  jest
+    .mocked(requireOptionalNativeModule)
+    .mockReturnValue({ acceptTrainLCDMovingFix });
+  const candidate = (timestamp: number, latitude: number) => ({
+    ...fix(timestamp, 36, latitude),
+    trainLCDDiagnostic: { movingFixToken: 'recovery-1' },
+  });
+  handleLocationTaskBatch([fix(1000, 234)]);
+  await handleLocationTaskBatch([candidate(9000, 36)]);
+  expect(store.get(locationAtom)?.timestamp).toBe(1000);
+  expect(acceptTrainLCDMovingFix).not.toHaveBeenCalled();
+  await handleLocationTaskBatch([candidate(9500, 35.0002)]);
+  expect(store.get(locationAtom)?.timestamp).toBe(9500);
+  expect(acceptTrainLCDMovingFix.mock.calls).toEqual([['recovery-1']]);
+  expect(getLocationDeliveryDiagnostics().recent.map((r) => r.outcome)).toEqual(
+    ['accepted', 'rejectedBySpeed', 'accepted']
+  );
+});
+
+it('走行位置を先に受け取っても通常バッチ末尾の停車位置を採用する', async () => {
+  const acceptTrainLCDMovingFix = jest.fn().mockResolvedValue(undefined);
+  jest
+    .mocked(requireOptionalNativeModule)
+    .mockReturnValue({ acceptTrainLCDMovingFix });
+  const moving = fix(9000, 36, 35.0003);
+  moving.coords.speed = 15;
+  const preview = {
+    ...moving,
+    trainLCDDiagnostic: { movingFixToken: 'recovery-2' },
+  };
+  const stopped = fix(11000, 20, 35.0004);
+  stopped.coords.speed = 0;
+  handleLocationTaskBatch([fix(1000, 234)]);
+  await handleLocationTaskBatch([preview]);
+  await handleLocationTaskBatch([preview, stopped]);
+  expect(store.get(locationAtom)?.timestamp).toBe(stopped.timestamp);
+  expect(acceptTrainLCDMovingFix.mock.calls).toEqual([['recovery-2']]);
 });

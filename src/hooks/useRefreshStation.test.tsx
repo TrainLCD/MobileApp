@@ -36,7 +36,7 @@ import {
   stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
-import { setI18nConfig } from '~/translation';
+import { isJapanese, setI18nConfig, translate } from '~/translation';
 import * as etaPhaseNowModule from '~/utils/etaPhaseNow';
 import sendNotificationAsync from '~/utils/native/ios/sensitiveNotificationMoudle';
 
@@ -473,6 +473,99 @@ describe('useRefreshStation', () => {
       if (!withinRadius) fix = seedFix(35.005, 135);
       rerender({});
       expect(mockSendNotification).toHaveBeenCalledTimes(withinRadius ? 1 : 0);
+    }
+  );
+
+  it.each([
+    { speed: 14.63, latitude: 35.00117, expectedArrival: false },
+    { speed: 14.63, latitude: 35.0004, expectedArrival: true },
+    { speed: 0, latitude: 35.00117, expectedArrival: true },
+    { speed: null, latitude: 35.00117, expectedArrival: true },
+  ])(
+    '判定中の次の停車駅で、走行中は到着圏の外側で進めない ($speed, $latitude)',
+    ({ speed, latitude, expectedArrival }) => {
+      const local = createStore();
+      const line = { transportType: TransportType.Rail } as Station['line'];
+      const origin = {
+        ...mockStation,
+        id: 20,
+        groupId: 20,
+        latitude: 35.01,
+        line,
+      };
+      const target = { ...mockStation, line };
+      const stations = [origin, target];
+      local.set(stationsAtom, stations);
+      local.set(stationAtom, origin);
+      local.set(selectedBoundAtom, target);
+      local.set(selectedDirectionAtom, 'INBOUND');
+      local.set(arrivedAtom, true);
+      local.set(showImuDepartureAtom, {
+        leg: {
+          fromId: 20,
+          toId: 1,
+          etaSeconds: 95,
+          distanceM: 1100,
+          missingPairs: [],
+        },
+        stations,
+        bound: target,
+        direction: 'INBOUND',
+        etaDeparture: { observedAtMs: Date.now() - 15_000, clockMs: 0 },
+      });
+      local.set(locationAtom, {
+        timestamp: Date.now(),
+        coords: { latitude, longitude: 135, accuracy: 14.84, speed },
+      } as LocationObject);
+      mockUseAtomValue.mockImplementation((a) =>
+        a === notifyState ? { targetStationIds: [1] } : local.get(a)
+      );
+      mockUseSetAtom.mockImplementation(
+        (a) =>
+          (...args) =>
+            local.set(a, ...args)
+      );
+      jest
+        .spyOn(useNearestStationModule, 'useNearestStation')
+        .mockReturnValue(target);
+      jest
+        .spyOn(useApproachingStationModule, 'useApproachingStation')
+        .mockReturnValue(target);
+      jest
+        .spyOn(useNextStationModule, 'useNextStation')
+        .mockReturnValue(target);
+      jest
+        .spyOn(usePassedStationModule, 'usePassedStation')
+        .mockReturnValue(undefined);
+      jest
+        .spyOn(useCanGoForwardModule, 'useCanGoForward')
+        .mockReturnValue(true);
+      jest.spyOn(useThresholdModule, 'useThreshold').mockReturnValue({
+        arrivedThreshold: 200,
+        approachingThreshold: 400,
+      });
+      jest
+        .spyOn(useWrongDirectionDetectorModule, 'useWrongDirectionDetector')
+        .mockReturnValue({
+          isWrongDirection: false,
+          isLoopLineWrongDirection: false,
+        });
+      renderHook(useRefreshStation, {
+        wrapper: ({ children }) => (
+          <Provider store={local}>{children}</Provider>
+        ),
+      });
+      expect(local.get(stationAtom)).toBe(expectedArrival ? target : origin);
+      expect(local.get(arrivedAtom)).toBe(expectedArrival);
+      expect(
+        mockSendNotification.mock.calls.some(
+          ([notification]) =>
+            notification.body ===
+            translate('notificationArrived', {
+              station: (isJapanese ? target.name : target.nameRoman) ?? '',
+            })
+        )
+      ).toBe(expectedArrival);
     }
   );
 
