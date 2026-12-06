@@ -23,6 +23,7 @@ import {
 } from '~/lib/remoteTTSOverride';
 import { useAppColors } from '~/providers/AppColorsProvider';
 import {
+  barometerObservationAtom,
   imuMagneticGuidanceAtom,
   imuShadowEnabledAtom,
 } from '~/store/atoms/imuShadow';
@@ -179,6 +180,9 @@ const ExperimentalSettingsScreen: React.FC = () => {
   const [consoleLogOptIn, setConsoleLogOptIn] = useAtom(consoleLogOptInAtom);
   const [servicePatternDetectionEnabled, setServicePatternDetectionEnabled] =
     useAtom(servicePatternDetectionEnabledAtom);
+  const [barometerObservation, setBarometerObservation] = useAtom(
+    barometerObservationAtom
+  );
   const [magneticGuidance, setMagneticGuidance] = useAtom(
     imuMagneticGuidanceAtom
   );
@@ -246,6 +250,19 @@ const ExperimentalSettingsScreen: React.FC = () => {
       setConsoleLogOptIn(enabled);
     } catch (error) {
       console.error('Failed to save console log setting', error);
+      showDialog(translate('errorTitle'), translate('failedToSavePreference'));
+    }
+  };
+
+  const toggleBarometerObservation = () => {
+    try {
+      storage.set(
+        STORAGE_KEYS.IMU_BAROMETER_OBSERVATION,
+        String(!barometerObservation)
+      );
+      setBarometerObservation(!barometerObservation);
+    } catch (error) {
+      console.error('Failed to save barometer observation setting', error);
       showDialog(translate('errorTitle'), translate('failedToSavePreference'));
     }
   };
@@ -387,13 +404,22 @@ const ExperimentalSettingsScreen: React.FC = () => {
                   {translate('trainMotionDetectionDescription')}
                 </Typography>
                 {imuShadowEnabled && (
-                  <View style={styles.toggleSpacer}>
-                    <ToggleItem
-                      title={translate('magneticStopDetectionTitle')}
-                      state={magneticGuidance}
-                      onToggle={toggleMagneticGuidance}
-                    />
-                  </View>
+                  <>
+                    <View style={styles.toggleSpacer}>
+                      <ToggleItem
+                        title={translate('magneticStopDetectionTitle')}
+                        state={magneticGuidance}
+                        onToggle={toggleMagneticGuidance}
+                      />
+                    </View>
+                    <View style={styles.toggleSpacer}>
+                      <ToggleItem
+                        title={translate('barometerSensorTitle')}
+                        state={barometerObservation}
+                        onToggle={toggleBarometerObservation}
+                      />
+                    </View>
+                  </>
                 )}
               </>
             )}

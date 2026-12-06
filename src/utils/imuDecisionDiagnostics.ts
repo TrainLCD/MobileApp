@@ -1,3 +1,4 @@
+import type { BarometerEvidence } from '~/lib/barometerWindow';
 import type {
   StopScoreDiagnostic,
   StopTrialObservation,
@@ -10,6 +11,7 @@ import type { ImuTelemetryEvent } from './imuDecisionTelemetry';
 type Decision = {
   fixSpeedMps?: number | null;
   holdReason?: ImuArrivalHoldReason;
+  barometer?: BarometerEvidence;
   originId: number | null;
   targetId: number | null;
   source: 'sensor' | 'recording';

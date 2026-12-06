@@ -36,6 +36,7 @@ import type { LineDirection } from '~/models/Bound';
 import { applyImuArrivalWithReasonAtom } from '~/store/atoms/imuArrival';
 import {
   backgroundTrialHandoffAtom,
+  barometerWindowAtom,
   imuMagneticGuidanceAtom,
   imuRecordingActiveAtom,
   imuShadowEnabledAtom,
@@ -77,6 +78,7 @@ import {
 } from '~/utils/imuDecisionTelemetry';
 import { getTimetableService } from '~/utils/isPass';
 import { monotonicNow } from '~/utils/monotonicNow';
+import { FxRideBarometer } from './FxRideBarometer';
 
 const recordSensorScore = (entry: Parameters<typeof recordStopScore>[1]) =>
   recordStopScore('sensor', entry);
@@ -89,7 +91,12 @@ const observeDeparture = (sensorMs: number) => ({
 
 export const EnabledImuArrival = () => {
   const enabled = useAtomValue(imuShadowEnabledAtom);
-  return enabled ? <DevImuArrival /> : null;
+  return (
+    <>
+      <FxRideBarometer />
+      {enabled && <DevImuArrival />}
+    </>
+  );
 };
 
 export const DevImuArrival = () => {
@@ -344,6 +351,7 @@ export const DevImuArrival = () => {
     ) => {
       if (!shadowEnabled) return;
       const fix = store.get(locationAtom);
+      const barometer = store.get(barometerWindowAtom);
       const added = recordImuDecision(
         {
           originId: origin.id ?? null,
@@ -352,6 +360,10 @@ export const DevImuArrival = () => {
           sensorMs,
           phase: ride.phase,
           outcome,
+          ...(barometer &&
+            (ride.phase === 'stop' || decision) && {
+              barometer: barometer.evidence(sensorMs),
+            }),
           ...(decision && { fixSpeedMps: decision.fixSpeedMps }),
           ...(decision?.holdReason && { holdReason: decision.holdReason }),
           etaSeconds: leg.etaSeconds,
