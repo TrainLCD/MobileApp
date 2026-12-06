@@ -13,7 +13,6 @@ import { type Station, TransportType } from '~/@types/graphql';
 import { useEstimateArrivalTimesRoute } from '~/hooks/useEstimateArrivalTimesRoute';
 import { useIsAppActive } from '~/hooks/useIsAppActive';
 import { useNextStation } from '~/hooks/useNextStation';
-import { BarometerStop } from '~/lib/barometerStop';
 import {
   buildLeg,
   hasReachedImuArrivalTime,
@@ -37,7 +36,7 @@ import type { LineDirection } from '~/models/Bound';
 import { applyImuArrivalWithReasonAtom } from '~/store/atoms/imuArrival';
 import {
   backgroundTrialHandoffAtom,
-  barometerGuidanceAtom,
+  barometerWindowAtom,
   imuMagneticGuidanceAtom,
   imuRecordingActiveAtom,
   imuShadowEnabledAtom,
@@ -79,6 +78,7 @@ import {
 } from '~/utils/imuDecisionTelemetry';
 import { getTimetableService } from '~/utils/isPass';
 import { monotonicNow } from '~/utils/monotonicNow';
+import { FxRideBarometer } from './FxRideBarometer';
 
 const recordSensorScore = (entry: Parameters<typeof recordStopScore>[1]) =>
   recordStopScore('sensor', entry);
@@ -91,7 +91,12 @@ const observeDeparture = (sensorMs: number) => ({
 
 export const EnabledImuArrival = () => {
   const enabled = useAtomValue(imuShadowEnabledAtom);
-  return enabled ? <DevImuArrival /> : null;
+  return (
+    <>
+      <FxRideBarometer />
+      {enabled && <DevImuArrival />}
+    </>
+  );
 };
 
 export const DevImuArrival = () => {
@@ -116,8 +121,6 @@ export const DevImuArrival = () => {
   const bound = useAtomValue(selectedBoundAtom);
   const simulation = useAtomValue(autoModeEnabledAtom);
   const recording = useAtomValue(imuRecordingActiveAtom);
-  const barometerGuidance = useAtomValue(barometerGuidanceAtom);
-  const pressure = useRef<BarometerStop | null>(null);
   const magneticGuidance = useAtomValue(imuMagneticGuidanceAtom);
   const shadowEnabled = useAtomValue(imuShadowEnabledAtom);
   const active = useIsAppActive();
@@ -194,32 +197,6 @@ export const DevImuArrival = () => {
     origin?.line?.transportType === TransportType.Rail &&
     appTarget?.line?.transportType === TransportType.Rail &&
     (active || (tracking && supportsBackground));
-  useEffect(() => {
-    if (!enabled || !shadowEnabled || !barometerGuidance) return;
-    const detector = new BarometerStop();
-    pressure.current = detector;
-    let subscription: { remove(): void } | undefined;
-    const start = async () => {
-      const { Barometer } =
-        require('expo-sensors') as typeof import('expo-sensors');
-      if (
-        !(await Barometer.isAvailableAsync()) ||
-        pressure.current !== detector
-      )
-        return;
-      Barometer.setUpdateInterval(1000);
-      subscription = Barometer.addListener(({ timestamp, pressure: hPa }) => {
-        if (pressure.current === detector) detector.add(timestamp * 1000, hPa);
-      });
-    };
-    void start().catch(() => {
-      /* Motion guidance also works without pressure. */
-    });
-    return () => {
-      pressure.current = null;
-      subscription?.remove();
-    };
-  }, [enabled, shadowEnabled, barometerGuidance]);
   const { route, travelsInStoredOrder } = useEstimateArrivalTimesRoute({
     skip: !enabled,
   });
@@ -374,6 +351,7 @@ export const DevImuArrival = () => {
     ) => {
       if (!shadowEnabled) return;
       const fix = store.get(locationAtom);
+      const barometer = store.get(barometerWindowAtom);
       const added = recordImuDecision(
         {
           originId: origin.id ?? null,
@@ -382,6 +360,10 @@ export const DevImuArrival = () => {
           sensorMs,
           phase: ride.phase,
           outcome,
+          ...(barometer &&
+            (ride.phase === 'stop' || decision) && {
+              barometer: barometer.evidence(sensorMs),
+            }),
           ...(decision && { fixSpeedMps: decision.fixSpeedMps }),
           ...(decision?.holdReason && { holdReason: decision.holdReason }),
           etaSeconds: leg.etaSeconds,
@@ -407,13 +389,6 @@ export const DevImuArrival = () => {
         );
     };
     const applyArrival = (timeMs: number, distance = false) => {
-      // Keep the original stop time for the ETA guard while awaiting a retry.
-      if (
-        !distance &&
-        store.get(barometerGuidanceAtom) &&
-        pressure.current?.indicatesMotion(timeMs)
-      )
-        return false;
       const decision = store.set(
         applyImuArrivalWithReasonAtom,
         context,

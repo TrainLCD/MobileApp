@@ -402,3 +402,55 @@ it('uses the existing telemetry choice for magnetic variation and never backfill
     [null, null],
   ]);
 });
+
+it('drops queued barometer evidence with telemetry consent and preserves IMU evidence on older servers', async () => {
+  jest.useFakeTimers();
+  const decision = {
+    ...stop,
+    barometer: {
+      status: 'VARIABLE' as const,
+      sampleSensorMs: 18500,
+      pressureHpa: 1001.5,
+      rangeHpa: 0.2,
+    },
+  };
+  const send = jest
+    .fn()
+    .mockResolvedValueOnce({
+      status: 200,
+      json: async () => ({
+        data: null,
+        errors: [
+          {
+            message:
+              'Invalid value for argument "input.evidence", unknown field "barometer" of type "ImuDecisionEvidenceInput"',
+          },
+        ],
+      }),
+    })
+    .mockImplementation(async (_, options) => ({
+      status: 200,
+      json: async () => ({
+        data: {
+          sendImuArrivalDecision: {
+            eventId: JSON.parse(options.body).variables.input.eventId,
+          },
+        },
+      }),
+    }));
+  global.fetch = send;
+  let consent = true;
+  scheduleImuDecision(decision, {}, () => consent, 'base', 'test');
+  consent = false;
+  await jest.runAllTimersAsync();
+  expect(send).not.toHaveBeenCalled();
+  scheduleImuDecision(decision, {}, () => true, 'base', 'test');
+  await jest.runAllTimersAsync();
+  expect(send).toHaveBeenCalledTimes(2);
+  const [first, second] = send.mock.calls.map(
+    ([, options]) => JSON.parse(options.body).variables.input
+  );
+  expect(first.evidence.barometer).toEqual(decision.barometer);
+  const { barometer: _, ...evidence } = first.evidence;
+  expect(second).toEqual({ ...first, evidence });
+});

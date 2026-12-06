@@ -123,7 +123,7 @@ describe('ExperimentalSettingsScreen', () => {
 
   it('磁気の直下で気圧だけを切り替え、次回起動にも引き継ぐ', () => {
     let screen = renderWithStore();
-    const label = 'barometerStopDetectionTitle';
+    const label = 'barometerSensorTitle';
     expect(screen.queryByLabelText(label)).toBeNull();
     fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
     const labels = screen
@@ -146,7 +146,7 @@ describe('ExperimentalSettingsScreen', () => {
       true
     );
     fireEvent.press(screen.getByLabelText(label));
-    expect(storage.getString(STORAGE_KEYS.IMU_BAROMETER_GUIDANCE)).toBe(
+    expect(storage.getString(STORAGE_KEYS.IMU_BAROMETER_OBSERVATION)).toBe(
       'false'
     );
   });
