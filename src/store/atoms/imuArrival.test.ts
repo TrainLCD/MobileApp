@@ -4,6 +4,7 @@ import { type Station, StopCondition, TransportType } from '~/@types/graphql';
 import { getTimetableService } from '~/utils/isPass';
 import {
   applyImuArrivalAtom,
+  applyImuArrivalWithReasonAtom,
   holdingImuArrivalAtom,
   holdingImuProgressAtom,
 } from './imuArrival';
@@ -55,26 +56,35 @@ it('advances to the stop once and releases the stale-fix guard on the next fix',
   expect(store.get(holdingImuArrivalAtom)).toBe(false);
 });
 
-it.each(['fresh fix', 'manual correction', 'direction changed', 'simulation'])(
-  'discards the candidate for %s',
-  (reason) => {
-    const { store, ctx } = setup();
-    if (reason === 'fresh fix')
-      store.set(locationAtom, { timestamp: Date.now() } as LocationObject);
-    if (reason === 'manual correction')
-      store.set(manualStationCorrectionAtom, {
-        location: null,
-        station: ctx.origin,
-        stations: ctx.stations,
-      });
-    if (reason === 'direction changed')
-      store.set(selectedDirectionAtom, 'OUTBOUND');
-    if (reason === 'simulation') store.set(autoModeEnabledAtom, true);
-    store.set(applyImuArrivalAtom, ctx);
-    expect(store.get(stationAtom)).toBe(ctx.origin);
-    expect(store.get(arrivedAtom)).toBe(false);
-  }
-);
+it.each([
+  ['fresh fix', 'fresh-location'],
+  ['moving with fresh fix', 'moving'],
+  ['manual correction', 'manual-correction'],
+  ['direction changed', 'route-changed'],
+  ['simulation', 'auto-mode'],
+])('discards the candidate for %s', (reason, expected) => {
+  const { store, ctx } = setup();
+  if (reason === 'fresh fix')
+    store.set(locationAtom, { timestamp: Date.now() } as LocationObject);
+  if (reason === 'moving with fresh fix')
+    store.set(locationAtom, {
+      timestamp: Date.now(),
+      coords: { speed: 10 },
+    } as LocationObject);
+  if (reason === 'manual correction')
+    store.set(manualStationCorrectionAtom, {
+      location: null,
+      station: ctx.origin,
+      stations: ctx.stations,
+    });
+  if (reason === 'direction changed')
+    store.set(selectedDirectionAtom, 'OUTBOUND');
+  if (reason === 'simulation') store.set(autoModeEnabledAtom, true);
+  expect(store.set(applyImuArrivalWithReasonAtom, ctx)).toBe(expected);
+  expect(store.set(applyImuArrivalAtom, ctx)).toBe(false);
+  expect(store.get(stationAtom)).toBe(ctx.origin);
+  expect(store.get(arrivedAtom)).toBe(false);
+});
 
 it('retains departure and arrival while fresh fixes cover both stops', () => {
   const { store, ctx } = setup();

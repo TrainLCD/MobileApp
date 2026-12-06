@@ -1,6 +1,8 @@
 import type { StopTrialObservation, StopTrialPhase } from '~/lib/imuStopTrial';
+import type { ImuArrivalHoldReason } from '~/store/atoms/imuArrival';
 
 type Decision = {
+  holdReason?: ImuArrivalHoldReason;
   originId: number | null;
   targetId: number | null;
   source: 'sensor' | 'recording';

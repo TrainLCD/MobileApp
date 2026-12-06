@@ -28,7 +28,10 @@ import type {
 } from '~/lib/imuStopTrial';
 import { getTrackDistance } from '~/lib/trackDistances';
 import type { LineDirection } from '~/models/Bound';
-import { applyImuArrivalAtom } from '~/store/atoms/imuArrival';
+import {
+  applyImuArrivalWithReasonAtom,
+  type ImuArrivalHoldReason,
+} from '~/store/atoms/imuArrival';
 import {
   backgroundTrialHandoffAtom,
   imuMagneticGuidanceAtom,
@@ -317,7 +320,8 @@ export const DevImuArrival = () => {
     let observation: StopTrialObservation | null = null;
     const record = (
       outcome: Parameters<typeof recordImuDecision>[0]['outcome'],
-      sensorMs: number
+      sensorMs: number,
+      holdReason?: ImuArrivalHoldReason
     ) => {
       if (!shadowEnabled) return;
       const fix = store.get(locationAtom);
@@ -329,6 +333,7 @@ export const DevImuArrival = () => {
           sensorMs,
           phase: ride.phase,
           outcome,
+          ...(holdReason && { holdReason }),
           etaSeconds: leg.etaSeconds,
           elapsedSeconds: ride.firstDeparture
             ? (sensorMs - ride.firstDeparture.sensorMs) / 1000
@@ -346,7 +351,8 @@ export const DevImuArrival = () => {
         );
     };
     const applyArrival = (timeMs: number, distance = false) => {
-      const applied = store.set(applyImuArrivalAtom, context);
+      const reason = store.set(applyImuArrivalWithReasonAtom, context);
+      const applied = reason === null;
       record(
         distance
           ? applied
@@ -355,7 +361,8 @@ export const DevImuArrival = () => {
           : applied
             ? 'arrival-applied'
             : 'arrival-held',
-        timeMs
+        timeMs,
+        reason ?? undefined
       );
       return applied;
     };
