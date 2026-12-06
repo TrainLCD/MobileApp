@@ -43,11 +43,14 @@ test.each([true, false])(
           trial.step(sample(i), enabled);
         }
         trial.addField(25000, 20);
-        expect(trial.step(sample(250), enabled)).toMatchObject({
+        const scored = trial.step(sample(250), enabled);
+        expect(scored?.magneticSd).toBeCloseTo((12 * Math.sqrt(110)) / 21, 10);
+        expect(scored).toMatchObject({
           baseline: 'stop',
           magnetic: 'running',
           guardedRestart: enabled ? 'running' : 'stop',
           vetoEvidence: true,
+          guardedMagneticVeto: enabled ? true : null,
         });
         // After field updates cease, the same frozen score can confirm both arms.
         let last: ReturnType<ImuStopTrial['step']> = null;
@@ -56,6 +59,7 @@ test.each([true, false])(
         expect(last).toMatchObject({
           magnetic: 'stop',
           magneticSd: null,
+          guardedMagneticVeto: null,
           vetoEvidence: false,
         });
       } finally {

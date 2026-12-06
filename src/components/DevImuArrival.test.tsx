@@ -364,6 +364,7 @@ it.each([
               d.phase === 'running' &&
               d.sensorMs === 59900
           );
+          expect(distanceHeld?.[0].holdReason).toBe('fresh-location');
           expect(distanceHeld?.[1]).toBe(later);
           expect(contextFor('before-arrival-window', 5000)).toBe(early);
           expect(contextFor('arrival-held', 60000)).toBe(later);
@@ -373,6 +374,7 @@ it.each([
           expect.arrayContaining([
             expect.objectContaining({
               outcome: 'arrival-held',
+              holdReason: 'fresh-location',
               sensorMs: 60000,
               originId: 101,
               targetId: 102,
