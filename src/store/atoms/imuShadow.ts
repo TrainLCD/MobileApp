@@ -23,6 +23,10 @@ export const imuShadowEnabledAtom = atom(
   }
 );
 
+export const barometerGuidanceAtom = atomWithLazy(
+  () => storage.getString(STORAGE_KEYS.IMU_BAROMETER_GUIDANCE) === 'true'
+);
+
 export const magneticGuidancePreferenceAtom = atomWithLazy(
   () => storage.getString(STORAGE_KEYS.IMU_MAGNETIC_GUIDANCE) === 'true'
 );

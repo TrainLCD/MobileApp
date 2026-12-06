@@ -21,6 +21,7 @@ import {
 } from '~/store/atoms/imuArrival';
 import {
   backgroundTrialHandoffAtom,
+  barometerGuidanceAtom,
   imuMagneticGuidanceAtom,
   imuRecordingActiveAtom,
   imuShadowEnabledAtom,
@@ -62,6 +63,21 @@ let mockRoute: { stops: RouteStop[] } = {
   ],
 };
 let mockListener: ((data: DeviceMotionMeasurement) => void) | undefined;
+let mockPressureListener:
+  | ((v: { timestamp: number; pressure: number }) => void)
+  | undefined;
+const mockPressureRemove = jest.fn();
+const mockPressureAvailable = jest.fn(async () => true);
+jest.mock('expo-sensors', () => ({
+  Barometer: {
+    isAvailableAsync: () => mockPressureAvailable(),
+    setUpdateInterval: jest.fn(),
+    addListener: (cb: typeof mockPressureListener) => {
+      mockPressureListener = cb;
+      return { remove: mockPressureRemove };
+    },
+  },
+}));
 const mockRemove = jest.fn();
 const mockGetMotionPermission = jest.fn(async () => ({ granted: true }));
 const mockRequestMotionPermission = jest.fn(async () => ({ granted: true }));
@@ -88,6 +104,8 @@ jest.mock('~/lib/imuShadowSensor', () => ({
 }));
 
 beforeEach(() => {
+  mockPressureListener = undefined;
+  mockPressureRemove.mockClear();
   jest
     .mocked(useNextStation)
     .mockImplementation((_ignorePass, origin) =>
@@ -123,6 +141,10 @@ it.each([false, true])(
 );
 
 it.each([
+  { recording: false, hasRoute: true, pressureMode: 'steady' },
+  { recording: false, hasRoute: true, pressureMode: 'unavailable' },
+  { recording: false, hasRoute: true, pressureMode: 'disable' },
+  { recording: false, hasRoute: true, pressureMode: 'stale' },
   { recording: false, hasRoute: true },
   { recording: true, hasRoute: true },
   { recording: false, hasRoute: false },
@@ -139,6 +161,7 @@ it.each([
   'uses guarded motion in station guidance (recording=$recording, ETA route=$hasRoute)',
   async ({
     recording,
+    pressureMode,
     hasRoute,
     gap,
     heldStop,
@@ -218,6 +241,9 @@ it.each([
     mockListener = undefined;
     const store = createStore();
     store.set(imuShadowEnabledAtom, true);
+    if (pressureMode === 'unavailable')
+      mockPressureAvailable.mockResolvedValueOnce(false);
+    store.set(barometerGuidanceAtom, !!pressureMode);
     store.set(imuRecordingActiveAtom, recording);
     store.set(
       stationsAtom,
@@ -412,6 +438,30 @@ it.each([
         await send('stop', 73500);
         expect(store.get(stationAtom)).toBe(stops[1]);
         expect(new Set(step.mock.instances).size).toBe(2);
+        return;
+      }
+      if (pressureMode === 'unavailable')
+        expect(mockPressureListener).toBeUndefined();
+      if (pressureMode && pressureMode !== 'unavailable') {
+        await send('running', 37000);
+        for (let t = 22; t <= 37; t++)
+          mockPressureListener?.({
+            timestamp: t,
+            pressure: pressureMode === 'steady' ? 1000 : 1000 + t / 20,
+          });
+        await send('stop', 37500);
+        if (pressureMode === 'steady') {
+          expect(store.get(stationAtom)).toBe(stops[1]);
+          return;
+        }
+        expect(store.get(stationAtom)).toBe(stops[0]);
+        if (pressureMode === 'disable') {
+          act(() => store.set(barometerGuidanceAtom, false));
+          expect(mockPressureRemove).toHaveBeenCalled();
+          mockPressureListener?.({ timestamp: 38, pressure: 1010 });
+        }
+        await send('stop', pressureMode === 'disable' ? 37600 : 40100);
+        expect(store.get(stationAtom)).toBe(stops[1]);
         return;
       }
       await send('stop', 37500);

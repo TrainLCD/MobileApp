@@ -121,6 +121,36 @@ describe('ExperimentalSettingsScreen', () => {
     ).toBe('false');
   });
 
+  it('磁気の直下で気圧だけを切り替え、次回起動にも引き継ぐ', () => {
+    let screen = renderWithStore();
+    const label = 'barometerStopDetectionTitle';
+    expect(screen.queryByLabelText(label)).toBeNull();
+    fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
+    const labels = screen
+      .getAllByRole('switch')
+      .map((s) => s.props.accessibilityLabel);
+    expect(labels[labels.indexOf('magneticStopDetectionTitle') + 1]).toBe(
+      label
+    );
+    expect(screen.getByLabelText(label).props.accessibilityState.checked).toBe(
+      false
+    );
+    fireEvent.press(screen.getByLabelText(label));
+    expect(
+      screen.getByLabelText('magneticStopDetectionTitle').props
+        .accessibilityState.checked
+    ).toBe(false);
+    screen.unmount();
+    screen = renderWithStore();
+    expect(screen.getByLabelText(label).props.accessibilityState.checked).toBe(
+      true
+    );
+    fireEvent.press(screen.getByLabelText(label));
+    expect(storage.getString(STORAGE_KEYS.IMU_BAROMETER_GUIDANCE)).toBe(
+      'false'
+    );
+  });
+
   it('磁気併用のオン・オフを保存し、次回起動時のトグルに反映する', () => {
     jest.replaceProperty(appVariant, 'isDevApp', true);
     const label = 'magneticStopDetectionTitle';
