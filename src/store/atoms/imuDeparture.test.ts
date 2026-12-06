@@ -1,6 +1,8 @@
+import type { LocationObject } from 'expo-location';
 import { createStore } from 'jotai';
 import { type Station, StopCondition, TransportType } from '~/@types/graphql';
 import type { Leg } from '~/lib/imuShadow';
+import { locationAtom } from './gpsProgress';
 import { manualStationCorrectionAtom } from './manualStationCorrection';
 import { autoModeEnabledAtom, headerStateAtom } from './navigation';
 import stationState, {
@@ -123,3 +125,15 @@ it.each([0, 1])(
     expect(store.get(headerStateAtom)).toBe('CURRENT');
   }
 );
+
+test('a fresh stopped fix holds the platform display during an IMU departure candidate', () => {
+  const { store, ctx } = setup();
+  const now = Date.now();
+  const fix = { timestamp: now, coords: { speed: 0.4 } } as LocationObject;
+  store.set(locationAtom, fix);
+  expect(store.set(showImuDepartureAtom, ctx)).toBe(false);
+  expect(store.get(displayArrivedAtom)).toBe(true);
+  store.set(locationAtom, { ...fix, timestamp: now - 30_000 });
+  expect(store.set(showImuDepartureAtom, ctx)).toBe(true);
+  expect(store.get(displayArrivedAtom)).toBe(false);
+});

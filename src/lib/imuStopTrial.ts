@@ -30,6 +30,7 @@ export type StopTrialObservation = {
   stopProbability: number | null;
   magneticSd: number | null;
   vetoEvidence: boolean;
+  guardedMagneticVeto?: boolean | null;
 };
 
 const mean = (values: number[]) =>
@@ -131,7 +132,12 @@ class ConfirmedStop {
     return true;
   }
 
-  step(sample: MotionSample, p: number | null, veto: boolean, gapMs: number) {
+  step(
+    sample: MotionSample,
+    p: number | null,
+    veto: boolean | null,
+    gapMs: number
+  ) {
     const t = sample.timeMs;
     if (this.phase !== 'running' && this.canCheckDeparture(sample, gapMs)) {
       const { phase } = this.detector.step(sample);
@@ -141,16 +147,16 @@ class ConfirmedStop {
         this.phase = 'running';
       }
     }
-    if (p == null) return;
+    if (p == null) return null;
     if (t - this.lastScoreAt > 800) this.aboveSince = null;
     this.lastScoreAt = t;
-    if (
-      this.phase !== 'running' ||
-      p < 0.65 ||
-      (veto && this.runningSince <= t - 2000)
-    ) {
+    if (this.phase !== 'running' || p < 0.65) {
       this.aboveSince = null;
-      return;
+      return null;
+    }
+    if (veto && this.runningSince <= t - 2000) {
+      this.aboveSince = null;
+      return true;
     }
     this.aboveSince ??= t;
     if (t - this.aboveSince >= 1000) {
@@ -159,6 +165,7 @@ class ConfirmedStop {
       this.aboveSince = null;
       this.detector = departureDetector();
     }
+    return veto == null ? null : false;
   }
 }
 
@@ -274,7 +281,12 @@ export class ImuStopTrial {
     const guardedRestart = this.guardedRestart.phase;
     this.baseline.step(sample, p, false, gapMs);
     this.magnetic.step(sample, p, veto, gapMs);
-    this.guardedRestart.step(sample, p, useMagneticGuidance && veto, gapMs);
+    const guardedMagneticVeto = this.guardedRestart.step(
+      sample,
+      p,
+      useMagneticGuidance && magneticSd != null ? veto : null,
+      gapMs
+    );
     if (
       p == null &&
       baseline === this.baseline.phase &&
@@ -290,6 +302,7 @@ export class ImuStopTrial {
       stopProbability: p,
       magneticSd,
       vetoEvidence: veto,
+      guardedMagneticVeto,
     };
   }
 }

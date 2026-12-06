@@ -1,8 +1,8 @@
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { useCallback, useEffect, useRef } from 'react';
 import { holdingImuProgressAtom } from '~/store/atoms/imuArrival';
+import { stationVisitFixTimeAtom } from '~/store/atoms/stationVisitFix';
 import { etaAnchorAtom } from '../store/atoms/etaFallback';
-import { locationAtom } from '../store/atoms/location';
 import {
   arrivedAtom,
   observedStationAtom,
@@ -77,7 +77,7 @@ export const useEtaAnchor = (): void => {
     (): number | null =>
       store.get(holdingImuProgressAtom)
         ? null
-        : (store.get(locationAtom)?.timestamp ?? null),
+        : store.get(stationVisitFixTimeAtom),
     [store]
   );
 

@@ -101,3 +101,13 @@ the archive starts so a missing private key fails with a targeted error.
 Enable **Upload the archive to TestFlight** only when the selected ref is
 intended for distribution. Push-triggered Canary and Production workflows always
 upload to TestFlight.
+
+### Canary compiler cache measurements
+
+For a comparison without TestFlight delivery, dispatch the workflow with
+`publish_to_testflight=false` on the baseline and topic refs. Use matching app
+sources and the same runner label. Repeat on the topic ref after the cache save
+completes. Record the restored key, compiler hits and misses, archive duration,
+and cache transfer time. An Actions key match alone does not establish that
+the compiler reused objects. The archive log includes Xcode's build timing
+summary. Parallel tasks can overlap, so their durations do not sum to wall time.

@@ -11,6 +11,7 @@ import {
 import { nextScheduledVisit } from '~/lib/imuShadow';
 import { getAccuracyBonus } from '~/utils/accuracyBonus';
 import { getIsHoliday } from '~/utils/isHoliday';
+import { freshRailSpeed, MAX_STOP_SPEED_MPS } from '~/utils/railStopSpeed';
 import { sameStop } from '~/utils/stationVisits';
 import {
   lastGpsRecoveryAtom,
@@ -24,6 +25,7 @@ import stationState, {
   activeImuDepartureAtom,
   approachingAtom,
   arrivedAtom,
+  confirmedApproachingStationAtom,
   holdingGpsRecoveryAtom,
   type ImuLegContext,
   lastImuArrivalAtom,
@@ -311,32 +313,50 @@ export const applyGpsRecoveryAtom = atom(
   }
 );
 
-const mayUseImu = (
+export type ImuArrivalHoldReason =
+  | 'moving'
+  | 'auto-mode'
+  | 'route-changed'
+  | 'manual-correction'
+  | 'fresh-location';
+
+const getImuArrivalHoldReason = (
   get: Getter,
   ctx: ImuLegContext,
-  atMs: number,
-  departure: Departure | null
-) => {
-  const fix = get(locationAtom);
+  fixAgeMs: number | null,
+  departure: Departure | null,
+  fix: LocationObject | null,
+  speed: number | null
+): ImuArrivalHoldReason | null => {
   const correction = get(manualStationCorrectionAtom);
-  return !(
-    get(autoModeEnabledAtom) ||
+  if (speed != null && speed > MAX_STOP_SPEED_MPS) return 'moving';
+  if (get(autoModeEnabledAtom)) return 'auto-mode';
+  if (
     get(stationAtom) !== ctx.origin ||
     get(stationsAtom) !== ctx.stations ||
     get(selectedBoundAtom) !== ctx.bound ||
-    get(selectedDirectionAtom) !== ctx.direction ||
-    (correction &&
-      correction.location === fix &&
-      correction.stations === ctx.stations) ||
-    (fix &&
-      atMs - fix.timestamp <= LOCATION_TIME_INTERVAL &&
-      !coversBothStops(fix, ctx) &&
-      !(departure && get(departureFixAtom) === 'hold') &&
-      !get(holdingGpsRecoveryAtom))
-  );
+    get(selectedDirectionAtom) !== ctx.direction
+  )
+    return 'route-changed';
+  if (
+    correction &&
+    correction.location === fix &&
+    correction.stations === ctx.stations
+  )
+    return 'manual-correction';
+  if (
+    fix &&
+    fixAgeMs != null &&
+    fixAgeMs <= LOCATION_TIME_INTERVAL &&
+    !coversBothStops(fix, ctx) &&
+    !(departure && get(departureFixAtom) === 'hold') &&
+    !get(holdingGpsRecoveryAtom)
+  )
+    return 'fresh-location';
+  return null;
 };
 
-export const applyImuArrivalAtom = atom(
+export const applyImuArrivalWithReasonAtom = atom(
   null,
   (get, set, ctx: ImuLegContext) => {
     const arrivedAtMs = Date.now();
@@ -345,7 +365,24 @@ export const applyImuArrivalAtom = atom(
       departure && sameRouteStation(departure.target, ctx.target)
         ? departure
         : null;
-    if (!mayUseImu(get, ctx, arrivedAtMs, matchingDeparture)) return false;
+    const fix = get(locationAtom);
+    const fixSpeedMps = freshRailSpeed(fix, arrivedAtMs);
+    const fixAgeMs = fix ? arrivedAtMs - fix.timestamp : null;
+    const holdReason = getImuArrivalHoldReason(
+      get,
+      ctx,
+      fixAgeMs,
+      matchingDeparture,
+      fix,
+      fixSpeedMps
+    );
+    const decision = {
+      holdReason,
+      fixSpeedMps,
+      fixAgeMs,
+      fixAccuracy: fix?.coords?.accuracy ?? null,
+    };
+    if (holdReason) return decision;
     set(lastGpsRecoveryAtom, null);
     set(lastImuArrivalAtom, {
       ...ctx,
@@ -356,8 +393,15 @@ export const applyImuArrivalAtom = atom(
     set(observeStationVisitAtom, ctx.target, arrivedAtMs, 'imu');
     set(stationAtom, ctx.target);
     set(approachingAtom, false);
+    set(confirmedApproachingStationAtom, null);
     set(arrivedAtom, true);
     set(stationForHeaderAtom, ctx.target);
-    return true;
+    return decision;
   }
+);
+
+export const applyImuArrivalAtom = atom(
+  null,
+  (_get, set, ctx: ImuLegContext) =>
+    set(applyImuArrivalWithReasonAtom, ctx).holdReason === null
 );

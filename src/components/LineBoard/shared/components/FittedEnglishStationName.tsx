@@ -15,8 +15,7 @@ const metroWidth = getHorizontalStationNameWidth(
   HORIZONTAL_STATION_NAME_MAX_CHARS
 );
 
-type Fit = { width: number; scale: number };
-const fittedLabels = new Map<string, Fit>();
+const fittedLabels = new Map<string, number>();
 // Keep recent boards without retaining every station visited during a long ride.
 const maxCachedLabels = 64;
 
@@ -44,24 +43,24 @@ const DiagonalLabel = ({
     Math.max(1, Math.floor(available / Math.sin(angle)))
   );
   const cached = fittedLabels.get(cacheKey);
-  const [width, setWidth] = useState(cached?.width ?? initialWidth);
-  // Publish the label only once its wrapping width and scale are final.
-  const [scale, setScale] = useState<number | null>(cached?.scale ?? null);
+  const [width, setWidth] = useState(cached ?? initialWidth);
+  // Reveal the label once its wrapping width is final.
+  const [ready, setReady] = useState(cached !== undefined);
   const search = useRef({
     seen: new Set<number>(),
-    best: { width: initialWidth, scale: 0 },
+    best: { width: initialWidth, score: 0 },
     cursor: Math.floor(maxWidth),
-    done: !!cached,
+    done: cached !== undefined,
   });
-  const finish = (fit: Fit) => {
+  const finish = (finalWidth: number) => {
     search.current.done = true;
-    fittedLabels.set(cacheKey, fit);
+    fittedLabels.set(cacheKey, finalWidth);
     if (fittedLabels.size > maxCachedLabels) {
       const oldest = fittedLabels.keys().next();
       if (!oldest.done) fittedLabels.delete(oldest.value);
     }
-    setWidth(fit.width);
-    setScale(fit.scale);
+    setWidth(finalWidth);
+    setReady(true);
   };
   const onTextLayout: TextProps['onTextLayout'] = ({
     nativeEvent: { lines },
@@ -91,10 +90,11 @@ const DiagonalLabel = ({
       overhang > 0 ? leftSpace / overhang : 1
     );
     if (fit === 1) {
-      finish({ width, scale: 1 });
+      finish(width);
       return;
     }
-    if (fit > state.best.scale) state.best = { width, scale: fit };
+    // Use the least overflowing width when none fit at the design font size.
+    if (fit > state.best.score) state.best = { width, score: fit };
 
     // Try the measured height limit first. Wrapping can change non-monotonically:
     // after a missed estimate, visit every unmeasured integer width.
@@ -119,12 +119,12 @@ const DiagonalLabel = ({
       setWidth(state.cursor);
       return;
     }
-    finish(state.best);
+    finish(state.best.width);
   };
   return (
     <Typography
       key={width}
-      onTextLayout={scale === null ? onTextLayout : undefined}
+      onTextLayout={ready ? undefined : onTextLayout}
       style={[
         styles.stationNameHorizontal,
         styles.englishStationNameSpacing,
@@ -133,8 +133,8 @@ const DiagonalLabel = ({
           position: 'absolute',
           bottom: 0,
           left,
-          opacity: scale === null ? 0 : 1,
-          transform: [{ rotate: '-55deg' }, { scale: scale ?? 1 }],
+          opacity: ready ? 1 : 0,
+          transform: [{ rotate: '-55deg' }],
           transformOrigin: 'left bottom',
           width,
         },
