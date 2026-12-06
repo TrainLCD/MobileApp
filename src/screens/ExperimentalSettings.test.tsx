@@ -8,19 +8,37 @@ import {
   resetRemoteTTSOverrideForTests,
 } from '~/lib/remoteTTSOverride';
 import { storage } from '~/lib/storage';
+import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
+import { consoleLogOptInAtom } from '~/store/atoms/telemetry';
 import tuningState from '~/store/atoms/tuning';
 import {
+  completePresentedDialogDismissal,
+  dismissPresentedDialog,
   getDialogPresentationSnapshot,
   resetDialogPresentationForTests,
 } from '~/utils/dialogPresentation';
 import * as appVariant from '~/utils/isDevApp';
+import * as telemetryConfig from '~/utils/telemetryConfig';
 import ExperimentalSettingsScreen from './ExperimentalSettings';
 
 jest.mock('@react-navigation/native', () => ({
+  useFocusEffect: (effect: () => void) =>
+    require('react').useEffect(effect, [effect]),
   useNavigation: () => ({
     goBack: jest.fn(),
   }),
+}));
+
+let mockIsClip = false;
+
+jest.mock('react-native-app-clip', () => ({
+  isClip: () => mockIsClip,
+}));
+
+jest.mock('~/utils/telemetryConfig', () => ({
+  __esModule: true,
+  isTelemetryEnabledByBuild: true,
 }));
 
 jest.mock('~/components/FooterTabBar', () => () => null);
@@ -30,6 +48,7 @@ jest.mock('~/components/SettingsHeader', () => ({
 jest.mock('~/components/Button', () => () => null);
 jest.mock('~/translation', () => ({
   translate: (key: string) => key,
+  isJapanese: false,
 }));
 
 const renderWithStore = (
@@ -49,11 +68,15 @@ const renderWithStore = (
     </Provider>
   );
 
-  return { ...screen, store };
+  const notice = getDialogPresentationSnapshot().request;
+  dismissPresentedDialog(0);
+  completePresentedDialogDismissal();
+  return { ...screen, store, notice };
 };
 
 describe('ExperimentalSettingsScreen', () => {
   afterEach(() => {
+    mockIsClip = false;
     jest.clearAllMocks();
     // アサーション失敗で個別のmockRestoreに到達しなくても、
     // spyOnした実装が後続テストへ漏れないようここで一括復元する
@@ -62,10 +85,20 @@ describe('ExperimentalSettingsScreen', () => {
     resetRemoteTTSOverrideForTests();
   });
 
-  it('種別違いの検知設定を通常版に表示しない', () => {
-    expect(
-      renderWithStore().queryByLabelText('servicePatternDetectionTitle')
-    ).toBeNull();
+  it('本番で注意を表示し、テレメトリ関連以外の設定を開放する', () => {
+    jest.replaceProperty(appVariant, 'isDevApp', false);
+    const { notice, getByLabelText, queryByLabelText } = renderWithStore(true);
+    expect(notice?.message).toBe('experimentalSettingsWarning');
+    for (const label of [
+      'untouchableModeTitle',
+      'servicePatternDetectionTitle',
+      'trainMotionDetectionTitle',
+      'remoteTTSOverrideAuto',
+    ]) {
+      expect(getByLabelText(label)).toBeTruthy();
+    }
+    expect(queryByLabelText('optInTelemetryTitle')).toBeNull();
+    expect(queryByLabelText('consoleLogTelemetryTitle')).toBeNull();
   });
 
   it('カナリア版で種別違いの検知を明示的に有効化し、オフに戻せる', () => {
@@ -87,6 +120,95 @@ describe('ExperimentalSettingsScreen', () => {
     ).toBe('false');
   });
 
+  it('磁気併用のオン・オフを保存し、次回起動時のトグルに反映する', () => {
+    jest.replaceProperty(appVariant, 'isDevApp', true);
+    const label = 'magneticStopDetectionTitle';
+    let screen = renderWithStore();
+    expect(screen.queryByLabelText(label)).toBeNull();
+    fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
+    for (const enabled of [true, false]) {
+      fireEvent.press(screen.getByLabelText(label));
+      expect(storage.getString(STORAGE_KEYS.IMU_MAGNETIC_GUIDANCE)).toBe(
+        String(enabled)
+      );
+      fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
+      expect(screen.queryByLabelText(label)).toBeNull();
+      screen.unmount();
+      screen = renderWithStore();
+      expect(screen.queryByLabelText(label)).toBeNull();
+      fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
+      expect(
+        screen.getByLabelText(label).props.accessibilityState.checked
+      ).toBe(enabled);
+    }
+    fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
+  });
+
+  it('開発版で設定したセンサーで列車の発車・停車を検出のオン・オフを次回起動時にも反映する', () => {
+    jest.replaceProperty(appVariant, 'isDevApp', true);
+    const { getByLabelText, store } = renderWithStore();
+    const toggle = () => getByLabelText('trainMotionDetectionTitle');
+
+    expect(store.get(imuShadowEnabledAtom)).toBe(false);
+    expect(toggle().props.accessibilityState.checked).toBe(false);
+    fireEvent.press(toggle());
+    expect(store.get(imuShadowEnabledAtom)).toBe(true);
+    expect(toggle().props.accessibilityState.checked).toBe(true);
+    expect(createStore().get(imuShadowEnabledAtom)).toBe(true);
+    fireEvent.press(toggle());
+    expect(store.get(imuShadowEnabledAtom)).toBe(false);
+    expect(createStore().get(imuShadowEnabledAtom)).toBe(false);
+  });
+
+  it('旧設定で磁気併用だけがオンならセンサー案内を開始しない', () => {
+    storage.set(STORAGE_KEYS.IMU_MAGNETIC_GUIDANCE, 'true');
+    const screen = renderWithStore();
+    expect(screen.store.get(imuShadowEnabledAtom)).toBe(false);
+    expect(screen.queryByLabelText('magneticStopDetectionTitle')).toBeNull();
+    fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
+    expect(
+      screen.getByLabelText('magneticStopDetectionTitle').props
+        .accessibilityState.checked
+    ).toBe(true);
+  });
+
+  it('旧IMUシャドーモードのオンを更新後の案内に引き継ぐ', () => {
+    storage.set('@TrainLCD:imuShadowEnabled', 'true');
+    const { getByLabelText, store } = renderWithStore();
+    expect(store.get(imuShadowEnabledAtom)).toBe(true);
+    expect(
+      getByLabelText('trainMotionDetectionTitle').props.accessibilityState
+        .checked
+    ).toBe(true);
+  });
+
+  it('センサーで列車の発車・停車を検出の保存に失敗すると以前の設定を維持する', () => {
+    jest.replaceProperty(appVariant, 'isDevApp', true);
+    storage.set(STORAGE_KEYS.IMU_SHADOW_ENABLED, 'true');
+    const { getByLabelText, store } = renderWithStore();
+    jest.spyOn(storage, 'set').mockImplementationOnce(() => {
+      throw new Error('storage unavailable');
+    });
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    fireEvent.press(getByLabelText('trainMotionDetectionTitle'));
+
+    expect(store.get(imuShadowEnabledAtom)).toBe(true);
+    expect(createStore().get(imuShadowEnabledAtom)).toBe(true);
+    expect(getDialogPresentationSnapshot().request?.message).toBe(
+      'failedToSavePreference'
+    );
+  });
+
+  it('App Clipでセンサーで列車の発車・停車を検出と系統検知を表示しない', () => {
+    jest.replaceProperty(appVariant, 'isDevApp', true);
+    mockIsClip = true;
+    const { queryByLabelText, queryByText } = renderWithStore();
+    expect(queryByLabelText('trainMotionDetectionTitle')).toBeNull();
+    expect(queryByLabelText('servicePatternDetectionTitle')).toBeNull();
+    expect(queryByText('servicePatternDetectionDescription')).toBeNull();
+  });
+
   it('ポートレートモードのトグルは外観設定へ移設され表示されない', () => {
     const { queryByLabelText } = renderWithStore();
 
@@ -106,6 +228,44 @@ describe('ExperimentalSettingsScreen', () => {
 
     expect(store.get(tuningState).telemetryEnabled).toBe(true);
     expect(storage.getString(STORAGE_KEYS.TELEMETRY_ENABLED)).toBe('true');
+  });
+
+  it('ビルドでテレメトリが無効ならユーザー設定がオンでもログ送信の項目を表示しない', () => {
+    jest.replaceProperty(telemetryConfig, 'isTelemetryEnabledByBuild', false);
+    const screen = renderWithStore(true);
+
+    expect(screen.queryByLabelText('consoleLogTelemetryTitle')).toBeNull();
+    expect(screen.queryByText('consoleLogTelemetryDescription')).toBeNull();
+  });
+
+  it('既存のテレメトリ設定からログ送信に同意したとみなさず、保存した選択を次回も使う', () => {
+    storage.remove(STORAGE_KEYS.CONSOLE_LOGS_ENABLED);
+    storage.set(STORAGE_KEYS.TELEMETRY_ENABLED, 'true');
+    const screen = renderWithStore(true);
+    const toggle = () => screen.getByLabelText('consoleLogTelemetryTitle');
+    expect(screen.getByText('consoleLogTelemetryDescription')).toBeTruthy();
+    expect(toggle().props.accessibilityState.checked).toBe(false);
+    fireEvent.press(toggle());
+    expect(createStore().get(consoleLogOptInAtom)).toBe(true);
+    fireEvent.press(toggle());
+    expect(createStore().get(consoleLogOptInAtom)).toBe(false);
+    expect(screen.store.get(tuningState).telemetryEnabled).toBe(true);
+    fireEvent.press(screen.getByLabelText('optInTelemetryTitle'));
+    expect(screen.queryByLabelText('consoleLogTelemetryTitle')).toBeNull();
+  });
+
+  it('ログ送信の同意を保存できなければオフのままにする', () => {
+    storage.remove(STORAGE_KEYS.CONSOLE_LOGS_ENABLED);
+    const screen = renderWithStore(true);
+    jest.spyOn(storage, 'set').mockImplementationOnce(() => {
+      throw new Error('storage unavailable');
+    });
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    fireEvent.press(screen.getByLabelText('consoleLogTelemetryTitle'));
+    expect(screen.store.get(consoleLogOptInAtom)).toBe(false);
+    expect(getDialogPresentationSnapshot().request?.message).toBe(
+      'failedToSavePreference'
+    );
   });
 
   it('テレメトリをOFFにするとatomとストレージへ保存される', () => {

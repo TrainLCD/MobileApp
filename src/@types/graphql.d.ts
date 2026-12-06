@@ -3130,6 +3130,7 @@ export type GetLineStationsQuery = {
 
 export type GetStationSearchCandidatesQueryVariables = Exact<{
   name: string;
+  transportType: TransportType | null | undefined;
 }>;
 
 export type GetStationSearchCandidatesQuery = {
@@ -7160,6 +7161,7 @@ export type GetTrainRouteQuery = {
           station:
             | {
                 __typename: 'StationNested';
+                groupId: number | null | undefined;
                 trackDistanceFromPrevious: number | null | undefined;
               }
             | null
@@ -7222,6 +7224,7 @@ export type GetEstimatedTrainRouteQuery = {
           station:
             | {
                 __typename: 'StationNested';
+                groupId: number | null | undefined;
                 trackDistanceFromPrevious: number | null | undefined;
               }
             | null

@@ -1,5 +1,6 @@
 import uniqBy from 'lodash/uniqBy';
 import type { Line, Station, StationNested, TrainType } from '~/@types/graphql';
+import { translate } from '~/translation';
 import { isTransferRouteTrainType } from './routeSearch';
 
 /**
@@ -101,7 +102,8 @@ export const getViaLines = (
  */
 export const formatLineNames = (lines: Line[], ja: boolean): string => {
   const names = (l: Line) => (ja ? l.nameShort : l.nameRoman);
-  const sep = ja ? ' ' : ', ';
+  const locale = ja ? 'ja' : 'en';
+  const sep = translate('viaLineSeparator', { locale });
 
   // 全路線が同一会社ならグルーピングせず個別表示
   const allSameCompany =
@@ -142,7 +144,7 @@ export const formatLineNames = (lines: Line[], ja: boolean): string => {
             .filter(Boolean)
             .join(sep);
         }
-        return ja ? `${companyName}線` : `${companyName} Line`;
+        return translate('companyLine', { locale, company: companyName });
       }
       return names(group[0]);
     })
@@ -187,6 +189,7 @@ export const buildTrainTypeRow = (
   destination: Station | null | undefined,
   ja: boolean
 ): TrainTypeRow => {
+  const locale = ja ? 'ja' : 'en';
   const transfer = isTransferRouteTrainType(trainType);
   // Synthetic transfer lines already follow the rides; repeated line IDs may
   // carry different services and must remain in the display and search text.
@@ -238,11 +241,12 @@ export const buildTrainTypeRow = (
 
   const subtitle =
     !transfer && isSingleGroup
-      ? ja
-        ? `${formatLineNames(viaLines, ja)}${viaLines.length ? ' 直通' : ''}`
-        : viaLines.length
-          ? `Via ${formatLineNames(viaLines, ja)}`
-          : ''
+      ? viaLines.length
+        ? translate('viaThroughLines', {
+            locale,
+            lines: formatLineNames(viaLines, ja),
+          })
+        : ''
       : groupedViaLines
           .map((group) => {
             // Transfer subtitles describe the ride sequence, so company
@@ -251,7 +255,7 @@ export const buildTrainTypeRow = (
               ? group
                   .map((line) => (ja ? line.nameShort : line.nameRoman))
                   .filter(Boolean)
-                  .join(ja ? ' ' : ', ')
+                  .join(translate('viaLineSeparator', { locale }))
               : formatLineNames(group, ja);
             const typeName = ja
               ? (group[0]?.trainType?.name ?? '')

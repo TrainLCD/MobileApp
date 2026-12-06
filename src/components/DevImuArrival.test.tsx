@@ -1,0 +1,1068 @@
+import { act, render } from '@testing-library/react-native';
+import type { LocationObject } from 'expo-location';
+import type { DeviceMotionMeasurement } from 'expo-sensors';
+import { createStore, Provider } from 'jotai';
+import { AppState, DeviceEventEmitter } from 'react-native';
+import {
+  LineType,
+  type Station,
+  StopCondition,
+  TransportType,
+} from '~/@types/graphql';
+import { useNextStation } from '~/hooks/useNextStation';
+import { ImuShadowEstimator, type RouteStop } from '~/lib/imuShadow';
+import * as recordingStore from '~/lib/imuShadowRecording';
+import { ImuStopTrial, type StopTrialPhase } from '~/lib/imuStopTrial';
+import * as trackDistances from '~/lib/trackDistances';
+import {
+  holdingImuArrivalAtom,
+  holdingImuProgressAtom,
+} from '~/store/atoms/imuArrival';
+import {
+  backgroundTrialHandoffAtom,
+  imuMagneticGuidanceAtom,
+  imuRecordingActiveAtom,
+  imuShadowEnabledAtom,
+  recordedRidePhaseAtom,
+} from '~/store/atoms/imuShadow';
+import {
+  backgroundLocationTrackingAtom,
+  locationAtom,
+} from '~/store/atoms/location';
+import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
+import { stationForHeaderAtom } from '~/store/atoms/navigation';
+import stationState, {
+  activeImuDepartureAtom,
+  arrivedAtom,
+  displayApproachingAtom,
+  displayArrivedAtom,
+  imuEtaTargetAtom,
+  selectedBoundAtom,
+  selectedDirectionAtom,
+  stationAtom,
+  stationsAtom,
+} from '~/store/atoms/station';
+import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
+import * as imuTelemetry from '~/utils/imuDecisionTelemetry';
+import * as appVariant from '~/utils/isDevApp';
+import { createStation, createStationNumber } from '~/utils/test/factories';
+import { EnabledImuArrival } from './DevImuArrival';
+
+let mockTarget = { id: 2, line: { lineType: LineType.Subway } } as Station;
+let mockNextByOrigin: Map<number, Station> | null = null;
+let mockHasRoute = true;
+let mockTravelsInStoredOrder = true;
+let mockRoute: { stops: RouteStop[] } = {
+  stops: [
+    { stationId: 1, stopsHere: true },
+    { stationId: 2, stopsHere: true },
+  ],
+};
+let mockListener: ((data: DeviceMotionMeasurement) => void) | undefined;
+const mockRemove = jest.fn();
+const mockGetMotionPermission = jest.fn(async () => ({ granted: true }));
+const mockRequestMotionPermission = jest.fn(async () => ({ granted: true }));
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
+jest.mock('~/hooks/useNextStation', () => ({ useNextStation: jest.fn() }));
+jest.mock('~/hooks/useEstimateArrivalTimesRoute', () => ({
+  useEstimateArrivalTimesRoute: () => ({
+    route: mockHasRoute ? mockRoute : null,
+    travelsInStoredOrder: mockTravelsInStoredOrder,
+  }),
+}));
+jest.mock('~/lib/imuShadowSensor', () => ({
+  ...jest.requireActual('~/lib/imuShadowSensor'),
+  loadImuShadowSensor: async () => ({
+    getPermissionsAsync: mockGetMotionPermission,
+    isAvailableAsync: async () => true,
+    requestPermissionsAsync: mockRequestMotionPermission,
+    setUpdateInterval: jest.fn(),
+    addListener: (listener: typeof mockListener) => {
+      mockListener = listener;
+      return { remove: mockRemove };
+    },
+  }),
+}));
+
+beforeEach(() => {
+  jest
+    .mocked(useNextStation)
+    .mockImplementation((_ignorePass, origin) =>
+      mockNextByOrigin ? mockNextByOrigin.get(origin?.id ?? -1) : mockTarget
+    );
+  mockNextByOrigin = null;
+  mockHasRoute = true;
+  mockTravelsInStoredOrder = true;
+  jest
+    .spyOn(AppState, 'addEventListener')
+    .mockImplementation((event, listener) =>
+      DeviceEventEmitter.addListener(event, listener)
+    );
+});
+
+it.each([false, true])(
+  'mounts ride motion effects only after opt-in (canary: %s)',
+  (canary) => {
+    jest.replaceProperty(appVariant, 'isCanaryApp', canary);
+    const store = createStore();
+    store.set(imuShadowEnabledAtom, false);
+    store.set(imuMagneticGuidanceAtom, true);
+    jest.mocked(useNextStation).mockClear();
+    render(
+      <Provider store={store}>
+        <EnabledImuArrival />
+      </Provider>
+    );
+    expect(useNextStation).not.toHaveBeenCalled();
+    act(() => store.set(imuShadowEnabledAtom, true));
+    expect(useNextStation).toHaveBeenCalled();
+  }
+);
+
+it.each([
+  { recording: false, hasRoute: true },
+  { recording: true, hasRoute: true },
+  { recording: false, hasRoute: false },
+  { recording: true, hasRoute: false },
+  { recording: false, hasRoute: true, gap: true },
+  { recording: false, hasRoute: true, viaPass: true },
+  { recording: true, hasRoute: true, outgoingOnly: true },
+  { recording: false, hasRoute: true, toyama: true },
+  { recording: false, hasRoute: true, refreshFollowing: true },
+  { recording: false, hasRoute: true, repeatedTarget: true },
+  { recording: false, hasRoute: true, heldStop: true },
+  { recording: true, hasRoute: true, heldStop: true },
+])(
+  'uses guarded motion in station guidance (recording=$recording, ETA route=$hasRoute)',
+  async ({
+    recording,
+    hasRoute,
+    gap,
+    heldStop,
+    viaPass,
+    repeatedTarget,
+    outgoingOnly,
+    toyama,
+    refreshFollowing,
+  }) => {
+    if (toyama)
+      jest
+        .mocked(useNextStation)
+        .mockImplementation(
+          jest.requireActual('~/hooks/useNextStation').useNextStation
+        );
+    const stops = toyama
+      ? [9942211, 9942214, 9942212].map((id, i) =>
+          createStation(id, {
+            name: ['電鉄富山駅・エスタ前', '富山駅', '新富町'][i],
+            groupId: i < 2 ? 100916 : 9941314,
+            line: { id: 99422, transportType: TransportType.Rail },
+            stationNumbers: [createStationNumber('C', String(14 + i))],
+          })
+        )
+      : [101, 102, 103].map(
+          (id) =>
+            ({ id, line: { transportType: TransportType.Rail } }) as Station
+        );
+    mockNextByOrigin = new Map([
+      [101, stops[1]],
+      [102, stops[2]],
+    ]);
+    mockHasRoute = hasRoute;
+    mockTravelsInStoredOrder = !repeatedTarget;
+    const previousStops = mockRoute.stops;
+    mockRoute.stops = stops.map((s, i) => ({
+      stationId: s.id,
+      stationGroupId: s.groupId,
+      stopsHere: true,
+      cumulativeMinutes: i,
+      departureCumulativeMinutes: i,
+    }));
+    let storeStations = stops;
+    if (outgoingOnly) {
+      const incoming = { ...stops[1], id: 105, groupId: 102 };
+      stops[1].groupId = 102;
+      mockRoute.stops[1].stationGroupId = 102;
+      mockRoute.stops.splice(1, 0, {
+        stationId: 105,
+        stationGroupId: 102,
+        stopsHere: false,
+        cumulativeMinutes: 1,
+      });
+      mockNextByOrigin.set(101, incoming);
+      // Keep the fixture's three served stops while adding the app's incoming alias.
+      storeStations = [stops[0], incoming, ...stops.slice(1)];
+    }
+    const laterTarget = {
+      ...stops[1],
+      stopCondition: StopCondition.PartialStop,
+    };
+    if (repeatedTarget)
+      mockRoute.stops.push({
+        stationId: laterTarget.id,
+        stopsHere: true,
+        cumulativeMinutes: 3,
+      });
+    const pass = { ...stops[0], id: 104, stopCondition: StopCondition.Not };
+    if (viaPass) {
+      mockRoute.stops.splice(1, 0, {
+        stationId: pass.id,
+        stopsHere: true,
+        cumulativeMinutes: 0.5,
+        departureCumulativeMinutes: 0.5,
+      });
+    }
+    mockListener = undefined;
+    const store = createStore();
+    store.set(imuShadowEnabledAtom, true);
+    store.set(imuRecordingActiveAtom, recording);
+    store.set(
+      stationsAtom,
+      repeatedTarget
+        ? [laterTarget, ...stops.slice().reverse()]
+        : viaPass
+          ? [stops[0], pass, ...stops.slice(1)]
+          : storeStations
+    );
+    store.set(stationAtom, stops[0]);
+    store.set(selectedBoundAtom, stops[2]);
+    store.set(selectedDirectionAtom, repeatedTarget ? 'OUTBOUND' : 'INBOUND');
+    if (recording)
+      store.set(recordedRidePhaseAtom, { phase: 'running', timeMs: 1000 });
+    const previous = AppState.currentState;
+    AppState.currentState = 'active';
+    let phase: StopTrialPhase = 'waiting';
+    const step = jest
+      .spyOn(ImuStopTrial.prototype, 'step')
+      .mockImplementation((sample) => ({
+        timeMs: sample.timeMs,
+        guardedRestart: phase,
+        baseline: 'waiting',
+        magnetic: 'waiting',
+        stopProbability: null,
+        magneticSd: null,
+        vetoEvidence: false,
+      }));
+    let lastTimeMs = 800;
+    const send = async (next: StopTrialPhase, timeMs: number) => {
+      await act(async () => {
+        if (recording) {
+          store.set(recordedRidePhaseAtom, { phase: next, timeMs });
+        } else {
+          for (let t = lastTimeMs + 100; t <= timeMs; t += 100) {
+            if (t === timeMs) phase = next;
+            const timestamp = t / 1000;
+            mockListener?.({
+              acceleration: { x: 0, y: 0, z: 0, timestamp },
+              accelerationIncludingGravity: { x: 0, y: 0, z: 9.81, timestamp },
+              rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp },
+            } as DeviceMotionMeasurement);
+          }
+        }
+        lastTimeMs = timeMs;
+      });
+    };
+    if (heldStop && !recording) {
+      jest.spyOn(trackDistances, 'getTrackDistance').mockReturnValue(300);
+      const stepDistance = ImuShadowEstimator.prototype.step;
+      jest
+        .spyOn(ImuShadowEstimator.prototype, 'step')
+        .mockImplementation(function (
+          this: ImuShadowEstimator,
+          sample,
+          receivedAt
+        ) {
+          return {
+            ...stepDistance.call(this, sample, receivedAt),
+            arrivalCandidate: sample.timeMs === 59900,
+          };
+        });
+    }
+    const view = render(
+      <Provider store={store}>
+        <EnabledImuArrival />
+      </Provider>
+    );
+    try {
+      await act(async () => {});
+      if (recording) expect(mockListener).toBeUndefined();
+      else expect(mockListener).toBeDefined();
+      if (!recording) {
+        await send('stop', 900);
+        expect(store.get(stationAtom)).toBe(stops[0]);
+        await send('running', 1000);
+      }
+      expect(store.get(displayArrivedAtom)).toBe(false);
+      if (refreshFollowing) {
+        const previousDeparture = store.get(activeImuDepartureAtom);
+        expect(previousDeparture?.etaDeparture).toBeDefined();
+        mockRoute = {
+          stops: mockRoute.stops.map((row, i) =>
+            i === 2
+              ? { ...row, cumulativeMinutes: 6, departureCumulativeMinutes: 6 }
+              : row
+          ),
+        };
+        view.rerender(
+          <Provider store={store}>
+            <EnabledImuArrival />
+          </Provider>
+        );
+        const refreshed = store.get(activeImuDepartureAtom);
+        expect(refreshed?.etaRoute?.stops).toBe(mockRoute.stops);
+        expect(refreshed?.etaDeparture).toBe(previousDeparture?.etaDeparture);
+        return;
+      }
+      if (outgoingOnly)
+        expect(store.get(activeImuDepartureAtom)?.target).toBe(stops[1]);
+      if (repeatedTarget) {
+        expect(store.get(activeImuDepartureAtom)?.target).toBe(stops[1]);
+        return;
+      }
+      const telemetry = jest.spyOn(imuTelemetry, 'scheduleImuDecision');
+      await send('stop', 5000);
+      expect(store.get(stationAtom)).toBe(stops[0]);
+      expect(view.toJSON()).toBeNull();
+      if (heldStop) {
+        // An early signal stop cannot become a station arrival by lasting longer.
+        await send('stop', 37000);
+        expect(store.get(stationAtom)).toBe(stops[0]);
+        await send('running', 38000);
+        const fixTime = Date.now() + 1;
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(fixTime);
+        store.set(locationAtom, {
+          timestamp: fixTime,
+          coords: { accuracy: 15, latitude: 35, longitude: 139 },
+        } as LocationObject);
+        await send('stop', 60000);
+        expect(store.get(stationAtom)).toBe(stops[0]);
+        clock.mockReturnValue(fixTime + 10001);
+        await act(async () => store.set(stationsAtom, [...stops]));
+        expect(store.get(stationAtom)).toBe(stops[0]);
+        if (recording) {
+          await send('stop', 60000);
+          await send('stop', 59900);
+          expect(store.get(stationAtom)).toBe(stops[0]);
+        }
+        await send('stop', 70500);
+        if (!recording) {
+          const events = telemetry.mock.calls.filter(
+            ([decision]) => decision.phase === 'stop'
+          );
+          const contextFor = (outcome: string, time: number) =>
+            events.find(
+              ([d]) => d.outcome === outcome && d.sensorMs === time
+            )?.[1];
+          const early = contextFor('phase', 5000);
+          const later = contextFor('phase', 60000);
+          expect(early).toBeDefined();
+          expect(later).toBeDefined();
+          expect(later).not.toBe(early);
+          const distanceHeld = telemetry.mock.calls.find(
+            ([d]) =>
+              d.outcome === 'distance-arrival-held' &&
+              d.phase === 'running' &&
+              d.sensorMs === 59900
+          );
+          expect(distanceHeld?.[1]).toBe(later);
+          expect(contextFor('before-arrival-window', 5000)).toBe(early);
+          expect(contextFor('arrival-held', 60000)).toBe(later);
+          expect(contextFor('arrival-applied', 60100)).toBe(later);
+        }
+        expect(getImuDecisionDiagnostics().recent).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              outcome: 'arrival-held',
+              sensorMs: 60000,
+              originId: 101,
+              targetId: 102,
+            }),
+            expect.objectContaining({
+              outcome: 'arrival-applied',
+              sensorMs: recording ? 70500 : 60100,
+              originId: 101,
+              targetId: 102,
+              source: recording ? 'recording' : 'sensor',
+            }),
+          ])
+        );
+        expect(store.get(stationForHeaderAtom)).toBe(stops[1]);
+        expect(store.get(displayArrivedAtom)).toBe(true);
+        await send('stop', 75000);
+        expect(store.get(stationAtom)).toBe(stops[1]);
+        return;
+      }
+      await send('running', 6000);
+      if (gap) {
+        act(() => store.set(arrivedAtom, false));
+        lastTimeMs = 37000;
+        await send('stop', 37100);
+        expect(step.mock.lastCall?.[0].timeMs).toBe(37100);
+        expect(store.get(stationAtom)).toBe(stops[0]);
+        expect(view.toJSON()).toBeNull();
+        const listenerBeforeRefresh = mockListener;
+        await act(async () => store.set(stationsAtom, [...stops]));
+        expect(mockListener).not.toBe(listenerBeforeRefresh);
+        await send('running', 37200);
+        await send('stop', 73500);
+        expect(store.get(stationAtom)).toBe(stops[1]);
+        expect(new Set(step.mock.instances).size).toBe(2);
+        return;
+      }
+      await send('stop', 37500);
+      if (!hasRoute) {
+        expect(store.get(stationAtom)).toBe(stops[0]);
+        expect(view.toJSON()).toBeNull();
+        act(() =>
+          store.set(locationAtom, { timestamp: Date.now() } as LocationObject)
+        );
+        expect(store.get(stationAtom)).toBe(stops[0]);
+        return;
+      }
+      expect(store.get(stationAtom)).toBe(stops[1]);
+      expect(store.get(stationForHeaderAtom)).toBe(stops[1]);
+      await send('stop', 37600);
+      expect(store.get(displayArrivedAtom)).toBe(true);
+      await send('running', 38000);
+      expect(store.get(displayArrivedAtom)).toBe(false);
+      await send('stop', 75000);
+      expect(store.get(stationAtom)).toBe(stops[2]);
+      expect(store.get(stationForHeaderAtom)).toBe(stops[2]);
+      // The normal ride keeps the same 24-second model history across the arrival.
+      if (!recording) expect(new Set(step.mock.instances).size).toBe(1);
+    } finally {
+      view.unmount();
+      mockRoute.stops = previousStops;
+      AppState.currentState = previous;
+    }
+  }
+);
+it.each([
+  { atTarget: true, accuracy: 2417 },
+  { atTarget: true, accuracy: 30 },
+  { atTarget: false, accuracy: 30 },
+])(
+  'tracks consecutive stops after a screen-lock sensor gap (atTarget=$atTarget, accuracy=$accuracy)',
+  async ({ atTarget, accuracy }) => {
+    const stops = [
+      [2801010, 35.72, 139.715],
+      [2801011, 35.708, 139.71],
+      [2801012, 35.698, 139.707],
+    ].map(
+      ([id, latitude, longitude]) =>
+        ({
+          id,
+          latitude,
+          longitude,
+          line: { transportType: TransportType.Rail },
+        }) as Station
+    );
+    const [origin, intermediate, destination] = stops;
+    mockNextByOrigin = new Map([
+      [2801010, intermediate],
+      [2801011, destination],
+    ]);
+    const previousStops = mockRoute.stops;
+    mockRoute.stops = stops.map((s, i) => ({
+      stationId: s.id,
+      stopsHere: true,
+      cumulativeMinutes: i * 2,
+      departureCumulativeMinutes: i * 2,
+    }));
+    const store = createStore();
+    store.set(stationsAtom, stops);
+    store.set(stationAtom, origin);
+    store.set(selectedBoundAtom, destination);
+    store.set(selectedDirectionAtom, 'INBOUND');
+    store.set(imuShadowEnabledAtom, true);
+    store.set(imuRecordingActiveAtom, true);
+    store.set(backgroundLocationTrackingAtom, true);
+    const trial = new ImuStopTrial();
+    jest.spyOn(trial, 'lastMotionTimeMs', 'get').mockReturnValue(21000);
+    let phase: StopTrialPhase = 'running';
+    const step = jest.spyOn(trial, 'step').mockImplementation((sample) => ({
+      timeMs: sample.timeMs,
+      guardedRestart: phase,
+      baseline: phase,
+      magnetic: phase,
+      stopProbability: null,
+      magneticSd: null,
+      vetoEvidence: false,
+    }));
+    const previousState = AppState.currentState;
+    AppState.currentState = 'active';
+    const view = render(
+      <Provider store={store}>
+        <EnabledImuArrival />
+      </Provider>
+    );
+    const captured: recordingStore.Recording = {
+      schemaVersion: 1,
+      mode: 'imu',
+      appVersion: null,
+      buildNumber: null,
+      platform: 'ios',
+      osVersion: '',
+      startedAtMs: 0,
+      endedAtMs: 21000,
+      endReason: 'foreground-ended',
+      stops: [],
+      legs: [],
+      motion: [],
+      observations: [],
+      events: [],
+      battery: [],
+    };
+    jest
+      .spyOn(recordingStore, 'getLastImuShadowRecording')
+      .mockReturnValue(captured);
+    // The foreground listener ends at 21 s. Background delivery resumes after a gap.
+    let lastMs = 22000;
+    const send = async (next: StopTrialPhase, until: number) => {
+      await act(async () => {
+        for (let t = lastMs + 100; t <= until; t += 100) {
+          if (t === until) phase = next;
+          const timestamp = t / 1000;
+          mockListener?.({
+            acceleration: { x: 0, y: 0, z: 0, timestamp },
+            accelerationIncludingGravity: { x: 0, y: 0, z: 9.81, timestamp },
+            rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp },
+          } as DeviceMotionMeasurement);
+        }
+        lastMs = until;
+      });
+    };
+    try {
+      await act(async () =>
+        store.set(recordedRidePhaseAtom, { phase: 'running', timeMs: 6000 })
+      );
+      await act(async () => {
+        AppState.currentState = 'background';
+        DeviceEventEmitter.emit('change', 'background');
+        store.set(backgroundTrialHandoffAtom, trial);
+        store.set(recordedRidePhaseAtom, null);
+        store.set(imuRecordingActiveAtom, false);
+        store.set(backgroundTrialHandoffAtom, null);
+      });
+      expect(store.get(displayArrivedAtom)).toBe(false);
+      // The fix is observed after departure, even on a fast test runner.
+      const fixTime = Date.now() + 1;
+      jest.spyOn(Date, 'now').mockReturnValue(fixTime);
+      const fix = {
+        timestamp: fixTime,
+        coords: {
+          latitude: atTarget ? intermediate.latitude : origin.latitude,
+          longitude: atTarget ? intermediate.longitude : origin.longitude,
+          accuracy,
+        },
+      } as LocationObject;
+      store.set(locationAtom, fix);
+      await send('stop', 100000);
+      expect(
+        JSON.parse(recordingStore.serializeImuShadowRecording(captured))
+          .handoffDecisions
+      ).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            source: 'sensor',
+            phase: 'stop',
+            atMs: expect.any(Number),
+          }),
+        ])
+      );
+      expect(step).toHaveBeenCalled();
+      expect(store.get(stationAtom)).toBe(
+        accuracy === 2417 ? intermediate : origin
+      );
+      // The next decision is a restart, even if the previous fix held the stop.
+      store.set(locationAtom, {
+        ...fix,
+        coords: { ...fix.coords, accuracy: 2417 },
+      });
+      phase = 'running';
+      await send('running', 100100);
+      expect(store.get(stationAtom)).toBe(atTarget ? intermediate : origin);
+      if (atTarget) {
+        expect(store.get(displayArrivedAtom)).toBe(false);
+        await send('stop', 190000);
+        expect(store.get(stationAtom)).toBe(destination);
+        expect(store.get(stationForHeaderAtom)).toBe(destination);
+      }
+    } finally {
+      view.unmount();
+      mockRoute.stops = previousStops;
+      AppState.currentState = previousState;
+    }
+  }
+);
+afterEach(() => jest.restoreAllMocks());
+
+it.each([
+  { lineType: LineType.Subway, locked: false, tracking: false, advances: true },
+  { lineType: LineType.Normal, locked: false, tracking: false, advances: true },
+  { lineType: null, locked: true, tracking: true, advances: true },
+  {
+    lineType: LineType.Normal,
+    locked: true,
+    tracking: true,
+    advances: true,
+    targetType: LineType.Subway,
+  },
+  { lineType: LineType.Subway, locked: true, tracking: true, advances: true },
+  { lineType: LineType.Subway, locked: true, tracking: false, advances: false },
+  {
+    lineType: LineType.Normal,
+    locked: false,
+    tracking: false,
+    freshFix: true,
+    advances: false,
+  },
+  {
+    lineType: null,
+    locked: false,
+    tracking: false,
+    sampleGap: true,
+    advances: false,
+  },
+])(
+  'replays a rail leg (type=$lineType, locked=$locked, tracking=$tracking, advances=$advances)',
+  async ({
+    locked,
+    tracking,
+    advances,
+    lineType,
+    targetType = lineType,
+    freshFix,
+    sampleGap,
+  }) => {
+    mockTarget = {
+      id: 2,
+      line: { lineType: targetType, transportType: TransportType.Rail },
+    } as Station;
+    mockListener = undefined;
+    mockRemove.mockClear();
+    const store = createStore();
+    const origin = {
+      id: 1,
+      line: { lineType, transportType: TransportType.Rail },
+    } as Station;
+    store.set(imuShadowEnabledAtom, true);
+    store.set(backgroundLocationTrackingAtom, tracking);
+    store.set(stationAtom, origin);
+    store.set(stationsAtom, [origin, mockTarget]);
+    store.set(selectedDirectionAtom, 'INBOUND');
+    store.set(selectedBoundAtom, mockTarget);
+    trackDistances.rememberTrackDistances([
+      { id: 1 },
+      { id: 2, trackDistanceFromPrevious: 300 },
+    ]);
+    const previous = AppState.currentState;
+    AppState.currentState = 'active';
+    try {
+      const view = render(
+        <Provider store={store}>
+          <EnabledImuArrival />
+        </Provider>
+      );
+      await act(async () => {});
+      expect(mockListener).toBeDefined();
+      const sendSamples = (first: number, last: number) => {
+        for (let n = first; n <= last; n++) {
+          const x = n <= 100 ? 1 : n > 300 && n <= 400 ? -1 : 0;
+          mockListener?.({
+            acceleration: { x, y: 0, z: 0, timestamp: n / 10 },
+            accelerationIncludingGravity: {
+              x,
+              y: 0,
+              z: 9.81,
+              timestamp: n / 10,
+            },
+            rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp: n / 10 },
+          } as DeviceMotionMeasurement);
+        }
+      };
+      act(() => {
+        mockListener?.({ acceleration: null } as DeviceMotionMeasurement);
+        expect(mockRemove).not.toHaveBeenCalled();
+        sendSamples(0, 149);
+      });
+      expect(mockRemove).not.toHaveBeenCalled();
+      expect(store.get(displayArrivedAtom)).toBe(false);
+      expect(store.get(arrivedAtom)).toBe(true);
+      if (locked) {
+        act(() => {
+          AppState.currentState = 'background';
+          DeviceEventEmitter.emit('change', 'background');
+        });
+        if (tracking) expect(mockRemove).not.toHaveBeenCalled();
+      }
+      if (freshFix)
+        store.set(locationAtom, { timestamp: Date.now() } as LocationObject);
+      act(() => sendSamples(sampleGap ? 170 : 150, 450));
+      if (sampleGap) {
+        expect(mockRemove).not.toHaveBeenCalled();
+        expect(store.get(displayArrivedAtom)).toBe(false);
+      }
+      if (locked && !tracking) {
+        expect(mockRemove).toHaveBeenCalled();
+        expect(store.get(displayArrivedAtom)).toBe(false);
+        await act(async () => {
+          AppState.currentState = 'active';
+          DeviceEventEmitter.emit('change', 'active');
+        });
+        expect(store.get(displayArrivedAtom)).toBe(false);
+        expect(store.get(arrivedAtom)).toBe(true);
+      }
+      expect(store.get(stationAtom)).toBe(advances ? mockTarget : origin);
+      if (advances) expect(store.get(stationForHeaderAtom)).toBe(mockTarget);
+      view.unmount();
+      if (!advances) expect(store.get(displayArrivedAtom)).toBe(true);
+      expect(mockRemove).toHaveBeenCalled();
+    } finally {
+      AppState.currentState = previous;
+    }
+  }
+);
+
+it.each([
+  [null, TransportType.Rail],
+  [TransportType.Rail, null],
+  [TransportType.Bus, TransportType.Rail],
+  [TransportType.Rail, TransportType.RailAndBus],
+])(
+  'skips motion for a leg with transport types %s and %s',
+  async (from, to) => {
+    const store = createStore();
+    store.set(imuShadowEnabledAtom, true);
+    const origin = { id: 1, line: { transportType: from } } as Station;
+    mockTarget = { id: 2, line: { transportType: to } } as Station;
+    mockListener = undefined;
+    store.set(stationAtom, origin);
+    store.set(stationsAtom, [origin, mockTarget]);
+    store.set(selectedDirectionAtom, 'INBOUND');
+    store.set(selectedBoundAtom, mockTarget);
+    trackDistances.rememberTrackDistances([
+      { id: 1 },
+      { id: 2, trackDistanceFromPrevious: 300 },
+    ]);
+    const previous = AppState.currentState;
+    AppState.currentState = 'active';
+    try {
+      const view = render(
+        <Provider store={store}>
+          <EnabledImuArrival />
+        </Provider>
+      );
+      await act(async () => {});
+      expect(mockListener).toBeUndefined();
+      expect(store.get(displayArrivedAtom)).toBe(true);
+      view.unmount();
+    } finally {
+      AppState.currentState = previous;
+    }
+  }
+);
+
+describe('Canary ETA for a single rail leg', () => {
+  const stops = [11, 22, 33].map(
+    (id, index) =>
+      ({
+        id,
+        latitude: 35 + index * 0.015,
+        longitude: 139,
+        line: { transportType: TransportType.Rail },
+      }) as Station
+  );
+  const [origin, target, terminus] = stops;
+  let previousState: typeof AppState.currentState;
+  let previousStops: RouteStop[];
+  let view: ReturnType<typeof render>;
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.replaceProperty(appVariant, 'isCanaryApp', true);
+    previousState = AppState.currentState;
+    AppState.currentState = 'active';
+    previousStops = mockRoute.stops;
+    mockNextByOrigin = new Map([
+      [11, target],
+      [22, terminus],
+    ]);
+    mockRoute.stops = stops.map((s, i) => ({
+      stationId: s.id,
+      stopsHere: true,
+      cumulativeMinutes: i * 2,
+      departureCumulativeMinutes: i * 2,
+    }));
+  });
+  afterEach(() => {
+    view?.unmount();
+    mockRoute.stops = previousStops;
+    AppState.currentState = previousState;
+    jest.restoreAllMocks();
+    jest.useRealTimers();
+  });
+  const advance = (ms: number) => act(() => jest.advanceTimersByTime(ms));
+  const start = (experimentEnabled = true) => {
+    const store = createStore();
+    store.set(imuShadowEnabledAtom, experimentEnabled);
+    store.set(stationsAtom, stops);
+    store.set(stationAtom, origin);
+    store.set(selectedBoundAtom, terminus);
+    store.set(selectedDirectionAtom, 'INBOUND');
+    store.set(imuRecordingActiveAtom, true);
+    view = render(
+      <Provider store={store}>
+        <EnabledImuArrival />
+      </Provider>
+    );
+    const send = (phase: StopTrialPhase, timeMs: number) =>
+      act(() => store.set(recordedRidePhaseAtom, { phase, timeMs }));
+    const fix = (accuracy: number, near = origin) =>
+      act(() =>
+        store.set(locationAtom, {
+          timestamp: Date.now(),
+          coords: {
+            latitude: near.latitude,
+            longitude: near.longitude,
+            accuracy,
+          },
+        } as LocationObject)
+      );
+    return { store, send, fix };
+  };
+
+  it.each(['none', 'coarse', 'intermittent'])(
+    '地下で速度を取得できない間も終点まで一駅ずつ案内する（測位 %s）',
+    (mode) => {
+      const { store, send, fix } = start();
+      let sensorMs = 1000;
+      for (const [from, to] of [
+        [origin, target],
+        [target, terminus],
+      ]) {
+        if (mode === 'none') expect(store.get(locationAtom)).toBeNull();
+        send('running', sensorMs);
+        expect(store.get(imuEtaTargetAtom)).toBe(to);
+        advance(60_000);
+        if (mode === 'intermittent') fix(24, from);
+        advance(60_000);
+        sensorMs += 120_000;
+        expect(store.get(displayApproachingAtom)).toBe(true);
+        expect(store.get(stationAtom)).toBe(from);
+        if (mode !== 'none')
+          fix(234, { ...from, latitude: Number(from.latitude) + 0.0075 });
+        send('stop', sensorMs);
+        expect(store.get(stationAtom)).toBe(to);
+        expect(store.get(displayArrivedAtom)).toBe(true);
+        advance(20_000);
+        sensorMs += 20_000;
+      }
+      expect(store.get(imuEtaTargetAtom)).toBeNull();
+    }
+  );
+
+  it('announces only the next stop and requires new evidence to arrive and depart again', () => {
+    const { store, send, fix } = start();
+    advance(240_000);
+    expect(store.get(displayApproachingAtom)).toBe(false);
+    send('running', 1000);
+    expect(store.get(displayArrivedAtom)).toBe(false);
+    advance(71_999);
+    expect(store.get(displayApproachingAtom)).toBe(false);
+    advance(1);
+    expect(store.get(imuEtaTargetAtom)).toBe(target);
+    expect(store.get(displayApproachingAtom)).toBe(true);
+    advance(240_000);
+    expect(store.get(stationAtom)).toBe(origin);
+    // A recent precise fix near the origin defers the stop.
+    fix(30);
+    send('stop', 313001);
+    expect(store.get(holdingImuProgressAtom)).toBe(false);
+    expect(store.get(stationAtom)).toBe(origin);
+    advance(1);
+    fix(366);
+    expect(store.get(holdingImuProgressAtom)).toBe(true);
+    send('stop', 314001);
+    expect(store.get(stationAtom)).toBe(target);
+    expect(store.get(displayArrivedAtom)).toBe(true);
+    expect(store.get(displayApproachingAtom)).toBe(false);
+    advance(360_000);
+    expect(store.get(stationAtom)).toBe(target);
+    expect(store.get(imuEtaTargetAtom)).toBeNull();
+    send('running', 675001);
+    expect(store.get(imuEtaTargetAtom)).toBe(terminus);
+    expect(store.get(displayApproachingAtom)).toBe(false);
+    advance(72_000);
+    expect(store.get(displayApproachingAtom)).toBe(true);
+  });
+
+  it('releases an IMU-confirmed arrival when detection is disabled', () => {
+    const { store, send, fix } = start();
+    send('running', 1000);
+    advance(100_000);
+    fix(366);
+    send('stop', 101000);
+    expect(store.get(stationAtom)).toBe(target);
+    expect(store.get(holdingImuArrivalAtom)).toBe(true);
+    act(() => store.set(imuShadowEnabledAtom, false));
+    expect(store.get(holdingImuArrivalAtom)).toBe(false);
+    act(() => store.set(imuShadowEnabledAtom, true));
+    expect(store.get(holdingImuArrivalAtom)).toBe(false);
+  });
+
+  it('reconsiders a coarse platform fix when only the target lies within its accuracy radius', () => {
+    const { store, send, fix } = start();
+    send('running', 1000);
+    advance(72_000);
+    fix(3000, target);
+    expect(store.get(holdingImuProgressAtom)).toBe(true);
+    fix(366, target);
+    expect(store.get(holdingImuProgressAtom)).toBe(false);
+    send('stop', 74000);
+    expect(store.get(stationAtom)).toBe(origin); // GPS owns the arrival decision.
+  });
+
+  it('uses the observed departure when station timings arrive later', () => {
+    mockHasRoute = false;
+    const { store, send } = start();
+    send('running', 1000);
+    advance(45_000);
+    mockHasRoute = true;
+    act(() => store.set(stationsAtom, [...stops]));
+    expect(store.get(imuEtaTargetAtom)).toBe(target);
+    advance(26_999);
+    expect(store.get(displayApproachingAtom)).toBe(false);
+    advance(1);
+    expect(store.get(displayApproachingAtom)).toBe(true);
+  });
+
+  it.each(['manual correction', 'GPS arrival'] as const)(
+    'retires the ETA on %s',
+    (change) => {
+      const { store, send } = start();
+      // A GPS departure may precede the motion classifier.
+      act(() =>
+        store.set(stationState, (prev) => ({ ...prev, arrived: false }))
+      );
+      send('running', 1000);
+      expect(store.get(imuEtaTargetAtom)).toBe(target);
+      advance(60_000);
+      if (change === 'GPS arrival') {
+        act(() =>
+          store.set(stationState, (prev) => ({
+            ...prev,
+            station: target,
+            arrived: true,
+          }))
+        );
+      } else {
+        act(() =>
+          store.set(manualStationCorrectionAtom, {
+            station: origin,
+            stations: stops,
+            location: null,
+          })
+        );
+      }
+      advance(240_000);
+      expect(store.get(imuEtaTargetAtom)).toBeNull();
+      expect(store.get(displayApproachingAtom)).toBe(false);
+      expect(store.get(stationAtom)).toBe(
+        change === 'GPS arrival' ? target : origin
+      );
+    }
+  );
+
+  it.each([false, true])(
+    'uses the shadow setting for ETA when magnetic guidance is on: %s',
+    (shadowEnabled) => {
+      jest.replaceProperty(appVariant, 'isCanaryApp', false);
+      const { store, send } = start(shadowEnabled);
+      act(() => store.set(imuMagneticGuidanceAtom, true));
+      send('running', 1000);
+      advance(72_000);
+      expect(store.get(imuEtaTargetAtom)).toBe(shadowEnabled ? target : null);
+      expect(store.get(displayApproachingAtom)).toBe(shadowEnabled);
+    }
+  );
+
+  it('cancels the pending ETA and stops recording decisions when the last experiment is disabled', () => {
+    const { store, send } = start();
+    send('running', 1000);
+    expect(store.get(activeImuDepartureAtom)?.etaDeparture).toBeDefined();
+    act(() => store.set(imuShadowEnabledAtom, false));
+    expect(store.get(activeImuDepartureAtom)).toBeNull();
+    const arrived = store.get(displayArrivedAtom);
+    const history = getImuDecisionDiagnostics();
+    send('stop', 2000);
+    advance(72_000);
+    expect(store.get(imuEtaTargetAtom)).toBeNull();
+    expect(store.get(displayApproachingAtom)).toBe(false);
+    expect(store.get(displayArrivedAtom)).toBe(arrived);
+    expect(getImuDecisionDiagnostics()).toEqual(history);
+  });
+
+  it.each(['settings off', 'missing times'] as const)(
+    'preserves ordinary departure guidance for %s',
+    (scenario) => {
+      mockHasRoute = scenario !== 'missing times';
+      const { store, send } = start(scenario !== 'settings off');
+      send('running', 1000);
+      expect(store.get(displayArrivedAtom)).toBe(scenario === 'settings off');
+      advance(240_000);
+      expect(store.get(imuEtaTargetAtom)).toBeNull();
+      expect(store.get(displayApproachingAtom)).toBe(false);
+    }
+  );
+});
+
+it.each([true, false])(
+  'recovers motion permission on the same leg (pending request granted: %s)',
+  async (granted) => {
+    const pending = Promise.withResolvers<{ granted: boolean }>();
+    const previous = AppState.currentState;
+    AppState.currentState = 'active';
+    mockListener = undefined;
+    mockGetMotionPermission.mockResolvedValue({ granted: false });
+    mockRequestMotionPermission
+      .mockClear()
+      .mockRejectedValueOnce(new Error('permission service unavailable'))
+      .mockReturnValueOnce(pending.promise);
+    const store = createStore();
+    const origin = {
+      id: 1,
+      line: { lineType: LineType.Subway, transportType: TransportType.Rail },
+    } as Station;
+    mockTarget = { ...origin, id: 2 };
+    store.set(imuShadowEnabledAtom, true);
+    store.set(stationAtom, origin);
+    store.set(stationsAtom, [origin, mockTarget]);
+    store.set(selectedDirectionAtom, 'INBOUND');
+    store.set(selectedBoundAtom, mockTarget);
+    try {
+      render(
+        <Provider store={store}>
+          <EnabledImuArrival />
+        </Provider>
+      );
+      await act(async () => {});
+      expect(mockRequestMotionPermission).toHaveBeenCalledTimes(1);
+      await act(async () => DeviceEventEmitter.emit('change', 'active'));
+      expect(mockRequestMotionPermission).toHaveBeenCalledTimes(2);
+      await act(async () =>
+        store.set(imuMagneticGuidanceAtom, !store.get(imuMagneticGuidanceAtom))
+      );
+      await act(async () => pending.resolve({ granted }));
+      if (granted) expect(mockListener).toBeDefined();
+      else expect(mockListener).toBeUndefined();
+      mockGetMotionPermission.mockResolvedValue({ granted: true });
+      await act(async () => DeviceEventEmitter.emit('change', 'active'));
+      expect(mockListener).toBeDefined();
+      expect(mockRequestMotionPermission).toHaveBeenCalledTimes(2);
+    } finally {
+      AppState.currentState = previous;
+      mockGetMotionPermission.mockResolvedValue({ granted: true });
+      mockRequestMotionPermission.mockResolvedValue({ granted: true });
+    }
+  }
+);

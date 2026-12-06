@@ -4,16 +4,40 @@ import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { Station } from '~/@types/graphql';
 import { ARRIVED_GRACE_PERIOD_MS } from '~/constants';
+import { LOCATION_TIME_INTERVAL } from '~/constants/location';
+import {
+  lastUsableRecoveryFixAtom,
+  resolveRecoveryPlatform,
+} from '~/store/atoms/gpsProgress';
+import {
+  applyGpsRecoveryAtom,
+  gpsRecoveryStationAtom,
+  heldEtaArrivalStationAtom,
+  holdingImuProgressAtom,
+} from '~/store/atoms/imuArrival';
 import { locationAtom } from '~/store/atoms/location';
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
-import { stationsAtom } from '~/store/atoms/station';
+import {
+  activeImuDepartureAtom,
+  confirmedGpsRecoveryAtom,
+  etaApproachStationAtom,
+  imuEtaTargetAtom,
+  lastGpsRecoveryAtom,
+  markImuEtaApproachAtom,
+  observeStationVisitAtom,
+  stationsAtom,
+} from '~/store/atoms/station';
 import navigationState from '../store/atoms/navigation';
 import notifyState from '../store/atoms/notify';
 import stationState from '../store/atoms/station';
 import { isJapanese, translate } from '../translation';
-import { getAccuracyBonus } from '../utils/accuracyBonus';
+import {
+  getAccuracyBonus,
+  getEffectiveArrivalThreshold,
+} from '../utils/accuracyBonus';
 import getIsPass from '../utils/isPass';
 import sendNotificationAsync from '../utils/native/ios/sensitiveNotificationMoudle';
+import { sameStop } from '../utils/stationVisits';
 import { useApproachingStation } from './useApproachingStation';
 import { useCanGoForward } from './useCanGoForward';
 import { useNearestStation } from './useNearestStation';
@@ -44,6 +68,7 @@ export const useRefreshStation = (): void => {
   const longitude = location?.coords.longitude;
   const accuracy = location?.coords.accuracy;
 
+  const holdingImuProgress = useAtomValue(holdingImuProgressAtom);
   const nextStation = useNextStation();
   const nextStationId = nextStation?.id ?? null;
   // 接近判定は最後に到着した駅起点の次駅ではなく、現在地起点で実際に接近して
@@ -56,7 +81,20 @@ export const useRefreshStation = (): void => {
   const { targetStationIds, wrongDirectionNotifyEnabled } =
     useAtomValue(notifyState);
 
-  const nearestStation = useNearestStation();
+  const etaApproachStation = useAtomValue(etaApproachStationAtom);
+  const etaTarget = useAtomValue(imuEtaTargetAtom);
+  const imuArrivalStation = useAtomValue(heldEtaArrivalStationAtom);
+  const nearest = useNearestStation();
+  const recoveryStation = useAtomValue(gpsRecoveryStationAtom);
+  const recoveryVisit = useAtomValue(confirmedGpsRecoveryAtom);
+  const nearestStation =
+    recoveryStation ??
+    resolveRecoveryPlatform(nearest, recoveryVisit, location);
+  const nextAfterNearest = useNextStation(
+    true,
+    nearestStation,
+    location?.timestamp
+  );
   // 到着圏を取りこぼしたまま通り過ぎた通過駅。現在駅が後方に取り残されたときの自己修復に使う
   const passedStation = usePassedStation();
   const canGoForward = useCanGoForward();
@@ -72,10 +110,17 @@ export const useRefreshStation = (): void => {
   // (呼び出し側で組み直すと、持ち出した実効閾値が実際の判定と食い違う)
   const accuracyBonus = useMemo(() => getAccuracyBonus(accuracy), [accuracy]);
 
-  const effectiveArrivedThreshold = arrivedThreshold + accuracyBonus;
+  const effectiveArrivedThreshold = getEffectiveArrivalThreshold(
+    arrivedThreshold,
+    accuracy,
+    etaTarget && nearestStation && sameStop(nearestStation, etaTarget)
+      ? location?.coords.speed
+      : null
+  );
   const effectiveApproachingThreshold = approachingThreshold + accuracyBonus;
 
-  const isArrived = useMemo((): boolean => {
+  const arrival = useMemo(() => {
+    if (holdingImuProgress) return false;
     if (latitude == null || longitude == null || !nearestStation) {
       return true;
     }
@@ -100,21 +145,24 @@ export const useRefreshStation = (): void => {
     // 実走させたところ到着判定がむしろ悪化したため撤去した(R1は最大500mまで到着圏を
     // 広げるので、ETAが実際の運行とずれた区間では駅から遠い地点で到着が確定する)。
     // ETAは測位の棄却(#6939)にのみ使い、到着判定を広げる用途には使わない。
-    const arrived = isPointWithinRadius(
+    return isPointWithinRadius(
       { latitude, longitude },
       {
         latitude: nearestStation.latitude as number,
         longitude: nearestStation.longitude as number,
       },
       effectiveArrivedThreshold
-    );
-
-    if (arrived) {
-      lastArrivedTimeRef.current = Date.now();
-      lastArrivedStationIdRef.current = nearestStation.id ?? null;
-    }
-    return arrived;
-  }, [effectiveArrivedThreshold, latitude, longitude, nearestStation]);
+    )
+      ? { observedAtMs: Date.now() }
+      : false;
+  }, [
+    effectiveArrivedThreshold,
+    latitude,
+    longitude,
+    nearestStation,
+    holdingImuProgress,
+  ]);
+  const isArrived = Boolean(arrival);
 
   const isApproaching = useMemo((): boolean => {
     if (
@@ -145,55 +193,60 @@ export const useRefreshStation = (): void => {
       const stationNumberMaybeEmpty = `${
         stationNumber ? `(${stationNumber})` : ''
       }`;
-      const approachingText = isJapanese
-        ? `まもなく、${s.name}${stationNumberMaybeEmpty}に到着します。`
-        : `Arriving at ${s.nameRoman}${stationNumberMaybeEmpty}.`;
-      const arrivedText = isJapanese
-        ? `ただいま、${s.name}${stationNumberMaybeEmpty}に到着しました。`
-        : `Now stopping at ${s.nameRoman}${stationNumberMaybeEmpty}.`;
-
+      const station = `${isJapanese ? s.name : s.nameRoman}${stationNumberMaybeEmpty}`;
       await sendNotificationAsync({
-        title: isJapanese ? 'お知らせ' : 'Announcement',
-        body: notifyType === 'APPROACHING' ? approachingText : arrivedText,
+        title: translate('announcementTitle'),
+        body: translate(
+          notifyType === 'APPROACHING'
+            ? 'notificationApproaching'
+            : 'notificationArrived',
+          { station }
+        ),
       });
     },
     [getStationNumberIndex]
   );
 
   useEffect(() => {
-    if (!canGoForward) {
-      return;
-    }
-
-    // 接近通知はヘッダーの「まもなく」と同じく現在地基準の接近駅(次に到着する停車駅)を
-    // 基準にする。通知される駅名・発火対象がヘッダー表示と一致し、発車直後の駅や通過駅で
-    // 誤って鳴らない。到着判定の取りこぼし時も接近駅側へ自己修復する。
-    if (
+    const gpsAvailable =
+      canGoForward &&
+      location === store.get(locationAtom) &&
+      !holdingImuProgress &&
+      !store.get(holdingImuProgressAtom);
+    const approach =
+      etaApproachStation ??
+      (gpsAvailable &&
       isApproaching &&
-      approachingStation?.id != null &&
-      targetStationIds.includes(approachingStation.id) &&
-      approachingStation.id !== approachingNotifiedIdRef.current
-    ) {
-      void sendApproachingNotification(approachingStation, 'APPROACHING').catch(
-        () => {}
-      );
-      approachingNotifiedIdRef.current = approachingStation.id;
-    }
-
-    // 到着通知は実際に到着した最寄り駅を基準にする
+      !store.get(activeImuDepartureAtom)?.etaDeparture
+        ? approachingStation
+        : null);
+    const arrivalStation =
+      imuArrivalStation ?? (gpsAvailable && isArrived ? nearestStation : null);
     if (
-      isArrived &&
-      nearestStation?.id != null &&
-      targetStationIds.includes(nearestStation.id) &&
-      nearestStation.id !== arrivedNotifiedIdRef.current
+      approach?.id != null &&
+      targetStationIds.includes(approach.id) &&
+      approach.id !== approachingNotifiedIdRef.current
     ) {
-      void sendApproachingNotification(nearestStation, 'ARRIVED').catch(
+      void sendApproachingNotification(approach, 'APPROACHING').catch(() => {});
+      approachingNotifiedIdRef.current = approach.id;
+    }
+    if (
+      arrivalStation?.id != null &&
+      targetStationIds.includes(arrivalStation.id) &&
+      arrivalStation.id !== arrivedNotifiedIdRef.current
+    ) {
+      void sendApproachingNotification(arrivalStation, 'ARRIVED').catch(
         () => {}
       );
-      arrivedNotifiedIdRef.current = nearestStation.id;
+      arrivedNotifiedIdRef.current = arrivalStation.id;
     }
   }, [
     canGoForward,
+    location,
+    etaApproachStation,
+    imuArrivalStation,
+    holdingImuProgress,
+    store,
     isApproaching,
     isArrived,
     approachingStation,
@@ -236,7 +289,12 @@ export const useRefreshStation = (): void => {
   ]);
 
   useEffect(() => {
-    if (!nearestStation) {
+    if (
+      !nearestStation ||
+      location !== store.get(locationAtom) ||
+      holdingImuProgress ||
+      store.get(holdingImuProgressAtom)
+    ) {
       return;
     }
 
@@ -249,11 +307,57 @@ export const useRefreshStation = (): void => {
       return;
     }
 
+    const departure = store.get(activeImuDepartureAtom);
+    if (
+      departure?.etaDeparture &&
+      !departure.etaApproaching &&
+      location &&
+      location.timestamp > departure.etaDeparture.observedAtMs &&
+      Date.now() - location.timestamp <= LOCATION_TIME_INTERVAL &&
+      isApproaching &&
+      !isArrived &&
+      !getIsPass(nearestStation, location?.timestamp) &&
+      approachingStation?.id != null &&
+      (approachingStation.id === departure.target.id ||
+        (departure.target.groupId != null &&
+          approachingStation.groupId === departure.target.groupId))
+    ) {
+      store.set(markImuEtaApproachAtom, departure);
+    }
+
+    if (typeof arrival === 'object') {
+      lastArrivedTimeRef.current = arrival.observedAtMs;
+      lastArrivedStationIdRef.current = nearestStation.id ?? null;
+    }
+    const observedStation = isArrived ? nearestStation : passedStation;
+    if (observedStation && location)
+      store.set(
+        observeStationVisitAtom,
+        observedStation,
+        location.timestamp,
+        'gps'
+      );
+    if (
+      isArrived &&
+      departure &&
+      location &&
+      !getIsPass(nearestStation, location?.timestamp) &&
+      store.set(
+        applyGpsRecoveryAtom,
+        nearestStation,
+        location,
+        nextAfterNearest
+      )
+    )
+      return;
+
     // 値が変わらない場合はprevをそのまま返し、新オブジェクト生成による
     // 全購読者への不要な再レンダー通知を避ける
     setStation((prev) => {
       const approaching =
-        !isArrived && !getIsPass(nearestStation) && isApproaching;
+        !isArrived &&
+        !getIsPass(nearestStation, location?.timestamp) &&
+        isApproaching;
       // 到着していない間に、到着圏を取りこぼした通過駅を通り過ぎていたら現在駅を進める。
       // 到着は扱わない(arrivedはfalseのまま)ので、到着通知・ETAの基準駅は動かない。
       const station = (() => {
@@ -277,7 +381,12 @@ export const useRefreshStation = (): void => {
       return { ...prev, approaching, arrived: isArrived, station };
     });
 
-    if (isArrived && !getIsPass(nearestStation)) {
+    const recovery = store.get(lastGpsRecoveryAtom);
+    if (recovery && location && location === store.get(locationAtom)) {
+      store.set(lastUsableRecoveryFixAtom, location);
+    }
+
+    if (isArrived && !getIsPass(nearestStation, location?.timestamp)) {
       setNavigation((prev) =>
         prev.stationForHeader?.id !== nearestStation.id
           ? { ...prev, stationForHeader: nearestStation }
@@ -288,7 +397,11 @@ export const useRefreshStation = (): void => {
     isApproaching,
     isArrived,
     nearestStation,
+    nextAfterNearest,
     passedStation,
+    approachingStation,
+    arrival,
+    holdingImuProgress,
     location,
     store,
     setNavigation,

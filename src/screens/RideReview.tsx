@@ -26,14 +26,13 @@ import WalkthroughOverlay, {
   type WalkthroughStepId,
 } from '~/components/WalkthroughOverlay';
 import { STORAGE_KEYS } from '~/constants';
-import { PREFECTURES_JA, PREFECTURES_ROMAN } from '~/constants/province';
 import { useRideReviewWalkthrough } from '~/hooks/useRideReviewWalkthrough';
 import { useRideStats } from '~/hooks/useRideStats';
 import { storage } from '~/lib/storage';
 import { useAppColors } from '~/providers/AppColorsProvider';
 import { rideLogEnabledAtom } from '~/store/atoms/rideLog';
 import { isLEDThemeAtom } from '~/store/atoms/theme';
-import { isJapanese, translate } from '~/translation';
+import { translate } from '~/translation';
 import { showDialog } from '~/utils/dialogPresentation';
 import type { RidePrefectures } from '~/utils/ridePrefectures';
 import type { RideRoutes } from '~/utils/rideRoutes';
@@ -587,7 +586,9 @@ const TopLines = ({ stats }: { stats: RideStats }) => {
 };
 
 const prefectureName = (prefectureId: number): string =>
-  (isJapanese ? PREFECTURES_JA : PREFECTURES_ROMAN)[prefectureId - 1] ?? '';
+  Number.isInteger(prefectureId)
+    ? translate(`prefectures.${prefectureId - 1}`, { defaultValue: '' })
+    : '';
 
 const Prefectures = ({ prefectures }: { prefectures: RidePrefectures }) => {
   const colors = useAppColors();

@@ -1,7 +1,21 @@
-import { atom, type Getter } from 'jotai';
+import { atom, type ExtractAtomValue, type Getter } from 'jotai';
 import type { SetStateAction } from 'react';
-import type { Station } from '~/@types/graphql';
+import { type Station, TransportType } from '~/@types/graphql';
+import type { Leg, RouteStop } from '~/lib/imuShadow';
+import type { HeaderTransitionState } from '~/models/HeaderTransitionState';
+import getIsPass, { type getTimetableService } from '~/utils/isPass';
+import { stationOnObservationDay } from '~/utils/stationOnObservationDay';
+import { sameStop, stationVisitIndices } from '~/utils/stationVisits';
 import type { LineDirection } from '../../models/Bound';
+import { etaAnchorAtom } from './etaFallback';
+import {
+  lastGpsRecoveryAtom,
+  lastUsableRecoveryFixAtom,
+  locationAtom,
+  wouldUndoGpsRecovery,
+} from './gpsProgress';
+import { manualStationCorrectionAtom } from './manualStationCorrection';
+import { autoModeEnabledAtom, headerStateAtom } from './navigation';
 
 export interface StationState {
   arrived: boolean;
@@ -30,6 +44,290 @@ export const selectedDirectionAtom = atom<LineDirection | null>(null);
 export const selectedBoundAtom = atom<Station | null>(null);
 export const wantedDestinationAtom = atom<Station | null>(null);
 
+export type ImuLegContext = {
+  etaRoute?: {
+    stops: readonly RouteStop[];
+    targetIndex: number;
+    service: ReturnType<typeof getTimetableService>;
+  };
+  origin: Station;
+  target: Station;
+  stations: Station[];
+  bound: Station;
+  direction: LineDirection;
+};
+export type ImuEtaDeparture = { observedAtMs: number; clockMs: number };
+
+export const lastImuArrivalAtom = atom<
+  | (ImuLegContext & {
+      arrivedAtMs: number;
+      usedLegEta: boolean;
+      correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
+    })
+  | null
+>(null);
+
+export { lastGpsRecoveryAtom };
+
+export const confirmedGpsRecoveryAtom = atom((get) => {
+  const previous = get(lastGpsRecoveryAtom);
+  return previous &&
+    previous.correction === get(manualStationCorrectionAtom) &&
+    !get(autoModeEnabledAtom)
+    ? previous
+    : null;
+});
+
+// Arrival classification belongs to the visit. GPS continues reporting positions
+// during a dwell, possibly on the next calendar day.
+const stationVisitAtom = atom<{
+  station: Station;
+  timestamp: number;
+  correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
+} | null>(null);
+
+export const observeStationVisitAtom = atom(
+  null,
+  (get, set, station: Station, timestamp: number, source: 'gps' | 'imu') => {
+    const previous = get(stationVisitAtom);
+    const correction = get(manualStationCorrectionAtom);
+    const sameVisit = (a: Station, b: Station) => {
+      if (sameRouteStation(a, b)) return true;
+      if (!sameStop(a, b)) return false;
+      const stations = get(stationsAtom);
+      return stationVisitIndices(stations).some(
+        (rows) =>
+          rows.some((row) => sameRouteStation(stations[row], a)) &&
+          rows.some((row) => sameRouteStation(stations[row], b))
+      );
+    };
+    if (
+      source === 'gps' &&
+      previous &&
+      previous.correction === correction &&
+      get(arrivedAtom) &&
+      sameVisit(previous.station, station)
+    ) {
+      if (previous.station !== station)
+        set(stationVisitAtom, { ...previous, station });
+      return;
+    }
+    set(stationVisitAtom, { station, timestamp, correction });
+  }
+);
+
+export const stationObservationTimeAtom = atom((get) => {
+  const visit = get(stationVisitAtom);
+  return visit &&
+    sameRouteStation(visit.station, get(stationAtom)) &&
+    visit.correction === get(manualStationCorrectionAtom)
+    ? visit.timestamp
+    : undefined;
+});
+
+export const observedStationAtom = atom((get) => {
+  const station = get(stationAtom);
+  return station
+    ? stationOnObservationDay(station, get(stationObservationTimeAtom))
+    : station;
+});
+
+export const holdingGpsRecoveryAtom = atom((get) => {
+  const recovery = get(lastGpsRecoveryAtom);
+  if (
+    !recovery ||
+    get(autoModeEnabledAtom) ||
+    recovery.correction !== get(manualStationCorrectionAtom)
+  )
+    return false;
+  const fix = get(locationAtom);
+  if (!fix) return false;
+  return wouldUndoGpsRecovery(
+    fix,
+    get(stationsAtom),
+    recovery,
+    get(stationAtom)
+  );
+});
+
+// During a rollback hold the display uses the last fix used by station guidance.
+export const heldApproachLocationAtom = atom((get) =>
+  get(holdingGpsRecoveryAtom)
+    ? (get(lastUsableRecoveryFixAtom) ?? undefined)
+    : undefined
+);
+
+// Keep the confirmed departure separate from the GPS arrival state.
+// Its leg identifies fixes that cannot distinguish departure from arrival.
+const displayDepartureAtom = atom<
+  | (ImuLegContext & {
+      etaDeparture?: ImuEtaDeparture;
+      etaApproaching: boolean;
+      leg: Leg;
+      correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
+    })
+  | null
+>(null);
+
+// A refetch can replace all station objects while preserving the same service.
+export const sameRouteStation = (a: Station | null, b: Station | null) =>
+  a === b ||
+  (a?.id != null &&
+    a.id === b?.id &&
+    a.groupId === b.groupId &&
+    a.line?.id === b.line?.id &&
+    a.line?.transportType === b.line?.transportType &&
+    a.trainType?.groupId === b.trainType?.groupId &&
+    a.stopCondition === b.stopCondition);
+export const sameRouteStops = (a: Station[], b: Station[]) =>
+  a === b ||
+  (a.length === b.length &&
+    a.every((station, i) => sameRouteStation(station, b[i])));
+
+export const activeImuDepartureAtom = atom((get) => {
+  const departure = get(displayDepartureAtom);
+  if (
+    !departure ||
+    !sameRouteStation(get(stationAtom), departure.origin) ||
+    !sameRouteStation(get(selectedBoundAtom), departure.bound) ||
+    get(selectedDirectionAtom) !== departure.direction ||
+    !sameRouteStops(get(stationsAtom), departure.stations) ||
+    get(manualStationCorrectionAtom) !== departure.correction ||
+    get(autoModeEnabledAtom)
+  )
+    return null;
+  return departure;
+});
+
+export const imuEtaTargetAtom = atom((get) => {
+  const departure = get(activeImuDepartureAtom);
+  return departure?.etaDeparture ? departure.target : null;
+});
+
+// Ignore a callback queued for a previous stop, direction or visit.
+export const markImuEtaApproachAtom = atom(
+  null,
+  (
+    get,
+    set,
+    departure: NonNullable<ExtractAtomValue<typeof activeImuDepartureAtom>>
+  ) => {
+    if (
+      departure === get(activeImuDepartureAtom) &&
+      departure.etaDeparture &&
+      !departure.etaApproaching
+    )
+      set(displayDepartureAtom, { ...departure, etaApproaching: true });
+  }
+);
+export const etaApproachStationAtom = atom((get) => {
+  const departure = get(activeImuDepartureAtom);
+  return departure?.etaApproaching ? departure.target : null;
+});
+export const displayApproachingAtom = atom((get) => {
+  const departure = get(activeImuDepartureAtom);
+  return departure?.etaDeparture
+    ? departure.etaApproaching
+    : get(approachingAtom);
+});
+
+export const displayArrivedAtom = atom(
+  (get) => get(arrivedAtom) && !get(activeImuDepartureAtom)
+);
+
+export const showImuDepartureAtom = atom(
+  null,
+  (
+    get,
+    set,
+    {
+      leg,
+      originGroupId,
+      targetVisit,
+      etaDeparture,
+      etaRoute,
+      stations,
+      bound,
+      direction,
+    }: {
+      leg: Leg;
+      originGroupId?: number | null;
+      targetVisit?: Station;
+      etaDeparture?: ImuEtaDeparture;
+      etaRoute?: ImuLegContext['etaRoute'];
+      stations: Station[];
+      bound: Station | null;
+      direction: LineDirection | null;
+    }
+  ) => {
+    const origin = get(stationAtom);
+    const currentStations = get(stationsAtom);
+    const eligible = (station: Station) =>
+      targetVisit
+        ? sameRouteStation(station, targetVisit)
+        : !getIsPass(station);
+    const target =
+      currentStations.find((s) => s.id === leg.toId && eligible(s)) ??
+      currentStations.find(
+        (s) => s.id != null && leg.toAliases?.includes(s.id) && eligible(s)
+      );
+    if (
+      (!get(arrivedAtom) && etaDeparture == null) ||
+      !origin ||
+      !bound ||
+      !direction ||
+      get(autoModeEnabledAtom) ||
+      origin.line?.transportType !== TransportType.Rail ||
+      target?.line?.transportType !== TransportType.Rail ||
+      !sameRouteStops(stations, currentStations) ||
+      !sameRouteStation(bound, get(selectedBoundAtom)) ||
+      direction !== get(selectedDirectionAtom) ||
+      (origin.id !== leg.fromId &&
+        (originGroupId == null || origin.groupId !== originGroupId))
+    )
+      return false;
+    // Sensor subscriptions can restart on the same leg. Keep its first departure
+    // even when a second publisher or a refreshed ETA supplies a new Leg object.
+    const active = get(activeImuDepartureAtom);
+    const previous =
+      active?.etaDeparture && sameRouteStation(active.target, target)
+        ? active
+        : null;
+    if (
+      previous &&
+      (!etaDeparture ||
+        (previous.leg.etaSeconds === leg.etaSeconds &&
+          previous.etaRoute?.service === etaRoute?.service &&
+          previous.etaRoute?.targetIndex === etaRoute?.targetIndex))
+    )
+      return false;
+    set(lastImuArrivalAtom, null);
+    set(displayDepartureAtom, {
+      leg,
+      etaDeparture: previous?.etaDeparture ?? etaDeparture,
+      etaRoute,
+      etaApproaching: previous?.etaApproaching ?? false,
+      target,
+      origin,
+      bound,
+      stations: currentStations,
+      direction,
+      correction: get(manualStationCorrectionAtom),
+    });
+    // Switch the station name immediately, even midway through a language cycle.
+    set(
+      headerStateAtom,
+      (previous) =>
+        previous.replace(/^CURRENT/, 'NEXT') as HeaderTransitionState
+    );
+    return true;
+  }
+);
+
+export const clearImuDepartureAtom = atom(null, (get, set, leg: Leg) => {
+  if (get(displayDepartureAtom)?.leg === leg) set(displayDepartureAtom, null);
+});
+
 const readStationState = (get: Getter): StationState => ({
   arrived: get(arrivedAtom),
   approaching: get(approachingAtom),
@@ -52,6 +350,46 @@ const stationState = atom(
   (get, set, update: SetStateAction<StationState>) => {
     const prev = readStationState(get);
     const next = typeof update === 'function' ? update(prev) : update;
+    // Once positioning takes over, a later stop at the same station is a new visit.
+    const departure = get(displayDepartureAtom);
+    const recovery = get(lastGpsRecoveryAtom);
+    const visit = get(stationVisitAtom);
+    if (departure || recovery || visit || get(etaAnchorAtom)) {
+      const changedRoute =
+        !sameRouteStation(prev.selectedBound, next.selectedBound) ||
+        prev.selectedDirection !== next.selectedDirection ||
+        !sameRouteStops(prev.stations, next.stations);
+      if (changedRoute) set(etaAnchorAtom, null);
+      if (
+        visit &&
+        (changedRoute || !sameRouteStation(visit.station, next.station))
+      )
+        set(stationVisitAtom, null);
+      if (
+        departure &&
+        (changedRoute ||
+          !sameRouteStation(prev.station, next.station) ||
+          (prev.arrived !== next.arrived &&
+            (next.arrived || departure.etaDeparture == null)))
+      ) {
+        set(displayDepartureAtom, null);
+      }
+      // The recovered visit is unique on this service. GPS can select either
+      // line's station ID at a junction while still on the same platform.
+      if (
+        recovery &&
+        (changedRoute ||
+          !next.station ||
+          (!getIsPass(
+            next.station,
+            visit && sameRouteStation(visit.station, next.station)
+              ? visit.timestamp
+              : get(locationAtom)?.timestamp
+          ) &&
+            !recovery.isRecoveredPlatform(next.station)))
+      )
+        set(lastGpsRecoveryAtom, null);
+    }
     if (!Object.is(prev.arrived, next.arrived)) {
       set(arrivedAtom, next.arrived);
     }

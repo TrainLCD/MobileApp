@@ -175,9 +175,9 @@ export const TrainTypeListModal = ({
       return '';
     }
 
-    return isJapanese
-      ? `${destination.name ?? ''}方面`
-      : `${destination.nameRoman ?? ''}`;
+    return translate('directionNames', {
+      names: (isJapanese ? destination.name : destination.nameRoman) ?? '',
+    });
   }, [destination]);
 
   const trainTypes = useMemo(() => {

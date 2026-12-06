@@ -2,7 +2,7 @@ import { useAtomValue } from 'jotai';
 import { useMemo } from 'react';
 import type { Station } from '~/@types/graphql';
 import {
-  arrivedAtom,
+  displayArrivedAtom,
   selectedDirectionAtom,
   stationsAtom,
 } from '../store/atoms/station';
@@ -12,7 +12,7 @@ import { useLoopLine } from './useLoopLine';
 
 export const useSlicedStations = (): Station[] => {
   const stations = useAtomValue(stationsAtom);
-  const arrived = useAtomValue(arrivedAtom);
+  const arrived = useAtomValue(displayArrivedAtom);
   const selectedDirection = useAtomValue(selectedDirectionAtom);
 
   const currentStation = useCurrentStation();

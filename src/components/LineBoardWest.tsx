@@ -18,8 +18,8 @@ import { APP_THEME } from '~/models/Theme';
 import { selectedLineAtom } from '~/store/atoms/line';
 import { leftStationsAtom } from '~/store/atoms/navigation';
 import {
-  approachingAtom,
-  arrivedAtom,
+  displayApproachingAtom,
+  displayArrivedAtom,
   stationsAtom,
 } from '~/store/atoms/station';
 import { isEnAtom } from '~/store/selectors/isEn';
@@ -111,6 +111,7 @@ const StationName: React.FC<StationNameProps> = ({
       <Typography
         style={[
           styles.stationNameEn,
+          styles.englishStationNameSpacing,
           stationNameEnExtraStyle,
           passed ? styles.grayColor : null,
         ]}
@@ -485,8 +486,8 @@ const LineBoardWest: React.FC<Props> = ({
   arrivingLineColor,
 }: Props) => {
   const selectedLine = useAtomValue(selectedLineAtom);
-  const arrived = useAtomValue(arrivedAtom);
-  const approaching = useAtomValue(approachingAtom);
+  const arrived = useAtomValue(displayArrivedAtom);
+  const approaching = useAtomValue(displayApproachingAtom);
   const barWidth = useBarWidth();
   const dim = useLandscapeWindowDimensions();
 

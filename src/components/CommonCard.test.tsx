@@ -4,9 +4,12 @@ import { useRef } from 'react';
 import { Text } from 'react-native';
 import * as Reanimated from 'react-native-reanimated';
 import { TOEI_SHINJUKU_LINE_LOCAL } from '~/__fixtures__/line';
+import { setI18nConfig } from '~/translation';
 import { createStation } from '~/utils/test/factories';
 import { useBounds } from '../hooks';
 import { CommonCard } from './CommonCard';
+
+beforeAll(setI18nConfig);
 
 jest.mock('jotai', () => ({
   ...jest.requireActual('jotai'),

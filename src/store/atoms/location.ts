@@ -5,7 +5,7 @@ import { Platform } from 'react-native';
 import type { LineType } from '~/@types/graphql';
 import { MAX_PERMIT_ACCURACY } from '~/constants/location';
 import { BAD_ACCURACY_THRESHOLD } from '~/constants/threshold';
-import { getEtaPhaseNow } from '~/utils/etaPhaseNow';
+import { getEtaPositionNow } from '~/utils/etaPhaseNow';
 import { isBeyondEtaProgress } from '~/utils/etaProgressBound';
 import type { LocationProcessingOutcome } from '~/utils/locationDeliveryDiagnostics';
 import {
@@ -16,8 +16,9 @@ import {
   resetLocationPipelineStats,
 } from '~/utils/locationPipelineStats';
 import { store } from '..';
-import { etaAnchorAtom, etaStopsAtom } from './etaFallback';
-import stationState from './station';
+import { etaAnchorAtom } from './etaFallback';
+import { locationAtom } from './gpsProgress';
+import stationState, { confirmedGpsRecoveryAtom } from './station';
 
 const MAX_ACCURACY_HISTORY = 12;
 
@@ -106,11 +107,11 @@ const isAccuracyStable = (history: number[]): boolean => {
   return stddev / mean < MAX_STABLE_CV;
 };
 
-export const locationAtom = atom<Location.LocationObject | null>(null);
+export { locationAtom };
 // MAX_PERMIT_ACCURACYフィルタで棄却される測位も含めた、継続測位の生の値。
 // handleTrackingLocation経由でwatch/background双方が更新し、DevOverlayの診断表示で
 // 「フィルタで棄却された精度」も確認できるようにする。
-// DevOverlayはisDevApp時しか描画されないので、更新もそのとき（isDevApp）だけ行えば十分。
+// 本番では系統検知またはIMU記録に必要な間だけ更新する。
 export const rawLocationAtom = atom<Location.LocationObject | null>(null);
 export const accuracyHistoryAtom = atom<number[]>([]);
 const undergroundLocationAtom = atom(false);
@@ -204,7 +205,7 @@ export const setLocationAccuracyOutlier = (isOutlier: boolean) => {
 // MAX_PERMIT_ACCURACYフィルタで棄却される測位も含め、生の測位値を記録する。
 // startLocationUpdatesAsync経路ではフィルタがsetLocation到達前に値を捨てるため、
 // フィルタ前に本関数を呼ぶことで生の精度をDevOverlayから観測できるようにする。
-// 呼び出し側でisDevApp判定を行い、本番ビルドでは更新しないこと。
+// 走行画面の診断表示・系統検知・IMU記録で使う。
 export const setRawLocation = (location: Location.LocationObject) => {
   store.set(rawLocationAtom, location);
 };
@@ -230,7 +231,7 @@ const resyncLocationReference = (
 };
 
 // ETAの進行量上限から外れた測位を、何駅ぶんまで許容するか。単位は「停車駅」で、
-// 通過駅は数に入れない(isBeyondEtaProgressにstopStationIdsを渡す)。
+// 通過駅は数に入れない(isBeyondEtaProgressにその日の停車駅を渡す)。
 // ETAは停車時間や加減速の見積もりぶん実際とずれるので、隣の停車駅1つぶんの余裕を持たせる。
 const ETA_BOUND_TOLERANCE_STATIONS = 1;
 
@@ -256,17 +257,18 @@ const resetEtaBoundHold = () => {
  */
 const isImplausibleByEta = (location: Location.LocationObject): boolean => {
   const anchor = store.get(etaAnchorAtom);
-  const phase = getEtaPhaseNow(location.timestamp);
-  if (!anchor || !phase) {
+  const position = getEtaPositionNow(location.timestamp);
+  if (!anchor || !position) {
     resetEtaBoundHold();
     return false;
   }
+  const { phase, anchorRouteIndex, targetRouteIndex } = position;
   const targetStationId =
     phase.kind === 'DWELLING' ? phase.stationId : phase.targetStationId;
 
   // アンカーが張り直された(次駅へ到着した等)ならETAは新しい観測に基づくので、
   // 打ち切り状態を解除して再び信用する。
-  const context = `${anchor.stationId}:${anchor.kind}:${targetStationId}`;
+  const context = `${anchor.stationId}:${anchor.kind}:${targetStationId}:${targetRouteIndex ?? ''}`;
   if (etaBoundBypassedContext !== null && etaBoundBypassedContext !== context) {
     resetEtaBoundHold();
   }
@@ -280,7 +282,10 @@ const isImplausibleByEta = (location: Location.LocationObject): boolean => {
     toleranceStations: ETA_BOUND_TOLERANCE_STATIONS,
     // 許容は停車駅単位で数える。stationsは通過駅を含むため、ETA側の停車駅リストを
     // 渡さないと急行の通過駅ぶんだけ許容が目減りする。
-    stopStationIds: store.get(etaStopsAtom).map((s) => s.stationId),
+    scheduledStops: position.stops,
+    anchorRouteIndex,
+    targetRouteIndex,
+    nextAfterTerminal: store.get(confirmedGpsRecoveryAtom)?.nextStation,
   });
   if (!beyond) {
     // 範囲内の測位が届いた＝ETAと実測が再び噛み合った

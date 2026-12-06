@@ -7,11 +7,11 @@ import {
   useReachability,
 } from 'react-native-watch-connectivity';
 import type { Station } from '~/@types/graphql';
-import { isJapanese } from '~/translation';
+import { isJapanese, translate } from '~/translation';
 import { getLocalizedLineName, isBusLine } from '~/utils/line';
 import { parenthesisRegexp } from '../constants';
 import {
-  arrivedAtom,
+  displayArrivedAtom,
   selectedDirectionAtom,
   stationsAtom,
 } from '../store/atoms/station';
@@ -25,7 +25,7 @@ import { useNumbering } from './useNumbering';
 import { useStoppingState } from './useStoppingState';
 
 export const useAppleWatch = (): void => {
-  const arrived = useAtomValue(arrivedAtom);
+  const arrived = useAtomValue(displayArrivedAtom);
   const stations = useAtomValue(stationsAtom);
   const selectedDirection = useAtomValue(selectedDirectionAtom);
   const station = useCurrentStation();
@@ -45,12 +45,13 @@ export const useAppleWatch = (): void => {
   );
 
   const boundStationName = useMemo(() => {
-    const enPrefix = 'For ';
-    const jaSuffix = isFullLoopLine || isPartiallyLoopLine ? '方面' : 'ゆき';
-
-    return `${isJapanese ? '' : enPrefix}${directionalStops
+    const names = directionalStops
       .map((s: Station) => (isJapanese ? s.name : s.nameRoman))
-      .join(isJapanese ? '・' : '/')}${isJapanese ? jaSuffix : ''}`;
+      .join(translate('directionSeparator'));
+    return translate(
+      isFullLoopLine || isPartiallyLoopLine ? 'watchLoopBound' : 'watchBound',
+      { names }
+    );
   }, [directionalStops, isFullLoopLine, isPartiallyLoopLine]);
 
   // 全駅リストは駅一覧か方向が変わった時だけ作り直す。

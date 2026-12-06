@@ -1,19 +1,24 @@
-/** biome-ignore-all lint/suspicious/noExplicitAny: テストコードまで型安全にするのはつらい */
-import { renderHook } from '@testing-library/react-native';
+import { act, renderHook } from '@testing-library/react-native';
+import { getDefaultStore } from 'jotai';
 import { useConsoleTelemetry } from '~/hooks/useConsoleTelemetry';
-import { useTelemetryEnabled } from '~/hooks/useTelemetryEnabled';
+import { consoleLogOptInAtom } from '~/store/atoms/telemetry';
+import tuningState from '~/store/atoms/tuning';
 
+jest.mock('expo-application', () => ({
+  nativeApplicationVersion: '1.2.3',
+  nativeBuildVersion: '42',
+}));
+jest.mock('expo-crypto', () => ({ randomUUID: () => 'console-test-session' }));
+jest.mock('~/utils/isDevApp', () => ({ isDevApp: true }));
 jest.mock('expo-device', () => ({ modelName: 'MockDevice' }));
 jest.mock('~/utils/telemetryConfig', () => ({
   isTelemetryEnabledByBuild: true,
-}));
-jest.mock('~/hooks/useTelemetryEnabled', () => ({
-  useTelemetryEnabled: jest.fn(),
 }));
 jest.mock('~/constants/telemetry', () => ({
   TELEMETRY_MAX_QUEUE_SIZE: 5,
 }));
 
+const store = getDefaultStore();
 let mockFetch: jest.Mock;
 
 // NOTE: console.* のオリジナルを保存してテスト間で復元する
@@ -28,11 +33,14 @@ describe('useConsoleTelemetry (enabled)', () => {
   beforeEach(() => {
     mockFetch = jest.fn().mockResolvedValue({
       ok: true,
-      json: () => Promise.resolve({ ok: true }),
+      json: async () => ({
+        data: { sendLogEvent: { sessionId: 'console-test-session' } },
+      }),
     });
     global.fetch = mockFetch;
 
-    (useTelemetryEnabled as jest.Mock).mockReturnValue(true);
+    store.set(tuningState, (prev) => ({ ...prev, telemetryEnabled: true }));
+    store.set(consoleLogOptInAtom, true);
 
     jest.useFakeTimers();
   });
@@ -54,21 +62,35 @@ describe('useConsoleTelemetry (enabled)', () => {
       useConsoleTelemetry('https://example.com', 'test-token')
     );
 
+    const timestamp = Date.now();
     console.log('test message');
+    expect(mockFetch).not.toHaveBeenCalled();
 
     jest.advanceTimersByTime(5000);
     await Promise.resolve();
     await Promise.resolve();
 
     const logCalls = mockFetch.mock.calls.filter(
-      (call: any[]) => call[0] === 'https://example.com/api/log'
+      ([url]) => url === 'https://example.com/graphql'
     );
     expect(logCalls.length).toBeGreaterThanOrEqual(1);
     const body = JSON.parse(logCalls[0][1].body);
-    expect(body.log.message).toBe('test message');
-    expect(body.log.level).toBe('info');
-    expect(body.log.type).toBe('app');
-    expect(body.device).toBe('MockDevice');
+    expect(logCalls[0][1].method).toBe('POST');
+    expect(body.query).toContain(
+      'mutation SendLogEvent($input: LogEventInput!)'
+    );
+    expect(body.query).toContain('sendLogEvent(input: $input)');
+    expect(body.variables.input).toEqual({
+      sessionId: 'console-test-session',
+      device: 'MockDevice',
+      appVersion: '1.2.3(42)',
+      platform: 'ios',
+      channel: 'canary',
+      timestamp,
+      type: 'app',
+      level: 'info',
+      message: 'test message',
+    });
 
     unmount();
   });
@@ -85,12 +107,12 @@ describe('useConsoleTelemetry (enabled)', () => {
     await Promise.resolve();
 
     const logCalls = mockFetch.mock.calls.filter(
-      (call: any[]) => call[0] === 'https://example.com/api/log'
+      ([url]) => url === 'https://example.com/graphql'
     );
     expect(logCalls.length).toBeGreaterThanOrEqual(1);
     const body = JSON.parse(logCalls[0][1].body);
-    expect(body.log.level).toBe('error');
-    expect(body.log.message).toBe('something failed');
+    expect(body.variables.input.level).toBe('error');
+    expect(body.variables.input.message).toBe('something failed');
 
     unmount();
   });
@@ -107,11 +129,11 @@ describe('useConsoleTelemetry (enabled)', () => {
     await Promise.resolve();
 
     const logCalls = mockFetch.mock.calls.filter(
-      (call: any[]) => call[0] === 'https://example.com/api/log'
+      ([url]) => url === 'https://example.com/graphql'
     );
     expect(logCalls.length).toBeGreaterThanOrEqual(1);
     const body = JSON.parse(logCalls[0][1].body);
-    expect(body.log.level).toBe('warn');
+    expect(body.variables.input.level).toBe('warn');
 
     unmount();
   });
@@ -128,11 +150,11 @@ describe('useConsoleTelemetry (enabled)', () => {
     await Promise.resolve();
 
     const logCalls = mockFetch.mock.calls.filter(
-      (call: any[]) => call[0] === 'https://example.com/api/log'
+      ([url]) => url === 'https://example.com/graphql'
     );
     expect(logCalls.length).toBeGreaterThanOrEqual(1);
     const body = JSON.parse(logCalls[0][1].body);
-    expect(body.log.level).toBe('debug');
+    expect(body.variables.input.level).toBe('debug');
 
     unmount();
   });
@@ -149,11 +171,11 @@ describe('useConsoleTelemetry (enabled)', () => {
     await Promise.resolve();
 
     const logCalls = mockFetch.mock.calls.filter(
-      (call: any[]) => call[0] === 'https://example.com/api/log'
+      ([url]) => url === 'https://example.com/graphql'
     );
     expect(logCalls.length).toBeGreaterThanOrEqual(1);
     const body = JSON.parse(logCalls[0][1].body);
-    expect(body.log.message).toBe('data: {"key":"value"} 42');
+    expect(body.variables.input.message).toBe('data: {"key":"value"} 42');
 
     unmount();
   });
@@ -170,11 +192,11 @@ describe('useConsoleTelemetry (enabled)', () => {
     await Promise.resolve();
 
     const logCalls = mockFetch.mock.calls.filter(
-      (call: any[]) => call[0] === 'https://example.com/api/log'
+      ([url]) => url === 'https://example.com/graphql'
     );
     expect(logCalls.length).toBeGreaterThanOrEqual(1);
     const body = JSON.parse(logCalls[0][1].body);
-    expect(body.log.message).toBe('TypeError: invalid type');
+    expect(body.variables.input.message).toBe('TypeError: invalid type');
 
     unmount();
   });
@@ -191,12 +213,12 @@ describe('useConsoleTelemetry (enabled)', () => {
     await Promise.resolve();
 
     const logCalls = mockFetch.mock.calls.filter(
-      (call: any[]) => call[0] === 'https://example.com/api/log'
+      ([url]) => url === 'https://example.com/graphql'
     );
     expect(logCalls.length).toBeGreaterThanOrEqual(1);
     const body = JSON.parse(logCalls[0][1].body);
-    expect(body.log.message).toContain('[REDACTED]');
-    expect(body.log.message).not.toContain('my-super-secret-token');
+    expect(body.variables.input.message).toContain('[REDACTED]');
+    expect(body.variables.input.message).not.toContain('my-super-secret-token');
 
     unmount();
   });
@@ -213,7 +235,7 @@ describe('useConsoleTelemetry (enabled)', () => {
     await Promise.resolve();
 
     const logCalls = mockFetch.mock.calls.filter(
-      (call: any[]) => call[0] === 'https://example.com/api/log'
+      ([url]) => url === 'https://example.com/graphql'
     );
     expect(logCalls.length).toBeGreaterThanOrEqual(1);
     expect(logCalls[0][1].headers.Authorization).toBe('Bearer my-secret-token');
@@ -236,13 +258,13 @@ describe('useConsoleTelemetry (enabled)', () => {
     await Promise.resolve();
 
     const logCalls = mockFetch.mock.calls.filter(
-      (call: any[]) => call[0] === 'https://example.com/api/log'
+      ([url]) => url === 'https://example.com/graphql'
     );
     // キューサイズ上限の5件だけ送信される
     expect(logCalls.length).toBe(5);
     // 古いメッセージがdropされ、新しいほうが残る
     const firstBody = JSON.parse(logCalls[0][1].body);
-    expect(firstBody.log.message).toBe('message-5');
+    expect(firstBody.variables.input.message).toBe('message-5');
 
     unmount();
   });
@@ -267,7 +289,7 @@ describe('useConsoleTelemetry (enabled)', () => {
   });
 
   test('should handle fetch failures silently', async () => {
-    mockFetch.mockRejectedValue(new Error('Network error'));
+    mockFetch.mockRejectedValueOnce(new Error('Network error'));
 
     const { unmount } = renderHook(() =>
       useConsoleTelemetry('https://example.com', 'test-token')
@@ -275,14 +297,85 @@ describe('useConsoleTelemetry (enabled)', () => {
 
     console.log('will fail to send');
 
-    jest.advanceTimersByTime(5000);
-    await Promise.resolve();
-    await Promise.resolve();
+    await jest.advanceTimersByTimeAsync(10000);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
 
-    // エラーがスローされず正常に動作すること
-    expect(mockFetch).toHaveBeenCalled();
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ errors: [{ message: 'unauthorized' }] }),
+    });
+    console.warn('next message');
+    await jest.advanceTimersByTimeAsync(10000);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(
+      JSON.parse(mockFetch.mock.calls[1][1].body).variables.input.message
+    ).toBe('next message');
 
     unmount();
+  });
+
+  test('buffers logs while the previous GraphQL response body is pending', async () => {
+    let finish!: () => void;
+    const body = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    mockFetch.mockResolvedValueOnce({ ok: true, json: () => body });
+    const { unmount } = renderHook(() =>
+      useConsoleTelemetry('https://example.com')
+    );
+    console.warn('first');
+    await jest.advanceTimersByTimeAsync(5000);
+    console.error('second');
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    finish();
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(
+      mockFetch.mock.calls.map(
+        ([, init]) => JSON.parse(init.body).variables.input.message
+      )
+    ).toEqual(['first', 'second']);
+    unmount();
+  });
+
+  test.each(['console', 'telemetry'])(
+    'discards queued logs on %s opt-out',
+    async (setting) => {
+      const { unmount } = renderHook(() =>
+        useConsoleTelemetry('https://example.com')
+      );
+      console.warn('queued before opt-out');
+      act(() => {
+        if (setting === 'console') store.set(consoleLogOptInAtom, false);
+        else
+          store.set(tuningState, (prev) => ({
+            ...prev,
+            telemetryEnabled: false,
+          }));
+      });
+      console.warn('after opt-out');
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(mockFetch).not.toHaveBeenCalled();
+      unmount();
+    }
+  );
+
+  test('does not capture console output with only the original telemetry opt-in', async () => {
+    store.set(consoleLogOptInAtom, false);
+    const before = console.warn;
+    const { unmount } = renderHook(() =>
+      useConsoleTelemetry('https://example.com')
+    );
+    expect(console.warn).toBe(before);
+    console.warn('before explicit consent');
+    act(() => store.set(consoleLogOptInAtom, true));
+    console.warn('after explicit consent');
+    unmount();
+    expect(
+      mockFetch.mock.calls.map(
+        ([, init]) => JSON.parse(init.body).variables.input.message
+      )
+    ).toEqual(['after explicit consent']);
   });
 
   test('should not send if baseUrl is empty', () => {

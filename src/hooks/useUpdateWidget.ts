@@ -3,12 +3,12 @@ import { useEffect, useMemo } from 'react';
 import { getLocalizedLineName } from '~/utils/line';
 import { getWidgetStationNumber } from '~/utils/widgetStationNumber';
 import {
-  approachingAtom,
-  arrivedAtom,
+  displayApproachingAtom,
+  displayArrivedAtom,
   selectedBoundAtom,
   stationsAtom,
 } from '../store/atoms/station';
-import { isJapanese } from '../translation';
+import { isJapanese, translate } from '../translation';
 import getIsPass from '../utils/isPass';
 import {
   clearWidget,
@@ -34,8 +34,8 @@ export const useUpdateWidget = (): void => {
   const selectedBound = useAtomValue(selectedBoundAtom);
   const stations = useAtomValue(stationsAtom);
   const currentLine = useCurrentLine();
-  const arrived = useAtomValue(arrivedAtom);
-  const approaching = useAtomValue(approachingAtom);
+  const arrived = useAtomValue(displayArrivedAtom);
+  const approaching = useAtomValue(displayApproachingAtom);
   const previousStation = useCurrentStation(true);
   const currentStation = useCurrentStation(false, true);
   const displayNextStation = useDisplayNextStation();
@@ -63,9 +63,9 @@ export const useUpdateWidget = (): void => {
   const boundStationName = useMemo(() => {
     const names = directionalStops
       .map((s) => (isJapanese ? s.name : s.nameRoman))
-      .join(isJapanese ? '・' : '/');
+      .join(translate('directionSeparator'));
 
-    return isJapanese ? `${names}方面` : names;
+    return translate('directionNames', { names });
   }, [directionalStops]);
 
   const widgetState = useMemo(
@@ -74,12 +74,15 @@ export const useUpdateWidget = (): void => {
       lineColor: currentLine?.color ?? '',
       lineSymbol: currentNumbering?.lineSymbol ?? '',
       boundStationName,
+      approaching: approaching && !arrived,
       stationName,
       nextStationName,
       stationNumber,
       nextStationNumber,
     }),
     [
+      arrived,
+      approaching,
       boundStationName,
       currentLine,
       currentNumbering?.lineSymbol,

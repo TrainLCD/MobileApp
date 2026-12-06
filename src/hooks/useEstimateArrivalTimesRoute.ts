@@ -155,6 +155,11 @@ export const useEstimateArrivalTimesRoute = (options?: { skip?: boolean }) => {
   }, [data, filteringId, skip, routeLegs, connectedData, connectedSkip]);
 
   return routeLegs
-    ? { route: matchedRoute, loading: connectedLoading, error: connectedError }
-    : { route: matchedRoute, loading, error };
+    ? {
+        route: matchedRoute,
+        loading: connectedLoading,
+        error: connectedError,
+        travelsInStoredOrder,
+      }
+    : { route: matchedRoute, loading, error, travelsInStoredOrder };
 };

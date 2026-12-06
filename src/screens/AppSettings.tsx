@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
+import { nativeApplicationVersion, nativeBuildVersion } from 'expo-application';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as WebBrowser from 'expo-web-browser';
 import { useAtomValue } from 'jotai';
@@ -77,7 +78,7 @@ const styles = StyleSheet.create({
     marginHorizontal: 24,
     marginTop: 24,
   },
-  betaNotice: {
+  buildInfo: {
     fontSize: RFValue(12),
     fontWeight: 'bold',
     textAlign: 'center',
@@ -222,6 +223,16 @@ const SettingsItem = ({
 };
 
 const AppSettingsScreen: React.FC = () => {
+  const releaseNotice = isDevApp
+    ? translate('canaryNotice')
+    : isBetaBuild
+      ? translate('betaNotice')
+      : null;
+  const version =
+    nativeApplicationVersion && nativeBuildVersion
+      ? `v${nativeApplicationVersion}(${nativeBuildVersion})`
+      : null;
+  const buildInfo = [releaseNotice, version].filter(Boolean).join('\n');
   const [headerHeight, setHeaderHeight] = useState(0);
   const [themeItemLayout, setThemeItemLayout] = useState<ItemLayout | null>(
     null
@@ -492,18 +503,14 @@ const AppSettingsScreen: React.FC = () => {
       {
         id: 'other',
         titleKey: 'settingsSectionOther',
-        // 試験的機能はカナリアリリース(devアプリ)限定で表示する
-        items: isDevApp
-          ? [
-              {
-                id: SETTING_ITEM_ID_MAP.personalize_experimental,
-                title: translate('experimentalSettings'),
-                color: '#AF52DE',
-                onPress: () =>
-                  navigation.navigate('ExperimentalSettings' as never),
-              },
-            ]
-          : [],
+        items: [
+          {
+            id: SETTING_ITEM_ID_MAP.personalize_experimental,
+            title: translate('experimentalSettings'),
+            color: '#AF52DE',
+            onPress: () => navigation.navigate('ExperimentalSettings' as never),
+          },
+        ],
       },
     ];
     return sections.filter((section) => section.items.length > 0);
@@ -646,11 +653,8 @@ const AppSettingsScreen: React.FC = () => {
           </View>
 
           {/* ビルド情報 */}
-          {isDevApp || isBetaBuild ? (
-            <Typography style={styles.betaNotice}>
-              {isDevApp ? translate('canaryNotice') : ''}
-              {!isDevApp && isBetaBuild ? translate('betaNotice') : ''}
-            </Typography>
+          {buildInfo ? (
+            <Typography style={styles.buildInfo}>{buildInfo}</Typography>
           ) : null}
         </RNAnimated.ScrollView>
       </SafeAreaView>

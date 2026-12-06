@@ -12,9 +12,10 @@ import {
 } from 'react';
 import { Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type {
-  GetStationSearchCandidatesQueryVariables,
-  Station,
+import {
+  type GetStationSearchCandidatesQueryVariables,
+  type Station,
+  TransportType,
 } from '~/@types/graphql';
 import { LED_THEME_BG_COLOR } from '~/constants/color';
 import { PREFECTURES_JA } from '~/constants/province';
@@ -42,8 +43,10 @@ import { CommonCard } from './CommonCard';
 import { CustomModal } from './CustomModal';
 import { EmptyLineSeparator } from './EmptyLineSeparator';
 import { EmptyResult } from './EmptyResult';
+import { FilterValueChip } from './FilterValueChip';
 import { Heading } from './Heading';
 import { SearchBar } from './SearchBar';
+import { FilterAxisChip, FilterOptionsPanel } from './TrainTypeFilterBar';
 import Typography from './Typography';
 
 type GetStationsByNameData = {
@@ -99,7 +102,8 @@ const styles = StyleSheet.create({
     zIndex: 1,
     justifyContent: 'center',
     paddingHorizontal: 24,
-    paddingVertical: 21,
+    paddingTop: 21,
+    paddingBottom: 12,
   },
   title: {
     width: '100%',
@@ -114,9 +118,9 @@ const styles = StyleSheet.create({
     lineHeight: 16,
     marginBottom: 16,
   },
+  filterRow: { marginTop: 10, alignItems: 'flex-start' },
   flatListContentContainer: {
     paddingHorizontal: 24,
-    paddingTop: 150,
     paddingBottom: 72,
   },
 });
@@ -157,13 +161,15 @@ export const StationSearchModal = ({ visible, onClose, onSelect }: Props) => {
   // 取り直すと端末の位置情報設定のダイアログが再び出て、断った直後の操作を妨げる。
   // 再取得は路線選択画面の「位置情報を再取得」から明示的に行う
   const skipLocationRefresh = showHint && stationResolveFailed;
-  const headerHeight = 150 + (showHint ? HINT_EXTRA_HEIGHT : 0);
-
-  const {
-    data: stationsNearbyData,
-    loading: fetchStationsNearbyLoading,
-    error: fetchStationsNearbyError,
-  } = useNearbyStations({ latitude, longitude, visible });
+  // 周辺駅と駅名候補には、同じ交通手段の検索条件を使います。
+  const [includeBus, setIncludeBus] = useState(false);
+  const lastSearch = useRef('');
+  const transportType = includeBus
+    ? TransportType.RailAndBus
+    : TransportType.Rail;
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [measuredHeaderHeight, setMeasuredHeaderHeight] = useState(0);
+  const estimatedHeaderHeight = 184 + (showHint ? HINT_EXTRA_HEIGHT : 0);
 
   const [
     fetchStationsByName,
@@ -177,6 +183,17 @@ export const StationSearchModal = ({ visible, onClose, onSelect }: Props) => {
     GetStationsByNameData,
     GetStationSearchCandidatesQueryVariables
   >(GET_STATION_SEARCH_CANDIDATES);
+
+  const {
+    data: stationsNearbyData,
+    loading: fetchStationsNearbyLoading,
+    error: fetchStationsNearbyError,
+  } = useNearbyStations({
+    latitude,
+    longitude,
+    visible: visible && !fetchStationsByNameCalled,
+    transportType,
+  });
 
   useEffect(() => {
     if (!visible) {
@@ -317,10 +334,25 @@ export const StationSearchModal = ({ visible, onClose, onSelect }: Props) => {
       }
 
       cancelSelection();
-      fetchStationsByName({ variables: { name: query } });
+      lastSearch.current = query;
+      fetchStationsByName({ variables: { name: query, transportType } });
     },
-    [cancelSelection, fetchStationsByName]
+    [cancelSelection, fetchStationsByName, transportType]
   );
+
+  const changeIncludeBus = (next: boolean) => {
+    if (includeBus === next) return;
+    cancelSelection();
+    setIncludeBus(next);
+    if (lastSearch.current) {
+      fetchStationsByName({
+        variables: {
+          name: lastSearch.current,
+          transportType: next ? TransportType.RailAndBus : TransportType.Rail,
+        },
+      });
+    }
+  };
 
   const isLoading = fetchStationsByNameCalled
     ? fetchStationsByNameLoading
@@ -328,7 +360,7 @@ export const StationSearchModal = ({ visible, onClose, onSelect }: Props) => {
 
   const stations = useMemo(
     () =>
-      isLoading
+      isLoading || (fetchStationsByNameCalled && fetchStationsByNameError)
         ? []
         : fetchStationsByNameCalled
           ? getUniqueStations(stationsByNameData?.stationsByName)
@@ -338,6 +370,7 @@ export const StationSearchModal = ({ visible, onClose, onSelect }: Props) => {
       stationsByNameData?.stationsByName,
       fetchStationsByNameCalled,
       isLoading,
+      fetchStationsByNameError,
     ]
   );
 
@@ -346,16 +379,14 @@ export const StationSearchModal = ({ visible, onClose, onSelect }: Props) => {
     onClose();
   }, [cancelSelection, onClose]);
 
-  // ヘッダー(150) + アイテム(80*件数) + セパレーター(8*(件数-1)) + フッター(72)
+  // ヘッダー + アイテム(80*件数) + セパレーター(8*(件数-1)) + フッター(72)
+  const headerHeight = measuredHeaderHeight || estimatedHeaderHeight;
   const dynamicMinHeight = useMemo(() => {
     // ローディング中・エラー時はSkeleton2つ分の高さを最低限確保
     const count = Math.max(isLoading ? 2 : 0, stations?.length ?? 0);
     const content = headerHeight + count * 80 + Math.max(0, count - 1) * 8 + 72;
-    return Math.min(
-      Math.max(content, 390 + (showHint ? HINT_EXTRA_HEIGHT : 0)),
-      windowHeight * 0.75
-    );
-  }, [stations?.length, windowHeight, isLoading, headerHeight, showHint]);
+    return Math.min(Math.max(content, headerHeight + 240), windowHeight * 0.75);
+  }, [stations?.length, windowHeight, isLoading, headerHeight]);
 
   return (
     <CustomModal
@@ -378,6 +409,9 @@ export const StationSearchModal = ({ visible, onClose, onSelect }: Props) => {
       ]}
     >
       <View
+        onLayout={(event) =>
+          setMeasuredHeaderHeight(event.nativeEvent.layout.height)
+        }
         style={[
           styles.headerContainer,
           { backgroundColor: isLEDTheme ? LED_THEME_BG_COLOR : undefined },
@@ -419,6 +453,26 @@ export const StationSearchModal = ({ visible, onClose, onSelect }: Props) => {
           </Typography>
         ) : null}
         <SearchBar onSearch={handleSearchStations} nameSearch />
+        <View style={styles.filterRow}>
+          <FilterAxisChip
+            label={translate('stationTransportFilter')}
+            selectedCount={includeBus ? 1 : 0}
+            open={filterOpen}
+            onPress={() => setFilterOpen(!filterOpen)}
+          />
+        </View>
+        {filterOpen ? (
+          <FilterOptionsPanel
+            heading={translate('stationTransportFilter')}
+            onReset={() => changeIncludeBus(false)}
+          >
+            <FilterValueChip
+              label={translate('includeBus')}
+              selected={includeBus}
+              onPress={() => changeIncludeBus(!includeBus)}
+            />
+          </FilterOptionsPanel>
+        ) : null}
       </View>
 
       <FlashList<Station>
@@ -435,7 +489,7 @@ export const StationSearchModal = ({ visible, onClose, onSelect }: Props) => {
         scrollIndicatorInsets={{ top: headerHeight, bottom: 72 }}
         ListEmptyComponent={
           <EmptyResult
-            loading={fetchStationsNearbyLoading || fetchStationsByNameLoading}
+            loading={isLoading}
             hasSearched={fetchStationsByNameCalled}
           />
         }

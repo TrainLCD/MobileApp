@@ -1,3 +1,5 @@
+import { uniqueVisitIndex } from './stationVisits';
+
 // ETAフォールバック(精度劣化・喪失時にETAデータで接近/到着状態を推定する機能)の
 // ドメイン型と純関数。ストアやReactに依存させず、単体テスト可能に保つ。
 
@@ -6,12 +8,22 @@
  * estimateArrivalTimes の stops から stopsHere === true のみを抽出し、
  * 進行方向順・絶対累積分(from駅基準)のまま渡すこと。
  */
-export type EtaFallbackStop = {
+export type EtaPlatformTime = {
   stationId: number;
+  aliases?: number[];
+  /** Index of the platform in the selected station list, including return visits. */
+  routeIndex?: number;
   /** from駅基準の累積到着分(絶対値) */
   cumulativeMinutes: number;
   /** from駅基準の累積発車分(絶対値) */
   departureCumulativeMinutes: number;
+};
+
+export type EtaFallbackStop = EtaPlatformTime & {
+  /** Each platform on a transfer with distinct arrival times, in travel order. */
+  platforms?: EtaPlatformTime[];
+  /** The stop observed on the previous service day in a cross-midnight schedule. */
+  retainedAnchorVisit?: true;
 };
 
 /**
@@ -23,6 +35,8 @@ export type EtaAnchor = {
   stationId: number;
   kind: 'AT_STATION' | 'DEPARTED';
   observedAtMs: number;
+  /** Date of arrival when a continued dwell or departure crosses a service day. */
+  visitHoliday?: boolean;
 };
 
 /** ETA仮想時計から推定した現在の走行フェーズ */
@@ -58,8 +72,11 @@ export const APPROACH_LEAD_MIN_MIN = 0.5;
 /** 接近リードの上限(分)。長い駅間でも接近開始が早すぎないよう頭打ちにする。 */
 export const APPROACH_LEAD_MAX_MIN = 1.5;
 
-const clamp = (value: number, min: number, max: number): number =>
-  Math.min(Math.max(value, min), max);
+export const approachLeadMinutes = (travelMinutes: number): number =>
+  Math.min(
+    Math.max(travelMinutes * APPROACH_LEAD_RATIO, APPROACH_LEAD_MIN_MIN),
+    APPROACH_LEAD_MAX_MIN
+  );
 
 /**
  * ETAデータとGPSで最後に確定した駅イベント(アンカー)からの経過時間で、
@@ -70,16 +87,21 @@ const clamp = (value: number, min: number, max: number): number =>
  *
  * @returns 推定フェーズ。アンカー駅が stops に無い場合は発動不可として null。
  */
-export const estimateEtaPhase = (
+export const estimateEtaPosition = (
   stops: EtaFallbackStop[],
   anchor: EtaAnchor,
   nowMs: number,
   options: EstimateEtaPhaseOptions
-): EtaPhase | null => {
+) => {
   const { arrivalConfirmMarginMin, minDwellMin } = options;
 
   // アンカー駅の位置。空配列や未収録データはここで null になり発動不可。
-  const i0 = stops.findIndex((s) => s.stationId === anchor.stationId);
+  const matchesAnchor = (s: EtaFallbackStop) =>
+    s.stationId === anchor.stationId || !!s.aliases?.includes(anchor.stationId);
+  const retained = stops.findIndex(
+    (s) => s.retainedAnchorVisit && matchesAnchor(s)
+  );
+  const i0 = retained >= 0 ? retained : uniqueVisitIndex(stops, matchesAnchor);
   if (i0 === -1) {
     return null;
   }
@@ -88,22 +110,49 @@ export const estimateEtaPhase = (
   // DEPARTED: 発車分を基準に次駅から評価。
   // AT_STATION: 到着分を基準に自駅から評価(観測喪失時点を到着直後とみなす保守的モデル)。
   const anchorStop = stops[i0];
+  const position = (phase: EtaPhase, target: EtaFallbackStop) => ({
+    phase,
+    anchorRouteIndex: anchorStop.routeIndex,
+    targetRouteIndex: target.routeIndex,
+  });
+  const platforms = anchorStop.platforms;
+  const observed = platforms
+    ? uniqueVisitIndex(
+        platforms,
+        (p) =>
+          p.stationId === anchor.stationId ||
+          !!p.aliases?.includes(anchor.stationId)
+      )
+    : -1;
+  const platform = platforms?.[observed];
+  // GPS can detect departure from the alighting platform during the transfer walk.
+  // Continue the clock through the boarding platform before moving to the next leg.
+  const transfer =
+    anchor.kind === 'DEPARTED' &&
+    platforms &&
+    observed >= 0 &&
+    observed + 1 < platforms.length;
   const base =
     anchor.kind === 'DEPARTED'
-      ? anchorStop.departureCumulativeMinutes
-      : anchorStop.cumulativeMinutes;
-  const scanStart = anchor.kind === 'DEPARTED' ? i0 + 1 : i0;
+      ? transfer && platform
+        ? platform.departureCumulativeMinutes
+        : anchorStop.departureCumulativeMinutes
+      : (platform?.cumulativeMinutes ?? anchorStop.cumulativeMinutes);
+  const timeline = transfer
+    ? [...platforms.slice(observed + 1), ...stops.slice(i0 + 1)]
+    : stops;
+  const scanStart = transfer ? 0 : anchor.kind === 'DEPARTED' ? i0 + 1 : i0;
 
   // 現在の仮想累積分(基準分 + アンカー観測からの経過分)。
   const m = base + (nowMs - anchor.observedAtMs) / 60_000;
 
-  const terminalStationId = stops[stops.length - 1].stationId;
+  const terminal = timeline[timeline.length - 1];
 
   // 直前停車駅の生の発車累積分。走査先頭では base を用いる。
   let prevDep = base;
 
-  for (let i = scanStart; i < stops.length; i += 1) {
-    const stop = stops[i];
+  for (let i = scanStart; i < timeline.length; i += 1) {
+    const stop = timeline[i];
     const arr = stop.cumulativeMinutes;
 
     // AT_STATION アンカーの自駅は到着済みなので接近判定をスキップし、
@@ -111,10 +160,13 @@ export const estimateEtaPhase = (
     if (anchor.kind === 'AT_STATION' && i === i0) {
       const effDep = Math.max(
         stop.departureCumulativeMinutes,
-        arr + minDwellMin
+        base + minDwellMin
       );
       if (m < effDep) {
-        return { kind: 'DWELLING', stationId: stop.stationId };
+        return position(
+          { kind: 'DWELLING', stationId: anchor.stationId },
+          stop
+        );
       }
       prevDep = stop.departureCumulativeMinutes;
       continue;
@@ -128,20 +180,22 @@ export const estimateEtaPhase = (
     );
     // 接近リードは駅間走行時間に比例させ 0.5〜1.5 分に clamp。
     // 走行時間が短い場合 lead が区間長を超えてよい(発車直後から「まもなく」)。
-    const lead = clamp(
-      (arr - prevDep) * APPROACH_LEAD_RATIO,
-      APPROACH_LEAD_MIN_MIN,
-      APPROACH_LEAD_MAX_MIN
-    );
+    const lead = approachLeadMinutes(arr - prevDep);
 
     if (m < arr - lead) {
-      return { kind: 'RUNNING', targetStationId: stop.stationId };
+      return position(
+        { kind: 'RUNNING', targetStationId: stop.stationId },
+        stop
+      );
     }
     if (m < effArr) {
-      return { kind: 'APPROACHING', targetStationId: stop.stationId };
+      return position(
+        { kind: 'APPROACHING', targetStationId: stop.stationId },
+        stop
+      );
     }
     if (m < effDep) {
-      return { kind: 'DWELLING', stationId: stop.stationId };
+      return position({ kind: 'DWELLING', stationId: stop.stationId }, stop);
     }
 
     // この駅は発車済み。前進のみで評価するため単調でないデータでもクラッシュしない。
@@ -149,5 +203,12 @@ export const estimateEtaPhase = (
   }
 
   // 終端を過ぎても該当なし → 終端で停止(突き抜けない)。
-  return { kind: 'DWELLING', stationId: terminalStationId };
+  return position(
+    { kind: 'DWELLING', stationId: terminal.stationId },
+    terminal
+  );
 };
+
+export const estimateEtaPhase = (
+  ...args: Parameters<typeof estimateEtaPosition>
+): EtaPhase | null => estimateEtaPosition(...args)?.phase ?? null;

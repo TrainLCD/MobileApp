@@ -1,4 +1,5 @@
 import type { Line, Station, TrainType } from '~/@types/graphql';
+import { setI18nConfig } from '~/translation';
 import {
   buildTrainTypeRow,
   formatLineNames,
@@ -7,6 +8,8 @@ import {
   getOriginLine,
   getViaLines,
 } from './trainTypeList';
+
+beforeAll(setI18nConfig);
 
 afterEach(() => jest.clearAllMocks());
 

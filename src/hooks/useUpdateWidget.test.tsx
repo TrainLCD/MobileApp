@@ -1,8 +1,11 @@
 import { render } from '@testing-library/react-native';
 import type React from 'react';
 import type { Line, Station } from '~/@types/graphql';
+import { setI18nConfig } from '~/translation';
 
 // フックの依存を制御するためモジュールをモックする
+beforeAll(setI18nConfig);
+
 jest.mock('jotai', () => ({
   __esModule: true,
   ...jest.requireActual('jotai'),
@@ -21,6 +24,10 @@ jest.mock('../translation', () => ({
   __esModule: true,
   ...jest.requireActual('../translation'),
   isJapanese: true,
+  translate: (key: string, values?: Record<string, string | number>) =>
+    jest
+      .requireActual('../translation')
+      .translate(key, { locale: 'ja', ...values }),
 }));
 jest.mock('../utils/native/android/widgetModule', () => ({
   updateWidget: jest.fn(),
@@ -28,7 +35,12 @@ jest.mock('../utils/native/android/widgetModule', () => ({
 }));
 
 import { useAtomValue } from 'jotai';
-import { selectedBoundAtom, stationsAtom } from '../store/atoms/station';
+import {
+  displayApproachingAtom,
+  displayArrivedAtom,
+  selectedBoundAtom,
+  stationsAtom,
+} from '../store/atoms/station';
 import {
   clearWidget,
   updateWidget,
@@ -47,13 +59,17 @@ const makeStation = (name: string): Station =>
 const setAtomValues = ({
   selectedBound = null,
   stations = [],
+  approaching = false,
 }: {
   selectedBound?: unknown;
   stations?: Station[];
+  approaching?: boolean;
 }) => {
   (useAtomValue as jest.Mock).mockImplementation((atom: unknown) => {
     if (atom === selectedBoundAtom) return selectedBound;
     if (atom === stationsAtom) return stations;
+    if (atom === displayApproachingAtom) return approaching;
+    if (atom === displayArrivedAtom) return false;
     return undefined;
   });
 };
@@ -103,6 +119,7 @@ describe('useUpdateWidget フック', () => {
 
     expect(updateWidget).toHaveBeenCalledWith({
       lineName: '山手線',
+      approaching: false,
       lineColor: '#80C241',
       lineSymbol: 'JY',
       boundStationName: '新宿・渋谷方面',
@@ -111,6 +128,23 @@ describe('useUpdateWidget フック', () => {
       stationNumber: '',
       nextStationNumber: '',
     });
+  });
+
+  it('updates the native label when only approaching changes', () => {
+    const bound = makeStation('大崎');
+    setAtomValues({ selectedBound: bound });
+    const { rerender } = render(<TestComponent />);
+    setAtomValues({ selectedBound: bound, approaching: true });
+    rerender(<TestComponent />);
+    expect(updateWidget).toHaveBeenCalledTimes(2);
+    expect(updateWidget).toHaveBeenLastCalledWith(
+      expect.objectContaining({ nextStationName: '代々木', approaching: true })
+    );
+    setAtomValues({ selectedBound: bound });
+    rerender(<TestComponent />);
+    expect(updateWidget).toHaveBeenLastCalledWith(
+      expect.objectContaining({ nextStationName: '代々木', approaching: false })
+    );
   });
 
   it('次駅が現在駅へ重なる遷移では記録基準の次駅を送る', () => {
