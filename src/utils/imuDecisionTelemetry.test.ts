@@ -1,4 +1,5 @@
 import {
+  getImuDecisionDiagnostics,
   recordImuDecision,
   type TimedImuDecision,
 } from './imuDecisionDiagnostics';
@@ -198,3 +199,107 @@ it.each([
     ]);
   }
 );
+
+it.each([
+  ['unknown diagnostic', 'holdReason', false, true],
+  ['unknown speed', 'fixSpeedMps', false, true],
+  ['another field', 'unknown', false, false],
+  ['resolver error with matching text', 'holdReason', true, false],
+])(
+  'downgrades only on pre-execution rejection: %s',
+  async (_, field, executed, fallback) => {
+    jest.useFakeTimers();
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const send = jest
+      .fn()
+      .mockResolvedValueOnce({
+        status: 200,
+        json: async () => ({
+          data: null,
+          errors: [
+            {
+              message: `Invalid value for argument "input", unknown field "${field}" of type "ImuArrivalDecisionInput"`,
+              ...(executed && { path: ['sendImuArrivalDecision'] }),
+            },
+          ],
+        }),
+      })
+      .mockImplementation((_, options) => ({
+        status: 200,
+        json: async () => ({
+          data: {
+            sendImuArrivalDecision: {
+              eventId: JSON.parse(options.body).variables.input.eventId,
+            },
+          },
+        }),
+      }));
+    global.fetch = send;
+    scheduleImuDecision(
+      {
+        ...stop,
+        outcome: 'arrival-held',
+        holdReason: 'fresh-location',
+        fixSpeedMps: 0,
+      },
+      {},
+      () => true,
+      'base',
+      'test'
+    );
+    await jest.runAllTimersAsync();
+    const inputs = send.mock.calls.map(
+      ([, options]) => JSON.parse(options.body).variables.input
+    );
+    expect(inputs).toHaveLength(fallback ? 2 : 1);
+    const { holdReason, fixSpeedMps, ...legacy } = inputs[0];
+    expect([holdReason, fixSpeedMps]).toEqual(['FRESH_LOCATION', 0]);
+    if (fallback) expect(inputs[1]).toEqual(legacy);
+  }
+);
+
+it('records a change of guard during one held stop', () => {
+  const held = { ...stop, targetId: 42, outcome: 'arrival-held' as const };
+  expect(recordImuDecision({ ...held, holdReason: 'moving' })).toBeTruthy();
+  expect(
+    recordImuDecision({ ...held, holdReason: 'fresh-location' })
+  ).toBeTruthy();
+  expect(
+    recordImuDecision({ ...held, holdReason: 'fresh-location', fixSpeedMps: 0 })
+  ).toBeNull();
+});
+
+it('keeps the exact consented event in the copyable history before dispatch', async () => {
+  jest.useFakeTimers();
+  const decision = recordImuDecision({
+    ...stop,
+    outcome: 'arrival-held',
+    targetId: 314,
+    holdReason: 'moving',
+    fixSpeedMps: 3,
+  });
+  if (!decision) throw new Error('expected a new held stop');
+  const send = jest.fn().mockImplementation((_, options) => ({
+    status: 200,
+    json: async () => ({
+      data: {
+        sendImuArrivalDecision: {
+          eventId: JSON.parse(options.body).variables.input.eventId,
+        },
+      },
+    }),
+  }));
+  global.fetch = send;
+  scheduleImuDecision(decision, {}, () => true, 'base', 'test');
+  const captured = getImuDecisionDiagnostics().recent.at(-1)?.telemetryEvent;
+  expect(captured).toMatchObject({
+    eventId: expect.any(String),
+    holdReason: 'MOVING',
+    fixSpeedMps: 3,
+  });
+  expect(send).not.toHaveBeenCalled();
+  await jest.runAllTimersAsync();
+  expect(JSON.parse(send.mock.calls[0][1].body).variables.input).toEqual(
+    captured
+  );
+});

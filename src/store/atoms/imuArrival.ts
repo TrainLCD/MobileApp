@@ -312,15 +312,22 @@ export const applyGpsRecoveryAtom = atom(
   }
 );
 
+export type ImuArrivalHoldReason =
+  | 'moving'
+  | 'auto-mode'
+  | 'route-changed'
+  | 'manual-correction'
+  | 'fresh-location';
+
 const getImuArrivalHoldReason = (
   get: Getter,
   ctx: ImuLegContext,
-  atMs: number,
-  departure: Departure | null
-) => {
-  const fix = get(locationAtom);
+  fixAgeMs: number | null,
+  departure: Departure | null,
+  fix: LocationObject | null,
+  speed: number | null
+): ImuArrivalHoldReason | null => {
   const correction = get(manualStationCorrectionAtom);
-  const speed = freshRailSpeed(fix, atMs);
   if (speed != null && speed > MAX_STOP_SPEED_MPS) return 'moving';
   if (get(autoModeEnabledAtom)) return 'auto-mode';
   if (
@@ -338,7 +345,8 @@ const getImuArrivalHoldReason = (
     return 'manual-correction';
   if (
     fix &&
-    atMs - fix.timestamp <= LOCATION_TIME_INTERVAL &&
+    fixAgeMs != null &&
+    fixAgeMs <= LOCATION_TIME_INTERVAL &&
     !coversBothStops(fix, ctx) &&
     !(departure && get(departureFixAtom) === 'hold') &&
     !get(holdingGpsRecoveryAtom)
@@ -346,10 +354,6 @@ const getImuArrivalHoldReason = (
     return 'fresh-location';
   return null;
 };
-
-export type ImuArrivalHoldReason = NonNullable<
-  ReturnType<typeof getImuArrivalHoldReason>
->;
 
 export const applyImuArrivalWithReasonAtom = atom(
   null,
@@ -360,13 +364,24 @@ export const applyImuArrivalWithReasonAtom = atom(
       departure && sameRouteStation(departure.target, ctx.target)
         ? departure
         : null;
+    const fix = get(locationAtom);
+    const fixSpeedMps = freshRailSpeed(fix, arrivedAtMs);
+    const fixAgeMs = fix ? arrivedAtMs - fix.timestamp : null;
     const holdReason = getImuArrivalHoldReason(
       get,
       ctx,
-      arrivedAtMs,
-      matchingDeparture
+      fixAgeMs,
+      matchingDeparture,
+      fix,
+      fixSpeedMps
     );
-    if (holdReason) return holdReason;
+    const decision = {
+      holdReason,
+      fixSpeedMps,
+      fixAgeMs,
+      fixAccuracy: fix?.coords?.accuracy ?? null,
+    };
+    if (holdReason) return decision;
     set(lastGpsRecoveryAtom, null);
     set(lastImuArrivalAtom, {
       ...ctx,
@@ -379,12 +394,12 @@ export const applyImuArrivalWithReasonAtom = atom(
     set(approachingAtom, false);
     set(arrivedAtom, true);
     set(stationForHeaderAtom, ctx.target);
-    return null;
+    return decision;
   }
 );
 
 export const applyImuArrivalAtom = atom(
   null,
   (_get, set, ctx: ImuLegContext) =>
-    set(applyImuArrivalWithReasonAtom, ctx) === null
+    set(applyImuArrivalWithReasonAtom, ctx).holdReason === null
 );

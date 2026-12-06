@@ -3,6 +3,7 @@ import {
   EXPERIMENTAL_TELEMETRY_ENDPOINT_URL,
   EXPERIMENTAL_TELEMETRY_TOKEN,
 } from 'react-native-dotenv';
+import type { ImuArrivalHoldReason } from '~/store/atoms/imuArrival';
 import type { TimedImuDecision } from './imuDecisionDiagnostics';
 import { getTelemetryEventContext } from './telemetryEvents';
 
@@ -14,11 +15,73 @@ const outcomes = {
   'distance-arrival-applied': 'DISTANCE_ARRIVAL_APPLIED',
 } as const;
 
+const holdReasons = {
+  moving: 'MOVING',
+  'auto-mode': 'AUTO_MODE',
+  'route-changed': 'ROUTE_CHANGED',
+  'manual-correction': 'MANUAL_CORRECTION',
+  'fresh-location': 'FRESH_LOCATION',
+} satisfies Record<ImuArrivalHoldReason, string>;
+
+// async-graphql reports unknown input fields before invoking the mutation.
+const rejectsDiagnosticFields = (result: {
+  data?: unknown;
+  errors: { message?: unknown; path?: unknown }[];
+}) =>
+  result.data == null &&
+  result.errors.every(
+    (error) =>
+      error != null &&
+      error.path == null &&
+      typeof error.message === 'string' &&
+      /^Invalid value for argument "input", unknown field "(holdReason|fixSpeedMps)" of type "ImuArrivalDecisionInput"$/.test(
+        error.message
+      )
+  );
+
 const measurement = (value: number | null) =>
   value != null && Number.isFinite(value) && value >= 0 ? value : null;
 
 // The same object follows a stop through held decisions and a confirming restart.
 export type ImuTelemetryStop = { id?: string };
+
+const createEvent = (
+  decision: TimedImuDecision,
+  stop: ImuTelemetryStop,
+  outcome: (typeof outcomes)[keyof typeof outcomes] | 'STOP_DETECTED'
+) => {
+  const { sessionId, platform, channel, appVersion } =
+    getTelemetryEventContext();
+  stop.id ??= randomUUID();
+  // THQ stores fixAgeMs as a nullable i64 and the other measurements as floats.
+  const fixAgeMs = measurement(decision.fixAgeMs);
+  return {
+    eventId: randomUUID(),
+    stopId: stop.id,
+    sessionId,
+    platform,
+    channel,
+    appVersion,
+    outcome,
+    occurredAt: new Date(decision.atMs).toISOString(),
+    originStationId: measurement(decision.originId),
+    targetStationId: measurement(decision.targetId),
+    etaSeconds: measurement(decision.etaSeconds),
+    elapsedSeconds: measurement(decision.elapsedSeconds),
+    fixAgeMs:
+      fixAgeMs === null || fixAgeMs >= 2 ** 63 ? null : Math.floor(fixAgeMs),
+    fixAccuracyMeters: measurement(decision.fixAccuracy),
+
+    ...(decision.holdReason && {
+      holdReason: holdReasons[decision.holdReason],
+    }),
+    ...(decision.fixSpeedMps !== undefined && {
+      fixSpeedMps: decision.fixSpeedMps,
+    }),
+  };
+};
+
+export type ImuTelemetryEvent = ReturnType<typeof createEvent>;
 
 export const scheduleImuDecision = (
   decision: TimedImuDecision,
@@ -36,33 +99,20 @@ export const scheduleImuDecision = (
 
   const send = async () => {
     if (!enabled() || !baseUrl || !token) return;
-    const { sessionId, platform, channel, appVersion } =
-      getTelemetryEventContext();
-    stop.id ??= randomUUID();
-    // THQ stores fixAgeMs as a nullable i64 and the other measurements as floats.
-    const fixAgeMs = measurement(decision.fixAgeMs);
-    const input = {
-      eventId: randomUUID(),
-      stopId: stop.id,
-      sessionId,
-      platform,
-      channel,
-      appVersion,
-      outcome,
-      occurredAt: new Date(decision.atMs).toISOString(),
-      originStationId: measurement(decision.originId),
-      targetStationId: measurement(decision.targetId),
-      etaSeconds: measurement(decision.etaSeconds),
-      elapsedSeconds: measurement(decision.elapsedSeconds),
-      fixAgeMs:
-        fixAgeMs === null || fixAgeMs >= 2 ** 63 ? null : Math.floor(fixAgeMs),
-      fixAccuracyMeters: measurement(decision.fixAccuracy),
-    };
-    const body = JSON.stringify({
-      query:
-        'mutation SendImuArrivalDecision($input: ImuArrivalDecisionInput!) { sendImuArrivalDecision(input: $input) { eventId } }',
-      variables: { input },
-    });
+    const input = createEvent(decision, stop, outcome);
+    decision.telemetryEvent = input;
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const { holdReason, fixSpeedMps, ...legacyInput } = input;
+    let includeDiagnostics =
+      holdReason !== undefined || fixSpeedMps !== undefined;
+    const requestBody = () =>
+      JSON.stringify({
+        query:
+          'mutation SendImuArrivalDecision($input: ImuArrivalDecisionInput!) { sendImuArrivalDecision(input: $input) { eventId } }',
+        variables: {
+          input: includeDiagnostics ? input : legacyInput,
+        },
+      });
     for (let attempt = 0; attempt < 2 && enabled(); attempt++) {
       let failure = 'network';
       let retry = true;
@@ -73,7 +123,7 @@ export const scheduleImuDecision = (
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
           },
-          body,
+          body: requestBody(),
         });
         failure = `http-${response.status}`;
         retry = response.status >= 500;
@@ -82,6 +132,12 @@ export const scheduleImuDecision = (
           retry = true;
           const result = await response.json();
           if (Array.isArray(result?.errors) && result.errors.length) {
+            if (includeDiagnostics && rejectsDiagnosticFields(result)) {
+              includeDiagnostics = false;
+              // This request never executed. Keep the normal delivery retry budget.
+              attempt--;
+              continue;
+            }
             const inputRejected = result.errors.some(
               (
                 error: {
@@ -116,9 +172,7 @@ export const scheduleImuDecision = (
       }
     }
   };
-  setTimeout(() => {
-    void send().catch(() =>
-      console.warn('IMU telemetry delivery failed', 'dispatch')
-    );
-  }, 0);
+  void send().catch(() =>
+    console.warn('IMU telemetry delivery failed', 'dispatch')
+  );
 };

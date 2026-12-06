@@ -80,10 +80,42 @@ it.each([
   if (reason === 'direction changed')
     store.set(selectedDirectionAtom, 'OUTBOUND');
   if (reason === 'simulation') store.set(autoModeEnabledAtom, true);
-  expect(store.set(applyImuArrivalWithReasonAtom, ctx)).toBe(expected);
+  expect(store.set(applyImuArrivalWithReasonAtom, ctx)).toMatchObject({
+    holdReason: expected,
+    fixSpeedMps: reason === 'moving with fresh fix' ? 10 : null,
+  });
   expect(store.set(applyImuArrivalAtom, ctx)).toBe(false);
   expect(store.get(stationAtom)).toBe(ctx.origin);
   expect(store.get(arrivedAtom)).toBe(false);
+});
+
+it('captures the exact sample age, accuracy and effective speed at the hold boundary', () => {
+  const { store, ctx } = setup();
+  const now = Date.now();
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    store.set(locationAtom, {
+      timestamp: now - 10000,
+      coords: { speed: 0, accuracy: 9 },
+    } as LocationObject);
+    expect(store.set(applyImuArrivalWithReasonAtom, ctx)).toEqual({
+      holdReason: 'fresh-location',
+      fixAgeMs: 10000,
+      fixAccuracy: 9,
+      fixSpeedMps: 0,
+    });
+    expect(store.get(arrivedAtom)).toBe(false);
+    clock.mockReturnValue(now + 1);
+    expect(store.set(applyImuArrivalWithReasonAtom, ctx)).toEqual({
+      holdReason: null,
+      fixAgeMs: 10001,
+      fixAccuracy: 9,
+      fixSpeedMps: null,
+    });
+    expect(store.get(arrivedAtom)).toBe(true);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 it('retains departure and arrival while fresh fixes cover both stops', () => {

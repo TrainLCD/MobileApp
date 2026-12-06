@@ -1,7 +1,10 @@
 import type { StopTrialObservation, StopTrialPhase } from '~/lib/imuStopTrial';
 import type { ImuArrivalHoldReason } from '~/store/atoms/imuArrival';
 
+import type { ImuTelemetryEvent } from './imuDecisionTelemetry';
+
 type Decision = {
+  fixSpeedMps?: number | null;
   holdReason?: ImuArrivalHoldReason;
   originId: number | null;
   targetId: number | null;
@@ -24,7 +27,10 @@ type Decision = {
   fixAgeMs: number | null;
 };
 
-export type TimedImuDecision = Decision & { atMs: number };
+export type TimedImuDecision = Decision & {
+  atMs: number;
+  telemetryEvent?: ImuTelemetryEvent;
+};
 
 const historyLimit = 40;
 const recent: TimedImuDecision[] = [];
@@ -42,6 +48,7 @@ const appendDecision = (
     last.targetId === decision.targetId &&
     last.phase === decision.phase &&
     last.outcome === decision.outcome &&
+    last.holdReason === decision.holdReason &&
     last.source === decision.source &&
     last.sensorMs <= decision.sensorMs
   )
