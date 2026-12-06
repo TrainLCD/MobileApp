@@ -39,6 +39,7 @@ import {
   imuMagneticGuidanceAtom,
   imuRecordingActiveAtom,
   imuShadowEnabledAtom,
+  recordedGuidanceLegAtom,
   recordedRidePhaseAtom,
 } from '~/store/atoms/imuShadow';
 import {
@@ -460,6 +461,7 @@ export const DevImuArrival = () => {
       }
     };
     if (recording) {
+      store.set(recordedGuidanceLegAtom, leg);
       const applyRecordedPhase = () => {
         const change = store.get(recordedRidePhaseAtom);
         const handoff = store.get(backgroundTrialHandoffAtom);
@@ -493,7 +495,12 @@ export const DevImuArrival = () => {
       };
       if (!saved || ride === saved || saved.recording !== recording)
         applyRecordedPhase();
-      return store.sub(recordedRidePhaseAtom, applyRecordedPhase);
+      const unsubscribe = store.sub(recordedRidePhaseAtom, applyRecordedPhase);
+      return () => {
+        unsubscribe();
+        if (store.get(recordedGuidanceLegAtom) === leg)
+          store.set(recordedGuidanceLegAtom, undefined);
+      };
     }
 
     let disposed = false;
