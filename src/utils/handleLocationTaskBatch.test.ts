@@ -81,9 +81,11 @@ it('records actual duplicate, accuracy and speed outcomes without changing the a
 });
 
 it('records the foreground heartbeat separately and accepts old binaries without metadata', () => {
-  handleTrackingLocation(fix(1000), 'foreground-heartbeat');
+  handleTrackingLocation(fix(1000, 3000), 'foreground-heartbeat');
   expect(getLocationDeliveryDiagnostics().recent[0]).toMatchObject({
     source: 'foreground-heartbeat',
+    accuracy: 3000,
+    maxPermitAccuracy: 3000,
     native: null,
     outcome: 'accepted',
   });

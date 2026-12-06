@@ -68,6 +68,7 @@ import { telemetryEnabledAtom } from '~/store/atoms/telemetry';
 import { approachLeadMinutes } from '~/utils/etaFallback';
 import {
   recordImuDecision,
+  recordStopScore,
   type TimedImuDecision,
 } from '~/utils/imuDecisionDiagnostics';
 import {
@@ -76,6 +77,9 @@ import {
 } from '~/utils/imuDecisionTelemetry';
 import { getTimetableService } from '~/utils/isPass';
 import { monotonicNow } from '~/utils/monotonicNow';
+
+const recordSensorScore = (entry: Parameters<typeof recordStopScore>[1]) =>
+  recordStopScore('sensor', entry);
 
 const observeDeparture = (sensorMs: number) => ({
   sensorMs,
@@ -146,6 +150,7 @@ export const DevImuArrival = () => {
     return () => clearTimeout(timer);
   }, [departure, shadowEnabled, store]);
 
+  const lastSubscribedStations = useRef<Station[] | null>(null);
   const displayedLeg = useRef<Leg | null>(null);
   const session = useRef<{
     recording: boolean;
@@ -168,6 +173,7 @@ export const DevImuArrival = () => {
     heldAtTarget: boolean;
     stopElapsedSeconds?: number;
     distanceInterrupted: boolean;
+    distanceEstimator: ImuShadowEstimator | null;
   } | null>(null);
   useEffect(() => {
     if (!onRideScreen) return;
@@ -175,6 +181,7 @@ export const DevImuArrival = () => {
       if (displayedLeg.current)
         store.set(clearImuDepartureAtom, displayedLeg.current);
       displayedLeg.current = null;
+      lastSubscribedStations.current = null;
       session.current = null;
     };
   }, [onRideScreen, store]);
@@ -292,6 +299,7 @@ export const DevImuArrival = () => {
             telemetryStop: {},
             pendingStopArrival: false,
             distanceInterrupted: false,
+            distanceEstimator: null,
           };
     if (saved && saved !== ride && displayedLeg.current) {
       store.set(resetImuSensorDepartureAtom, displayedLeg.current);
@@ -418,6 +426,7 @@ export const DevImuArrival = () => {
             telemetryStop: {},
             pendingStopArrival: false,
             distanceInterrupted: false,
+            distanceEstimator: null,
           };
           return;
         }
@@ -465,6 +474,7 @@ export const DevImuArrival = () => {
             telemetryStop: {},
             pendingStopArrival: false,
             distanceInterrupted: false,
+            distanceEstimator: null,
           };
         }
       } else if (phase == null || phase === 'waiting') {
@@ -562,10 +572,21 @@ export const DevImuArrival = () => {
           started = false;
           return;
         }
-        let estimator =
-          leg.distanceM && !ride.distanceInterrupted
-            ? new ImuShadowEstimator(leg)
-            : null;
+        const previousEstimator = ride.distanceEstimator;
+        // A refreshed station list can resubscribe mid-leg. Integrate from the
+        // same departure while the distance and timetable inputs still agree.
+        if (
+          !ride.distanceInterrupted &&
+          leg.distanceM &&
+          (ride.distanceEstimator?.leg.distanceM !== leg.distanceM ||
+            ride.distanceEstimator.leg.etaSeconds !== leg.etaSeconds ||
+            ride.distanceEstimator.leg.fromId !== leg.fromId ||
+            ride.distanceEstimator.leg.toId !== leg.toId)
+        ) {
+          ride.distanceEstimator = new ImuShadowEstimator(leg);
+        } else if (!leg.distanceM || ride.distanceInterrupted) {
+          ride.distanceEstimator = null;
+        }
         const { ImuStopTrial: Trial } =
           require('~/lib/imuStopTrial') as typeof import('~/lib/imuStopTrial');
         ride.trial ??= new Trial();
@@ -607,7 +628,7 @@ export const DevImuArrival = () => {
             sample.timeMs - ride.timeMs > MAX_GAP_SECONDS * 1000
           ) {
             // Distance integration needs uninterrupted motion.
-            estimator = null;
+            ride.distanceEstimator = null;
             ride.distanceInterrupted = true;
             // The stop classifier rejects feature windows spanning the gap itself.
             // Keep its confirmed departure so the next stop needs no second acceleration.
@@ -627,16 +648,37 @@ export const DevImuArrival = () => {
           if (ride.trial) ride.trial.guidanceLeg = leg;
           ride.awaitingHandoffSample = false;
           ride.timeMs = sample.timeMs;
-          const decision = ride.trial?.step(sample, magneticGuidance);
+          const decision = ride.trial?.step(
+            sample,
+            magneticGuidance,
+            recordSensorScore
+          );
           observation = decision ?? null;
           if (decision) applyPhase(decision.guardedRestart, decision.timeMs);
           if (
             session.current === ride &&
-            estimator?.step(sample, performance.now()).arrivalCandidate &&
+            ride.distanceEstimator?.step(sample, performance.now())
+              .arrivalCandidate &&
             applyArrival(sample.timeMs, true)
           )
             session.current = null;
         });
+        recordStopScore('sensor', {
+          kind: 'subscription',
+          previousSensorMs: ride.timeMs,
+          stationListChanged:
+            lastSubscribedStations.current === null
+              ? null
+              : stations !== lastSubscribedStations.current,
+          distanceEstimator: ride.distanceInterrupted
+            ? 'interrupted'
+            : !ride.distanceEstimator
+              ? 'no-distance'
+              : ride.distanceEstimator === previousEstimator
+                ? 'retained'
+                : 'new',
+        });
+        lastSubscribedStations.current = stations;
       } catch {
         // Native motion can be unavailable on an existing JS-only build.
       }

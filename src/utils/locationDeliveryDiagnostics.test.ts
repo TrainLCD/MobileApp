@@ -34,10 +34,12 @@ afterEach(() => jest.restoreAllMocks());
 
 it('keeps native timestamps and IDs through a delayed JS receipt and result', () => {
   jest.spyOn(Date, 'now').mockReturnValue(9000);
-  const finish = beginLocationDelivery(location(), 'task');
+  const finish = beginLocationDelivery(location(), 'task', 15);
   jest.spyOn(Date, 'now').mockReturnValue(9001);
   finish('rejectedByAccuracy');
   expect(getLocationDeliveryDiagnostics().recent[0]).toMatchObject({
+    accuracy: 20,
+    maxPermitAccuracy: 15,
     receivedAtMs: 9000,
     completedAtMs: 9001,
     sampleTimestampMs: 1000.25,
