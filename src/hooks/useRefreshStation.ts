@@ -21,6 +21,8 @@ import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrecti
 import {
   activeImuDepartureAtom,
   confirmedGpsRecoveryAtom,
+  currentStationVisitAtom,
+  displayArrivedAtom,
   etaApproachStationAtom,
   imuEtaTargetAtom,
   lastGpsRecoveryAtom,
@@ -46,6 +48,7 @@ import { useNearestStation } from './useNearestStation';
 import { useNextStation } from './useNextStation';
 import { usePassedStation } from './usePassedStation';
 import { useStationNumberIndexFunc } from './useStationNumberIndexFunc';
+import { useStationVisitFix } from './useStationVisitFix';
 import { useThreshold } from './useThreshold';
 import { useWrongDirectionDetector } from './useWrongDirectionDetector';
 
@@ -70,7 +73,7 @@ export const useRefreshStation = (): void => {
   const longitude = location?.coords.longitude;
   const accuracy = location?.coords.accuracy;
 
-  const holdingImuProgress = useAtomValue(holdingImuProgressAtom);
+  const imuHold = useAtomValue(holdingImuProgressAtom);
   const nextStation = useNextStation();
   const nextStationId = nextStation?.id ?? null;
   // 接近判定は最後に到着した駅起点の次駅ではなく、現在地起点で実際に接近して
@@ -111,6 +114,10 @@ export const useRefreshStation = (): void => {
   // isWrongDirection の単なる false 復帰ではリセットせず、次駅が変わるまで保持する。
   const lastNotifiedWrongDirectionStationIdRef = useRef<number | null>(null);
 
+  const { held } = useStationVisitFix(true);
+  const holdingProgress = imuHold || held;
+  const visit = useAtomValue(currentStationVisitAtom);
+  const arrived = useAtomValue(displayArrivedAtom);
   // GPS精度に応じた実効閾値を算出する。補正の式はDevOverlayの診断表示と共有する
   // (呼び出し側で組み直すと、持ち出した実効閾値が実際の判定と食い違う)
   const accuracyBonus = useMemo(() => getAccuracyBonus(accuracy), [accuracy]);
@@ -125,7 +132,7 @@ export const useRefreshStation = (): void => {
   const effectiveApproachingThreshold = approachingThreshold + accuracyBonus;
 
   const arrival = useMemo(() => {
-    if (holdingImuProgress) return false;
+    if (holdingProgress) return false;
     if (latitude == null || longitude == null || !nearestStation) {
       return true;
     }
@@ -167,8 +174,12 @@ export const useRefreshStation = (): void => {
     ) {
       const speed = freshRailSpeed(location, Date.now());
       const atSameStop =
-        lastArrivedStationIdRef.current != null &&
-        nearestStation.id === lastArrivedStationIdRef.current;
+        (lastArrivedStationIdRef.current != null &&
+          nearestStation.id === lastArrivedStationIdRef.current) ||
+        (within &&
+          arrived &&
+          visit?.source === 'imu' &&
+          sameStop(visit.station, nearestStation));
       if (within && !atSameStop && speed != null && speed > MAX_STOP_SPEED_MPS)
         return false;
       // 地下で駅の取りこぼしを復元した区間には、復元側の測位判定を使う。
@@ -198,11 +209,13 @@ export const useRefreshStation = (): void => {
   }, [
     location,
     recoveryVisit,
+    arrived,
+    visit,
     effectiveArrivedThreshold,
     latitude,
     longitude,
     nearestStation,
-    holdingImuProgress,
+    holdingProgress,
   ]);
   const isArrived = Boolean(arrival);
 
@@ -253,7 +266,8 @@ export const useRefreshStation = (): void => {
     const gpsAvailable =
       canGoForward &&
       location === store.get(locationAtom) &&
-      !holdingImuProgress &&
+      (visit ?? undefined) === store.get(currentStationVisitAtom) &&
+      !holdingProgress &&
       !store.get(holdingImuProgressAtom);
     const approach =
       etaApproachStation ??
@@ -287,7 +301,8 @@ export const useRefreshStation = (): void => {
     location,
     etaApproachStation,
     imuArrivalStation,
-    holdingImuProgress,
+    holdingProgress,
+    visit,
     store,
     isApproaching,
     isArrived,
@@ -334,7 +349,8 @@ export const useRefreshStation = (): void => {
     if (
       !nearestStation ||
       location !== store.get(locationAtom) ||
-      holdingImuProgress ||
+      (visit ?? undefined) !== store.get(currentStationVisitAtom) ||
+      holdingProgress ||
       store.get(holdingImuProgressAtom)
     ) {
       return;
@@ -453,7 +469,8 @@ export const useRefreshStation = (): void => {
     passedStation,
     approachingStation,
     arrival,
-    holdingImuProgress,
+    holdingProgress,
+    visit,
     location,
     store,
     setNavigation,

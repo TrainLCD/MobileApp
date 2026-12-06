@@ -2,7 +2,6 @@ import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { useCallback, useEffect, useRef } from 'react';
 import { holdingImuProgressAtom } from '~/store/atoms/imuArrival';
 import { etaAnchorAtom } from '../store/atoms/etaFallback';
-import { locationAtom } from '../store/atoms/location';
 import {
   arrivedAtom,
   observedStationAtom,
@@ -13,6 +12,7 @@ import type { EtaAnchor } from '../utils/etaFallback';
 import { getIsHoliday } from '../utils/isHoliday';
 import getIsPass from '../utils/isPass';
 import { useInterval } from './useInterval';
+import { stationVisitFixTimeAtom } from './useStationVisitFix';
 
 // AT_STATION の observedAtMs 打ち直し周期。arrived/station が変化しない間も
 // 到着を確認し続ける測位は届くため、その時刻までは基準を追随させる。
@@ -77,7 +77,7 @@ export const useEtaAnchor = (): void => {
     (): number | null =>
       store.get(holdingImuProgressAtom)
         ? null
-        : (store.get(locationAtom)?.timestamp ?? null),
+        : store.get(stationVisitFixTimeAtom),
     [store]
   );
 

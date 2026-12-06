@@ -84,6 +84,8 @@ export const confirmedGpsRecoveryAtom = atom((get) => {
 const stationVisitAtom = atom<{
   station: Station;
   timestamp: number;
+  source: 'gps' | 'imu';
+  origin: Station | null;
   correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
 } | null>(null);
 
@@ -113,18 +115,33 @@ export const observeStationVisitAtom = atom(
         set(stationVisitAtom, { ...previous, station });
       return;
     }
-    set(stationVisitAtom, { station, timestamp, correction });
+    set(stationVisitAtom, {
+      station,
+      timestamp,
+      correction,
+      source,
+      origin:
+        previous &&
+        previous.correction === correction &&
+        sameVisit(previous.station, station)
+          ? previous.origin
+          : get(stationAtom),
+    });
   }
 );
 
-export const stationObservationTimeAtom = atom((get) => {
+export const currentStationVisitAtom = atom((get) => {
   const visit = get(stationVisitAtom);
   return visit &&
     sameRouteStation(visit.station, get(stationAtom)) &&
     visit.correction === get(manualStationCorrectionAtom)
-    ? visit.timestamp
+    ? visit
     : undefined;
 });
+
+export const stationObservationTimeAtom = atom(
+  (get) => get(currentStationVisitAtom)?.timestamp
+);
 
 export const observedStationAtom = atom((get) => {
   const station = get(stationAtom);

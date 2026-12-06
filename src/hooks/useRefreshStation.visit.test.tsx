@@ -1,0 +1,240 @@
+import { act, renderHook } from '@testing-library/react-native';
+import { createStore, Provider } from 'jotai';
+import { TransportType } from '~/@types/graphql';
+import { applyImuArrivalAtom } from '~/store/atoms/imuArrival';
+import { selectedLineAtom } from '~/store/atoms/line';
+import { locationAtom } from '~/store/atoms/location';
+import {
+  enabledLanguagesAtom,
+  headerStateAtom,
+  stationForHeaderAtom,
+} from '~/store/atoms/navigation';
+import {
+  approachingAtom,
+  arrivedAtom,
+  selectedBoundAtom,
+  selectedDirectionAtom,
+  showImuDepartureAtom,
+  stationAtom,
+  stationsAtom,
+} from '~/store/atoms/station';
+import { createStation } from '~/utils/test/factories';
+import { useCurrentStation } from './useCurrentStation';
+import { useDisplayNextStation } from './useDisplayNextStation';
+import { useHeaderStationText } from './useHeaderStationText';
+import { useManualCurrentStation } from './useManualCurrentStation';
+import { useRefreshStation } from './useRefreshStation';
+import { useTransitionHeaderState } from './useTransitionHeaderState';
+
+beforeEach(() => jest.useFakeTimers());
+afterEach(() => jest.useRealTimers());
+
+function setup(source: 'gps' | 'imu', loop = false) {
+  const store = createStore();
+  const [a, b, c] = [1, 2, 3].map((id) =>
+    createStation(id, {
+      name: String(id),
+      nameKatakana: String(id),
+      latitude: id / 50,
+      longitude: 0,
+      line: { id: loop ? 11302 : 1, transportType: TransportType.Rail },
+    })
+  );
+  const stations = loop ? [b, a, c] : [a, b, c];
+  const direction = 'INBOUND' as const;
+  store.set(stationsAtom, stations);
+  store.set(selectedLineAtom, a.line ?? null);
+  store.set(stationAtom, a);
+  store.set(selectedBoundAtom, c);
+  store.set(selectedDirectionAtom, direction);
+  store.set(enabledLanguagesAtom, ['JA']);
+  const { result } = renderHook(
+    () => {
+      useRefreshStation();
+      useTransitionHeaderState();
+      const currentStation = useCurrentStation();
+      const nextStation = useDisplayNextStation();
+      const text = useHeaderStationText({
+        currentStation,
+        nextStation,
+        headerLangState: 'JA',
+      });
+      return { text, nextStation, ...useManualCurrentStation() };
+    },
+    { wrapper: ({ children }) => <Provider store={store}>{children}</Provider> }
+  );
+  const tick = (ms: number) => act(() => jest.advanceTimersByTime(ms));
+  const fix = (latitude: number, speed: number, timestamp = Date.now()) =>
+    act(() =>
+      store.set(locationAtom, {
+        timestamp,
+        coords: {
+          latitude,
+          longitude: 0,
+          speed,
+          accuracy: 8,
+          altitude: null,
+          altitudeAccuracy: null,
+          heading: null,
+        },
+      })
+    );
+  const header = (phase: string, station: typeof b) => {
+    expect(store.get(headerStateAtom).split('_')[0]).toBe(phase);
+    expect(result.current.text).toBe(station.name);
+  };
+  fix(0.02, 0);
+  tick(16000);
+  fix(0.028, 10);
+  tick(3000);
+  header('NEXT', b);
+  fix(0.036, 10);
+  tick(3000);
+  header('ARRIVING', b);
+  tick(11000);
+  if (source === 'gps') fix(0.04, 0);
+  else
+    act(() => {
+      expect(
+        store.set(applyImuArrivalAtom, {
+          origin: a,
+          target: b,
+          stations,
+          direction,
+          bound: c,
+        })
+      ).toBe(true);
+    });
+  header('CURRENT', b);
+  const arrival = Date.now();
+  return {
+    store,
+    stations,
+    direction,
+    a,
+    b,
+    c,
+    fix,
+    tick,
+    header,
+    result,
+    arrival,
+  };
+}
+
+it.each(['imu', 'gps'] as const)(
+  'keeps the confirmed %s visit through one backward fix and then advances normally',
+  (source) => {
+    const { store, b, c, fix, tick, header, result } = setup(source);
+    tick(16000);
+    fix(0.0395, 15);
+    tick(3000);
+    header('CURRENT', b);
+    fix(0.02, 0);
+    tick(3000);
+    header('CURRENT', b);
+    expect(store.get(stationAtom)).toBe(b);
+    expect(store.get(stationForHeaderAtom)).toBe(b);
+    expect(store.get(approachingAtom)).toBe(false);
+    expect(store.get(arrivedAtom)).toBe(true);
+    expect(result.current.nextStation?.id).toBe(c.id);
+    tick(16000);
+    fix(0.048, 10);
+    tick(3000);
+    header('NEXT', c);
+    fix(0.056, 8);
+    tick(3000);
+    header('ARRIVING', c);
+    fix(0.06, 0);
+    header('CURRENT', c);
+  }
+);
+
+it.each(['imu', 'gps'] as const)(
+  'requires two distinct fixes to correct the %s visit, then permits a new visit',
+  (source) => {
+    const { store, a, b, fix, tick, header, result } = setup(source);
+    tick(17000);
+    const first = Date.now();
+    fix(0.02, 0);
+    fix(0.02, 0, first);
+    fix(0.02, 0, first - 100);
+    header('CURRENT', b);
+    tick(2000);
+    fix(0.021, 0);
+    expect(store.get(stationForHeaderAtom)).toBe(a);
+    header('CURRENT', a);
+    expect(result.current.nextStation?.id).toBe(b.id);
+    tick(16000);
+    fix(0.036, 8);
+    tick(3000);
+    header('ARRIVING', b);
+    fix(0.04, 0);
+    header('CURRENT', b);
+  }
+);
+
+it('ignores fixes acquired before IMU arrival after the next departure releases the IMU hold', () => {
+  const { store, stations, direction, b, c, fix, tick, header, arrival } =
+    setup('imu');
+  act(() => {
+    expect(
+      store.set(showImuDepartureAtom, {
+        stations,
+        direction,
+        bound: c,
+        leg: {
+          fromId: 2,
+          toId: 3,
+          distanceM: null,
+          etaSeconds: 90,
+          missingPairs: [],
+        },
+      })
+    ).toBe(true);
+  });
+  tick(2000);
+  fix(0.02, 0, arrival - 2);
+  fix(0.02, 0, arrival - 1);
+  fix(0.02, 0, arrival);
+  header('NEXT', c);
+  expect(store.get(stationAtom)).toBe(b);
+  tick(3000);
+  fix(0.06, 0);
+  header('CURRENT', c);
+});
+
+it('manual station selection overrides an unconfirmed position correction', () => {
+  const { store, a, b, fix, tick, result } = setup('gps');
+  tick(17000);
+  fix(0.02, 0);
+  expect(store.get(stationAtom)).toBe(b);
+  act(() => result.current.selectStation(a));
+  expect(store.get(stationAtom)).toBe(a);
+  expect(store.get(stationForHeaderAtom)).toBe(a);
+});
+
+it('continues across the loop seam and permits the next scheduled visit to the origin', () => {
+  const { store, a, b, c, fix, tick, header } = setup('imu', true);
+  tick(16000);
+  fix(0.02, 0);
+  tick(3000);
+  header('CURRENT', b);
+  fix(0.06, 0);
+  header('CURRENT', c);
+  tick(16000);
+  fix(0.02, 0);
+  header('CURRENT', a);
+  expect(store.get(stationForHeaderAtom)).toBe(a);
+});
+
+it('keeps a GPS arrival when older measurements of the previous stop are delivered in order', () => {
+  const { store, b, c, fix, tick, header, arrival } = setup('gps');
+  tick(17000);
+  fix(0.02, 0, arrival - 1000);
+  fix(0.02, 0, arrival - 1);
+  header('CURRENT', b);
+  expect(store.get(stationAtom)).toBe(b);
+  fix(0.06, 0);
+  header('CURRENT', c);
+});
