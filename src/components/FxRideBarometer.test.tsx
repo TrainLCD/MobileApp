@@ -80,3 +80,34 @@ it('records real samples on ride telemetry alone and ignores late deliveries aft
     send.mockRestore();
   }
 });
+
+it('resumes delivery after a stalled request and cancels the active request on unmount', async () => {
+  jest.useFakeTimers();
+  const store = createStore();
+  store.set(stationAtom, createStation(1));
+  store.set(tuningState, (prev) => ({ ...prev, telemetryEnabled: true }));
+  const send = jest
+    .spyOn(global, 'fetch')
+    .mockImplementation(() => new Promise<Response>(() => {}));
+  const view = render(
+    <Provider store={store}>
+      <FxRideBarometer baseUrl="https://example.test" token="test" />
+    </Provider>
+  );
+  try {
+    await act(async () => {});
+    mockReceive?.({ timestamp: 81, pressure: 1001.25 });
+    mockReceive?.({ timestamp: 82, pressure: 1001.26 });
+    expect(send).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(30000);
+    expect(send.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    mockReceive?.({ timestamp: 112, pressure: 1001.3 });
+    expect(send).toHaveBeenCalledTimes(2);
+  } finally {
+    view.unmount();
+    const latest = send.mock.lastCall?.[1]?.signal;
+    send.mockRestore();
+    jest.useRealTimers();
+    expect(latest?.aborted).toBe(true);
+  }
+});

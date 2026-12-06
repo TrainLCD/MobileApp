@@ -53,7 +53,10 @@ export class BarometerWindow {
       this.samples.shift();
     }
     if (timeMs - this.samples[0].timeMs < WINDOW_MS) return;
-    const pressures = this.samples.map((sample) => sample.pressure);
+    // The oldest sample establishes coverage and may predate the range itself.
+    const pressures = this.samples
+      .filter((sample) => sample.timeMs >= timeMs - WINDOW_MS)
+      .map((sample) => sample.pressure);
     sample.rangeHpa = Math.max(...pressures) - Math.min(...pressures);
     sample.stable = sample.rangeHpa <= (previous?.stable ? 0.144 : 0.08);
   }

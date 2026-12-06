@@ -52,7 +52,8 @@ export async function sendInteraction(
   baseUrl: string,
   token: string,
   eventName: string,
-  properties?: InteractionEventProperties
+  properties?: InteractionEventProperties,
+  signal?: AbortSignal
 ): Promise<boolean> {
   const payload = InteractionEventInput.safeParse({
     ...getTelemetryEventContext(),
@@ -69,6 +70,7 @@ export async function sendInteraction(
   try {
     const response = await fetch(`${baseUrl}/graphql`, {
       method: 'POST',
+      signal,
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
@@ -88,7 +90,7 @@ export async function sendInteraction(
     try {
       json = await response.json();
     } catch {
-      console.error('Failed to parse response JSON');
+      if (!signal?.aborted) console.error('Failed to parse response JSON');
       return false;
     }
 
@@ -106,7 +108,8 @@ export async function sendInteraction(
     // サーバ側でデータとして受理されたことをもって送信成功とみなす
     return result.data.data?.sendInteractionEvent != null;
   } catch (error) {
-    console.error('Failed to send interaction event:', error);
+    if (!signal?.aborted)
+      console.error('Failed to send interaction event:', error);
     return false;
   }
 }

@@ -19,6 +19,9 @@ import { stationAtom } from '~/store/atoms/station';
 import { telemetryEnabledAtom } from '~/store/atoms/telemetry';
 import { sendInteraction } from '~/utils/interactionTelemetry';
 
+// Allow a slow mobile request to finish while bounding the gap in observations.
+const SEND_TIMEOUT_MS = 30_000;
+
 const observeAtom = atom(
   (get) =>
     !!get(stationAtom) &&
@@ -46,7 +49,8 @@ export function FxRideBarometer({
     store.set(barometerWindowAtom, window);
     let subscription: { remove(): void } | undefined;
     let lastSent = Number.NEGATIVE_INFINITY;
-    let sending = false;
+    let inFlight: AbortController | null = null;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
     const current = () =>
       store.get(barometerWindowAtom) === window && store.get(observeAtom);
     const start = async () => {
@@ -62,7 +66,7 @@ export function FxRideBarometer({
           !baseUrl ||
           !token ||
           !store.get(telemetryEnabledAtom) ||
-          sending ||
+          inFlight ||
           timeMs - lastSent < TELEMETRY_THROTTLE_MS
         )
           return;
@@ -70,11 +74,23 @@ export function FxRideBarometer({
         if (evidence.sampleSensorMs !== timeMs || evidence.pressureHpa == null)
           return;
         lastSent = timeMs;
-        sending = true;
-        void sendInteraction(baseUrl, token, 'barometer_observed', {
-          ...evidence,
-        }).finally(() => {
-          sending = false;
+        const controller = new AbortController();
+        inFlight = controller;
+        deadline = setTimeout(() => {
+          inFlight = null;
+          controller.abort();
+        }, SEND_TIMEOUT_MS);
+        void sendInteraction(
+          baseUrl,
+          token,
+          'barometer_observed',
+          { ...evidence },
+          controller.signal
+        ).finally(() => {
+          if (inFlight === controller) {
+            clearTimeout(deadline);
+            inFlight = null;
+          }
         });
       });
     };
@@ -84,6 +100,8 @@ export function FxRideBarometer({
     return () => {
       if (store.get(barometerWindowAtom) === window)
         store.set(barometerWindowAtom, null);
+      clearTimeout(deadline);
+      inFlight?.abort();
       subscription?.remove();
     };
   }, [enabled, store, baseUrl, token]);

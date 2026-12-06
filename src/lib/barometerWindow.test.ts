@@ -16,3 +16,13 @@ it('requires continuous measurements, uses hysteresis for pressure variation, an
   detector.add(37000, 1000);
   expect(detector.evidence(37000).status).toBe('STABLE');
 });
+
+it('excludes the pre-window sample when readings straddle the 15-second cutoff', () => {
+  const window = new BarometerWindow();
+  window.add(0, 999);
+  for (let t = 1100; t <= 15400; t += 1100) window.add(t, 1000);
+  expect(window.evidence(15400)).toMatchObject({
+    status: 'STABLE',
+    rangeHpa: 0,
+  });
+});
