@@ -23,6 +23,7 @@ import {
   imuMagneticGuidanceAtom,
   imuRecordingActiveAtom,
   imuShadowEnabledAtom,
+  recordedGuidanceLegAtom,
   recordedRidePhaseAtom,
 } from '~/store/atoms/imuShadow';
 import {
@@ -912,6 +913,11 @@ describe('Canary ETA for a single rail leg', () => {
         [origin, target],
         [target, terminus],
       ]) {
+        expect(store.get(recordedGuidanceLegAtom)).toMatchObject({
+          fromId: from.id,
+          toId: to.id,
+          etaSeconds: 120,
+        });
         if (mode === 'none') expect(store.get(locationAtom)).toBeNull();
         send('running', sensorMs);
         expect(store.get(imuEtaTargetAtom)).toBe(to);
@@ -930,6 +936,7 @@ describe('Canary ETA for a single rail leg', () => {
         sensorMs += 20_000;
       }
       expect(store.get(imuEtaTargetAtom)).toBeNull();
+      expect(store.get(recordedGuidanceLegAtom)).toBeUndefined();
     }
   );
 

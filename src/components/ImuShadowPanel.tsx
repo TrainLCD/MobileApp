@@ -39,6 +39,7 @@ import {
   backgroundTrialHandoffAtom,
   imuMagneticGuidanceAtom,
   imuRecordingActiveAtom,
+  recordedGuidanceLegAtom,
   recordedRidePhaseAtom,
   shadowRecordingActiveAtom,
 } from '~/store/atoms/imuShadow';
@@ -731,6 +732,8 @@ export const ImuShadowPanel = () => {
           });
           const advances =
             lastAcceptedTimeMs == null || sample.timeMs > lastAcceptedTimeMs;
+          // Use the current guidance route even while collecting manual observations.
+          trial.guidanceLeg = store.get(recordedGuidanceLegAtom);
           const decision = advances
             ? trial.step(sample, magneticGuidanceEnabled)
             : null;

@@ -1,6 +1,7 @@
 import { atom } from 'jotai';
 import { atomWithLazy } from 'jotai/vanilla/utils';
 import { STORAGE_KEYS } from '~/constants/storage';
+import type { Leg } from '~/lib/imuShadow';
 import type {
   ImuStopTrial,
   StopTrialObservation,
@@ -38,6 +39,10 @@ export const backgroundTrialHandoffAtom = atom<ImuStopTrial | null>(null);
 export const shadowRecordingActiveAtom = atom(false);
 
 export const imuRecordingActiveAtom = atom(false);
+
+// Only ride guidance publishes this leg. Manual labels and the recorder's
+// display-only departure must never select the ETA used by the classifier.
+export const recordedGuidanceLegAtom = atom<Leg | undefined>(undefined);
 
 // The foreground recorder owns the sensor during a recording.
 // It publishes phase changes and each subsequent stop decision so ride guidance
