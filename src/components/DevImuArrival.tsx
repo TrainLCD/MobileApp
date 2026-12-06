@@ -602,6 +602,7 @@ export const DevImuArrival = () => {
               ride.firstDeparture = null;
             }
           }
+          if (ride.trial) ride.trial.guidanceLeg = leg;
           ride.awaitingHandoffSample = false;
           ride.timeMs = sample.timeMs;
           const decision = ride.trial?.step(sample, magneticGuidance);

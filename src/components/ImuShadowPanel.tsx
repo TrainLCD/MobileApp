@@ -50,6 +50,7 @@ import {
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import {
+  activeImuDepartureAtom,
   arrivedAtom,
   clearImuDepartureAtom,
   displayArrivedAtom,
@@ -731,6 +732,8 @@ export const ImuShadowPanel = () => {
           });
           const advances =
             lastAcceptedTimeMs == null || sample.timeMs > lastAcceptedTimeMs;
+          // Use the current guidance route even while collecting manual observations.
+          trial.guidanceLeg = store.get(activeImuDepartureAtom)?.leg;
           const decision = advances
             ? trial.step(sample, magneticGuidanceEnabled)
             : null;
