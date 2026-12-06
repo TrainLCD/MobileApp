@@ -230,11 +230,10 @@ const ExperimentalSettingsScreen: React.FC = () => {
 
   const handleToggleTelemetry = useCallback(() => {
     const flag = !tuning.telemetryEnabled;
-    setTuning((prev) => ({ ...prev, telemetryEnabled: flag }));
     try {
       storage.set(STORAGE_KEYS.TELEMETRY_ENABLED, flag ? 'true' : 'false');
+      setTuning((prev) => ({ ...prev, telemetryEnabled: flag }));
     } catch (error) {
-      setTuning((prev) => ({ ...prev, telemetryEnabled: !flag }));
       console.error('Failed to save telemetry setting', error);
       showDialog(translate('errorTitle'), translate('failedToSavePreference'));
     }

@@ -22,7 +22,7 @@ export const imuShadowEnabledAtom = atom(
   }
 );
 
-const magneticGuidancePreferenceAtom = atomWithLazy(
+export const magneticGuidancePreferenceAtom = atomWithLazy(
   () => storage.getString(STORAGE_KEYS.IMU_MAGNETIC_GUIDANCE) === 'true'
 );
 
