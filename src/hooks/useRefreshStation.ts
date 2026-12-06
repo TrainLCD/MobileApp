@@ -114,7 +114,7 @@ export const useRefreshStation = (): void => {
   // isWrongDirection の単なる false 復帰ではリセットせず、次駅が変わるまで保持する。
   const lastNotifiedWrongDirectionStationIdRef = useRef<number | null>(null);
 
-  const { held } = useStationVisitFix(true);
+  const { held, correctedStation } = useStationVisitFix(true);
   const holdingProgress = imuHold || held;
   const visit = useAtomValue(currentStationVisitAtom);
   const arrived = useAtomValue(displayArrivedAtom);
@@ -403,7 +403,7 @@ export const useRefreshStation = (): void => {
         observeStationVisitAtom,
         observedStation,
         location.timestamp,
-        'gps'
+        observedStation === correctedStation ? 'gps-correction' : 'gps'
       );
     if (
       isArrived &&
@@ -467,6 +467,7 @@ export const useRefreshStation = (): void => {
     nearestStation,
     nextAfterNearest,
     passedStation,
+    correctedStation,
     approachingStation,
     arrival,
     holdingProgress,

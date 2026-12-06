@@ -91,7 +91,13 @@ const stationVisitAtom = atom<{
 
 export const observeStationVisitAtom = atom(
   null,
-  (get, set, station: Station, timestamp: number, source: 'gps' | 'imu') => {
+  (
+    get,
+    set,
+    station: Station,
+    timestamp: number,
+    source: 'gps' | 'imu' | 'gps-correction'
+  ) => {
     const previous = get(stationVisitAtom);
     const correction = get(manualStationCorrectionAtom);
     const sameVisit = (a: Station, b: Station) => {
@@ -115,17 +121,19 @@ export const observeStationVisitAtom = atom(
         set(stationVisitAtom, { ...previous, station });
       return;
     }
+    // A position correction starts a visit without evidence of travel from the old cursor.
+    const origin = source === 'gps-correction' ? null : get(stationAtom);
     set(stationVisitAtom, {
       station,
       timestamp,
       correction,
-      source,
+      source: source === 'gps-correction' ? 'gps' : source,
       origin:
         previous &&
         previous.correction === correction &&
         sameVisit(previous.station, station)
           ? previous.origin
-          : get(stationAtom),
+          : origin,
     });
   }
 );

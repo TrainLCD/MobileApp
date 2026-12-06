@@ -1,6 +1,6 @@
 import type { LocationObject } from 'expo-location';
 import getDistance from 'geolib/es/getDistance';
-import { atom, type ExtractAtomValue, useAtomValue, useStore } from 'jotai';
+import { type ExtractAtomValue, useAtomValue, useStore } from 'jotai';
 import { useEffect } from 'react';
 import { type Station, TransportType } from '~/@types/graphql';
 import { LOCATION_TIME_INTERVAL } from '~/constants/location';
@@ -14,6 +14,7 @@ import {
   selectedDirectionAtom,
   stationsAtom,
 } from '~/store/atoms/station';
+import { lastStationVisitFixAtom } from '~/store/atoms/stationVisitFix';
 import { getEffectiveArrivalThreshold } from '~/utils/accuracyBonus';
 import getIsPass from '~/utils/isPass';
 import { memoizeLastCalls } from '~/utils/memoizeLastCalls';
@@ -90,35 +91,6 @@ const isBehindVisit = memoizeLastCalls(
   4
 );
 
-const lastDecisionAtom = atom<{
-  fix: LocationObject;
-  visit: Visit;
-  candidate: Station | undefined;
-  held: boolean;
-  usable: LocationObject | null;
-} | null>(null);
-
-// A held position must not refresh the dwell timestamp of the current stop.
-export const stationVisitFixTimeAtom = atom((get) => {
-  const fix = get(locationAtom);
-  const previous = get(lastDecisionAtom);
-  if (
-    fix &&
-    previous?.visit &&
-    previous.visit === get(currentStationVisitAtom) &&
-    !get(autoModeEnabledAtom) &&
-    (previous.visit.station.line?.transportType ??
-      previous.visit.station.transportType) === TransportType.Rail &&
-    !getIsPass(previous.visit.station, previous.visit.timestamp) &&
-    (previous.fix === fix
-      ? previous.held
-      : previous.fix.timestamp <= Date.now() &&
-        fix.timestamp <= previous.fix.timestamp)
-  )
-    return null;
-  return fix?.timestamp ?? null;
-});
-
 // All display surfaces use the decision made by the station updater, including
 // surfaces mounted between the first and second observation of a possible return.
 // A second render of the same observation cannot confirm a return to an earlier stop.
@@ -135,7 +107,7 @@ export const useStationVisitFix = (record = false) => {
   const next = useNextStation();
   const { isLoopLine } = useLoopLine();
   const { arrivedThreshold } = useThreshold();
-  const previous = store.get(lastDecisionAtom);
+  const previous = store.get(lastStationVisitFixAtom);
   const now = Date.now();
   const superseded = !!(
     fix &&
@@ -206,7 +178,13 @@ export const useStationVisitFix = (record = false) => {
         previous.visit !== visit ||
         previous.held !== held)
     ) {
-      store.set(lastDecisionAtom, { fix, visit, candidate, held, usable });
+      store.set(lastStationVisitFixAtom, {
+        fix,
+        visit,
+        candidate,
+        held,
+        usable,
+      });
     }
   }, [
     record,
@@ -219,5 +197,9 @@ export const useStationVisitFix = (record = false) => {
     usable,
     superseded,
   ]);
-  return { held, location: usable };
+  return {
+    held,
+    location: usable,
+    correctedStation: held ? undefined : candidate,
+  };
 };

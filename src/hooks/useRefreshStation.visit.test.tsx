@@ -12,6 +12,7 @@ import {
 import {
   approachingAtom,
   arrivedAtom,
+  currentStationVisitAtom,
   selectedBoundAtom,
   selectedDirectionAtom,
   showImuDepartureAtom,
@@ -29,7 +30,11 @@ import { useTransitionHeaderState } from './useTransitionHeaderState';
 beforeEach(() => jest.useFakeTimers());
 afterEach(() => jest.useRealTimers());
 
-function setup(source: 'gps' | 'imu', loop = false) {
+function setup(
+  source: 'gps' | 'imu',
+  loop = false,
+  direction: 'INBOUND' | 'OUTBOUND' = 'INBOUND'
+) {
   const store = createStore();
   const [a, b, c] = [1, 2, 3].map((id) =>
     createStation(id, {
@@ -40,8 +45,7 @@ function setup(source: 'gps' | 'imu', loop = false) {
       line: { id: loop ? 11302 : 1, transportType: TransportType.Rail },
     })
   );
-  const stations = loop ? [b, a, c] : [a, b, c];
-  const direction = 'INBOUND' as const;
+  const stations = loop && direction === 'INBOUND' ? [b, a, c] : [a, b, c];
   store.set(stationsAtom, stations);
   store.set(selectedLineAtom, a.line ?? null);
   store.set(stationAtom, a);
@@ -222,6 +226,7 @@ it('continues across the loop seam and permits the next scheduled visit to the o
   header('CURRENT', b);
   fix(0.06, 0);
   header('CURRENT', c);
+  expect(store.get(currentStationVisitAtom)?.origin).toBe(b);
   tick(16000);
   fix(0.02, 0);
   header('CURRENT', a);
@@ -238,3 +243,21 @@ it('keeps a GPS arrival when older measurements of the previous stop are deliver
   fix(0.06, 0);
   header('CURRENT', c);
 });
+
+it.each(['INBOUND', 'OUTBOUND'] as const)(
+  'recovers at C after correcting B to A on the %s loop and missing B',
+  (direction) => {
+    const { a, b, c, fix, tick, header, store } = setup('gps', true, direction);
+    tick(17000);
+    fix(0.02, 0);
+    header('CURRENT', b);
+    tick(2000);
+    fix(0.02, 0);
+    header('CURRENT', a);
+    expect(store.get(currentStationVisitAtom)?.origin).toBeNull();
+    tick(20000);
+    fix(0.06, 0);
+    header('CURRENT', c);
+    expect(store.get(stationForHeaderAtom)).toBe(c);
+  }
+);
