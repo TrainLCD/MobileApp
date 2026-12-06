@@ -1,6 +1,7 @@
 import { render } from '@testing-library/react-native';
 import { useAtomValue } from 'jotai';
 import { createMockHeaderProps } from '~/__fixtures__/headerProps';
+import { LOW_POWER_THEME_COLORS } from '~/constants';
 import { APP_THEME } from '~/models/Theme';
 import { ambiguousImuStopAtom } from '~/store/atoms/station';
 import { translate } from '~/translation';
@@ -155,6 +156,16 @@ describe('Header', () => {
     const { getByText, queryByTestId } = render(<Header />);
     expect(getByText(translate('pendingStationIdentification'))).toBeTruthy();
     expect(queryByTestId('HeaderTokyoMetro')).toBeNull();
+  });
+
+  it('低電力テーマでは黒背景に白色で保留を表示する', () => {
+    mockUseAtomValue.mockImplementation((a) =>
+      a === ambiguousImuStopAtom ? true : APP_THEME.LOW_POWER
+    );
+    const { getByText } = render(<Header />);
+    expect(getByText(translate('pendingStationIdentification'))).toHaveStyle({
+      color: LOW_POWER_THEME_COLORS.primary,
+    });
   });
 
   describe('theme-based header selection', () => {

@@ -381,6 +381,11 @@ export const clearImuDepartureAtom = atom(null, (get, set, leg: Leg) => {
   if (get(displayDepartureAtom)?.leg === leg) set(displayDepartureAtom, null);
 });
 
+// Changing sensor publishers does not identify the station at a held stop.
+export const resetImuSensorDepartureAtom = atom(null, (get, set, leg: Leg) => {
+  if (!get(ambiguousImuStopAtom)) set(clearImuDepartureAtom, leg);
+});
+
 const readStationState = (get: Getter): StationState => ({
   arrived: get(arrivedAtom),
   approaching: get(approachingAtom),

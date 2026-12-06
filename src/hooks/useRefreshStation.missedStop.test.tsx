@@ -13,6 +13,7 @@ import {
 } from '~/store/atoms/navigation';
 import {
   activeImuDepartureAtom,
+  ambiguousImuStopAtom,
   approachingAtom,
   arrivedAtom,
   displayApproachingAtom,
@@ -274,6 +275,41 @@ it('駅名を保留し、停車前の後着測位を無視して新しい測位�
   receive(Number(nerima.latitude), 12, stopTime + 200);
   expect(store.get(stationAtom)).toBe(nerima);
   expect(result.current).toBeDefined();
+});
+
+it('停車後の新しい測位で発車駅を再確認した場合も駅名案内を再開する', () => {
+  const { store, result, receive, kasugacho } = setup();
+  const departure = store.get(activeImuDepartureAtom);
+  if (!departure) throw new Error('Missing departure');
+  act(() => {
+    store.set(arrivedAtom, true);
+    store.set(applyImuArrivalWithReasonAtom, departure, 222);
+  });
+  expect(result.current).toBeUndefined();
+  receive(Number(kasugacho.latitude), 12, Date.now() + 1000);
+  expect(store.get(ambiguousImuStopAtom)).toBe(false);
+  expect(store.get(stationAtom)).toBe(kasugacho);
+  expect(result.current).toBeDefined();
+});
+
+it('200m未満でも二つの停車駅を含む新しい測位では駅名を保留する', () => {
+  const { store, result, receive } = setup({ missedLatitude: 35.0012 });
+  const departure = store.get(activeImuDepartureAtom);
+  if (!departure) throw new Error('Missing departure');
+  act(() => {
+    store.set(locationAtom, {
+      timestamp: Date.now(),
+      coords: { latitude: 35.0006, longitude: 139, accuracy: 120 },
+    } as LocationObject);
+    expect(
+      store.set(applyImuArrivalWithReasonAtom, departure, 222).holdReason
+    ).toBe('fresh-location');
+  });
+  expect(result.current).toBeUndefined();
+  receive(35.0006, 120, Date.now() + 1000);
+  expect(result.current).toBeUndefined();
+  receive(35, 15, Date.now() + 1000);
+  expect(store.get(ambiguousImuStopAtom)).toBe(false);
 });
 
 it('後続駅の到着見込み時刻から、単発の測位で接近案内を終える', () => {

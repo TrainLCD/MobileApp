@@ -51,8 +51,8 @@ import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrecti
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import {
   arrivedAtom,
-  clearImuDepartureAtom,
   displayArrivedAtom,
+  resetImuSensorDepartureAtom,
   selectedBoundAtom,
   selectedDirectionAtom,
   showImuDepartureAtom,
@@ -266,7 +266,7 @@ export const ImuShadowPanel = () => {
         store.get(backgroundLocationTrackingAtom)
           ? trialRef.current
           : null;
-      if (!handoff && leg) store.set(clearImuDepartureAtom, leg);
+      if (!handoff && leg) store.set(resetImuSensorDepartureAtom, leg);
       store.set(backgroundTrialHandoffAtom, handoff);
       store.set(recordedRidePhaseAtom, null);
       store.set(imuRecordingActiveAtom, false);
@@ -832,7 +832,7 @@ export const ImuShadowPanel = () => {
     const value = readEstimate(recording, atMs);
     recordDeparture(recording, atMs, value);
     recordEvent(recording, 'arrival', leg.toId, atMs, value);
-    if (recording.mode === 'imu') store.set(clearImuDepartureAtom, leg);
+    if (recording.mode === 'imu') store.set(resetImuSensorDepartureAtom, leg);
     arrivalMarkedAtRef.current = atMs;
     setArrivalMarked(true);
   };

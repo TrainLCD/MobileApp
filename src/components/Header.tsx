@@ -1,6 +1,7 @@
 import { useAtomValue } from 'jotai';
 import React from 'react';
 import { StyleSheet } from 'react-native';
+import { LOW_POWER_THEME_COLORS } from '~/constants';
 import { useHeaderCommonData } from '~/hooks';
 import { APP_THEME } from '~/models/Theme';
 import { ambiguousImuStopAtom } from '~/store/atoms/station';
@@ -21,6 +22,7 @@ import HeaderTY from './HeaderTY';
 import Typography from './Typography';
 
 const styles = StyleSheet.create({
+  lowPowerPending: { color: LOW_POWER_THEME_COLORS.primary },
   pendingStation: {
     textAlign: 'center',
     paddingVertical: 24,
@@ -40,7 +42,12 @@ const Header = () => {
 
   if (ambiguous) {
     return (
-      <Typography style={styles.pendingStation}>
+      <Typography
+        style={[
+          styles.pendingStation,
+          theme === APP_THEME.LOW_POWER && styles.lowPowerPending,
+        ]}
+      >
         {translate('pendingStationIdentification')}
       </Typography>
     );

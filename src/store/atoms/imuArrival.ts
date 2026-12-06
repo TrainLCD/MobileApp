@@ -25,6 +25,7 @@ import stationState, {
   activeImuDepartureAtom,
   approachingAtom,
   arrivedAtom,
+  clearImuDepartureAtom,
   confirmedApproachingStationAtom,
   holdAmbiguousStopAtom,
   holdingGpsRecoveryAtom,
@@ -38,19 +39,26 @@ import stationState, {
   stationsAtom,
 } from './station';
 
+const fixCoversStation = (fix: LocationObject, station: Station) => {
+  const { latitude, longitude } = station;
+  const accuracy = fix.coords?.accuracy;
+  return (
+    accuracy != null &&
+    Number.isFinite(accuracy) &&
+    accuracy > 0 &&
+    latitude != null &&
+    longitude != null &&
+    getDistance(fix.coords, { latitude, longitude }) <= accuracy
+  );
+};
+
 // Fresh underground fixes can cover both ends of the active leg.
 const coversBothStops = (
   fix: LocationObject | null,
   { origin, target }: Pick<ImuLegContext, 'origin' | 'target'>
 ) => {
-  const accuracy = fix?.coords?.accuracy;
-  if (!fix || accuracy == null || !Number.isFinite(accuracy) || accuracy <= 0)
-    return false;
-  return [origin, target].every(
-    ({ latitude, longitude }) =>
-      latitude != null &&
-      longitude != null &&
-      getDistance(fix.coords, { latitude, longitude }) <= accuracy
+  return (
+    !!fix && fixCoversStation(fix, origin) && fixCoversStation(fix, target)
   );
 };
 
@@ -285,6 +293,17 @@ const classifyDepartureFix = (
       Date.now() - fix.timestamp > LOCATION_TIME_INTERVAL)
   )
     return 'hold';
+  if (
+    departure.ambiguousStopAt != null &&
+    fix &&
+    fix.coords.accuracy != null &&
+    fix.coords.accuracy < BAD_ACCURACY_THRESHOLD &&
+    fixCoversStation(fix, departure.target) &&
+    departure.stations.some(
+      (s) => !sameStop(s, departure.target) && fixCoversStation(fix, s)
+    )
+  )
+    return 'hold';
   if (coversBothStops(fix, departure)) return 'hold';
   const eta = departure.etaDeparture;
   if (!eta) return 'use-gps';
@@ -349,6 +368,19 @@ export const applyGpsRecoveryAtom = atom(
   (get, set, station: Station, fix: LocationObject, nextStation?: Station) => {
     const departure = get(activeImuDepartureAtom);
     const candidate = get(departureFixAtom);
+    if (
+      departure?.ambiguousStopAt != null &&
+      candidate === 'use-gps' &&
+      get(locationAtom) === fix &&
+      sameRouteStation(station, departure.origin) &&
+      fixCoversStation(fix, station) &&
+      !departure.stations.some(
+        (s) => !sameStop(s, station) && fixCoversStation(fix, s)
+      )
+    ) {
+      set(clearImuDepartureAtom, departure.leg);
+      set(observeStationVisitAtom, station, fix.timestamp, 'gps-correction');
+    }
     if (
       !departure ||
       get(locationAtom) !== fix ||
@@ -440,7 +472,10 @@ export const applyImuArrivalWithReasonAtom = atom(
       fixSpeedMps
     );
     if (
-      !holdReason &&
+      (holdReason == null ||
+        (holdReason === 'fresh-location' &&
+          fix &&
+          fixCoversStation(fix, ctx.target))) &&
       matchingDeparture &&
       (matchingDeparture.ambiguousStopAt != null ||
         (elapsedSeconds != null &&
@@ -452,7 +487,7 @@ export const applyImuArrivalWithReasonAtom = atom(
           )))
     ) {
       set(holdAmbiguousStopAtom, arrivedAtMs);
-      holdReason = 'ambiguous-stop';
+      holdReason ??= 'ambiguous-stop';
     }
     const decision = {
       holdReason,

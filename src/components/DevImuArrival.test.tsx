@@ -876,6 +876,10 @@ describe('Canary ETA for a single rail leg', () => {
     send('stop', 256270);
     expect(store.get(displayArrivedAtom)).toBe(false);
     expect(store.get(stationAtom)?.name).toBe('練馬');
+    act(() => store.set(imuRecordingActiveAtom, false));
+    expect(store.get(ambiguousImuStopAtom)).toBe(true);
+    act(() => store.set(imuRecordingActiveAtom, true));
+    expect(store.get(ambiguousImuStopAtom)).toBe(true);
     const route = store.get(stationsAtom);
     act(() =>
       store.set(manualStationCorrectionAtom, {

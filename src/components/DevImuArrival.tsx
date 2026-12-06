@@ -53,6 +53,7 @@ import {
   clearImuDepartureAtom,
   type ImuLegContext,
   markImuEtaApproachAtom,
+  resetImuSensorDepartureAtom,
   sameRouteStation,
   sameRouteStops,
   selectedBoundAtom,
@@ -258,6 +259,11 @@ export const DevImuArrival = () => {
     const ride =
       saved &&
       saved.recording === recording &&
+      !(
+        saved.firstDeparture &&
+        originObservedAt != null &&
+        originObservedAt > saved.firstDeparture.observedAtMs
+      ) &&
       sameRouteStation(saved.station, origin) &&
       (saved.target == null || sameRouteStation(saved.target, target)) &&
       sameRouteStops(saved.stations, stations) &&
@@ -287,8 +293,9 @@ export const DevImuArrival = () => {
             distanceInterrupted: false,
           };
     if (saved && saved !== ride && displayedLeg.current) {
-      store.set(clearImuDepartureAtom, displayedLeg.current);
-      displayedLeg.current = null;
+      store.set(resetImuSensorDepartureAtom, displayedLeg.current);
+      if (store.get(activeImuDepartureAtom)?.leg !== displayedLeg.current)
+        displayedLeg.current = null;
     }
     session.current = ride;
     const showDeparture = () => {
@@ -462,11 +469,9 @@ export const DevImuArrival = () => {
       } else if (phase == null || phase === 'waiting') {
         ride.pendingStopArrival = false;
         ride.firstDeparture = null;
-        if (store.get(activeImuDepartureAtom)?.ambiguousStopAt == null) {
-          if (displayedLeg.current)
-            store.set(clearImuDepartureAtom, displayedLeg.current);
-          displayedLeg.current = null;
-        }
+        if (displayedLeg.current)
+          store.set(resetImuSensorDepartureAtom, displayedLeg.current);
+        if (!store.get(activeImuDepartureAtom)) displayedLeg.current = null;
       }
     };
     if (recording) {
