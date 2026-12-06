@@ -3,7 +3,6 @@ import getDistance from 'geolib/es/getPreciseDistance';
 import { useAtomValue } from 'jotai';
 import type { Station } from '~/@types/graphql';
 import type { LineDirection } from '~/models/Bound';
-import { locationAtom } from '~/store/atoms/location';
 import getCurrentStationIndex from '~/utils/currentStationIndex';
 import { localDayStart } from '~/utils/isHoliday';
 import { memoizeLastCalls, memoizeWeak } from '~/utils/memoizeLastCalls';
@@ -17,6 +16,7 @@ import getIsPass from '../utils/isPass';
 import { stationOnObservationDay } from '../utils/stationOnObservationDay';
 import { useLoopLine } from './useLoopLine';
 import { useNextStation } from './useNextStation';
+import { useStationVisitFix } from './useStationVisitFix';
 
 // GPS更新(Androidは約10秒間隔、iOSは移動距離基準)ごとに走る計算のため、
 // 複数のフックインスタンス間で結果(と距離計算)を共有できるようモジュールレベルでメモ化する。
@@ -166,7 +166,7 @@ const isBehindDepartedStation = memoizeLastCalls(
  * 「まもなく」表示・接近判定の双方を現在地に追従させ、ずれを自己修復する。
  */
 export const useApproachingStation = (): Station | undefined => {
-  const currentLocation = useAtomValue(locationAtom);
+  const { location: currentLocation } = useStationVisitFix();
   const heldLocation = useAtomValue(heldApproachLocationAtom);
   const location = heldLocation ?? currentLocation;
   const stations = useAtomValue(stationsAtom);

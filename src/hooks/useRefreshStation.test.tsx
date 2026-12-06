@@ -42,6 +42,10 @@ import sendNotificationAsync from '~/utils/native/ios/sensitiveNotificationMoudl
 
 beforeAll(setI18nConfig);
 
+jest.mock('./useStationVisitFix', () => ({
+  useStationVisitFix: () => ({ held: false }),
+}));
+
 jest.mock('jotai', () => {
   const actual = jest.requireActual('jotai');
   return {
