@@ -1,7 +1,12 @@
 import { useIsFocused } from '@react-navigation/native';
 import { requireOptionalNativeModule } from 'expo';
 import getDistance from 'geolib/es/getDistance';
-import { type ExtractAtomValue, useAtomValue, useStore } from 'jotai';
+import {
+  type ExtractAtomResult,
+  type ExtractAtomValue,
+  useAtomValue,
+  useStore,
+} from 'jotai';
 import { useEffect, useMemo, useRef } from 'react';
 import { AppState, Platform } from 'react-native';
 import { type Station, TransportType } from '~/@types/graphql';
@@ -28,7 +33,7 @@ import type {
 } from '~/lib/imuStopTrial';
 import { getTrackDistance } from '~/lib/trackDistances';
 import type { LineDirection } from '~/models/Bound';
-import { applyImuArrivalAtom } from '~/store/atoms/imuArrival';
+import { applyImuArrivalWithReasonAtom } from '~/store/atoms/imuArrival';
 import {
   backgroundTrialHandoffAtom,
   imuMagneticGuidanceAtom,
@@ -317,7 +322,8 @@ export const DevImuArrival = () => {
     let observation: StopTrialObservation | null = null;
     const record = (
       outcome: Parameters<typeof recordImuDecision>[0]['outcome'],
-      sensorMs: number
+      sensorMs: number,
+      decision?: ExtractAtomResult<typeof applyImuArrivalWithReasonAtom>
     ) => {
       if (!shadowEnabled) return;
       const fix = store.get(locationAtom);
@@ -329,14 +335,22 @@ export const DevImuArrival = () => {
           sensorMs,
           phase: ride.phase,
           outcome,
+          ...(decision && { fixSpeedMps: decision.fixSpeedMps }),
+          ...(decision?.holdReason && { holdReason: decision.holdReason }),
           etaSeconds: leg.etaSeconds,
           elapsedSeconds: ride.firstDeparture
             ? (sensorMs - ride.firstDeparture.sensorMs) / 1000
             : null,
           observation: observation?.timeMs === sensorMs ? observation : null,
           magneticGuidance,
-          fixAccuracy: fix?.coords?.accuracy ?? null,
-          fixAgeMs: fix ? Date.now() - fix.timestamp : null,
+          fixAccuracy: decision
+            ? decision.fixAccuracy
+            : (fix?.coords?.accuracy ?? null),
+          fixAgeMs: decision
+            ? decision.fixAgeMs
+            : fix
+              ? Date.now() - fix.timestamp
+              : null,
         },
         ride.handoffHistory
       );
@@ -346,7 +360,8 @@ export const DevImuArrival = () => {
         );
     };
     const applyArrival = (timeMs: number, distance = false) => {
-      const applied = store.set(applyImuArrivalAtom, context);
+      const decision = store.set(applyImuArrivalWithReasonAtom, context);
+      const applied = decision.holdReason === null;
       record(
         distance
           ? applied
@@ -355,7 +370,8 @@ export const DevImuArrival = () => {
           : applied
             ? 'arrival-applied'
             : 'arrival-held',
-        timeMs
+        timeMs,
+        decision
       );
       return applied;
     };

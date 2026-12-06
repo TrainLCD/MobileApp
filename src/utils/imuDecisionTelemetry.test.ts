@@ -1,4 +1,5 @@
 import {
+  getImuDecisionDiagnostics,
   recordImuDecision,
   type TimedImuDecision,
 } from './imuDecisionDiagnostics';
@@ -85,6 +86,14 @@ it('keeps the occurrence time and stop identity across rejection and network ret
     originStationId: 1,
     targetStationId: 2,
     outcome: 'STOP_DETECTED',
+    holdReason: null,
+    fixSpeedMps: null,
+    evidence: {
+      sensorMs: 18600,
+      phase: 'STOP',
+      magneticGuidance: true,
+      observation: null,
+    },
     elapsedSeconds: 18.6,
     etaSeconds: 78.3,
     fixAgeMs: null,
@@ -198,3 +207,198 @@ it.each([
     ]);
   }
 );
+
+it.each([
+  ['unknown diagnostic', 'holdReason', false, true],
+  ['unknown speed', 'fixSpeedMps', false, true],
+  ['another field', 'unknown', false, false],
+  ['resolver error with matching text', 'holdReason', true, false],
+])(
+  'downgrades only on pre-execution rejection: %s',
+  async (_, field, executed, fallback) => {
+    jest.useFakeTimers();
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const send = jest
+      .fn()
+      .mockResolvedValueOnce({
+        status: 200,
+        json: async () => ({
+          data: null,
+          errors: [
+            {
+              message: `Invalid value for argument "input", unknown field "${field}" of type "ImuArrivalDecisionInput"`,
+              ...(executed && { path: ['sendImuArrivalDecision'] }),
+            },
+          ],
+        }),
+      })
+      .mockImplementation((_, options) => ({
+        status: 200,
+        json: async () => ({
+          data: {
+            sendImuArrivalDecision: {
+              eventId: JSON.parse(options.body).variables.input.eventId,
+            },
+          },
+        }),
+      }));
+    global.fetch = send;
+    scheduleImuDecision(
+      {
+        ...stop,
+        outcome: 'arrival-held',
+        holdReason: 'fresh-location',
+        fixSpeedMps: 0,
+      },
+      {},
+      () => true,
+      'base',
+      'test'
+    );
+    await jest.runAllTimersAsync();
+    const inputs = send.mock.calls.map(
+      ([, options]) => JSON.parse(options.body).variables.input
+    );
+    expect(inputs).toHaveLength(fallback ? 2 : 1);
+    const { holdReason, fixSpeedMps, evidence, ...legacy } = inputs[0];
+    expect(evidence.phase).toBe('STOP');
+    expect([holdReason, fixSpeedMps]).toEqual(['FRESH_LOCATION', 0]);
+    if (fallback) expect(inputs[1]).toEqual(legacy);
+  }
+);
+
+it('records a change of guard during one held stop', () => {
+  const held = { ...stop, targetId: 42, outcome: 'arrival-held' as const };
+  expect(recordImuDecision({ ...held, holdReason: 'moving' })).toBeTruthy();
+  expect(
+    recordImuDecision({ ...held, holdReason: 'fresh-location' })
+  ).toBeTruthy();
+  expect(
+    recordImuDecision({ ...held, holdReason: 'fresh-location', fixSpeedMps: 0 })
+  ).toBeNull();
+});
+
+it('keeps the exact consented event in the copyable history before dispatch', async () => {
+  jest.useFakeTimers();
+  const decision = recordImuDecision({
+    ...stop,
+    outcome: 'arrival-held',
+    targetId: 314,
+    holdReason: 'moving',
+    fixSpeedMps: 3,
+  });
+  if (!decision) throw new Error('expected a new held stop');
+  const send = jest.fn().mockImplementation((_, options) => ({
+    status: 200,
+    json: async () => ({
+      data: {
+        sendImuArrivalDecision: {
+          eventId: JSON.parse(options.body).variables.input.eventId,
+        },
+      },
+    }),
+  }));
+  global.fetch = send;
+  scheduleImuDecision(decision, {}, () => true, 'base', 'test');
+  const captured = getImuDecisionDiagnostics().recent.at(-1)?.telemetryEvent;
+  expect(captured).toMatchObject({
+    eventId: expect.any(String),
+    holdReason: 'MOVING',
+    fixSpeedMps: 3,
+  });
+  expect(send).not.toHaveBeenCalled();
+  await jest.runAllTimersAsync();
+  expect(JSON.parse(send.mock.calls[0][1].body).variables.input).toEqual(
+    captured
+  );
+});
+
+it.each(['gap-reset', 'phase'] as const)(
+  'does not relabel an unsupported %s on an old server',
+  async (outcome) => {
+    jest.useFakeTimers();
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const send = jest.fn().mockResolvedValue({
+      status: 200,
+      json: async () => ({
+        data: null,
+        errors: [
+          {
+            message:
+              'Invalid value for argument "input", unknown field "evidence" of type "ImuArrivalDecisionInput"',
+          },
+        ],
+      }),
+    });
+    global.fetch = send;
+    scheduleImuDecision(
+      { ...stop, outcome, phase: 'running' },
+      {},
+      () => true,
+      'base',
+      'test'
+    );
+    await jest.runAllTimersAsync();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(send.mock.calls[0][1].body).variables.input.outcome).toBe(
+      outcome === 'phase' ? 'RUNNING' : 'GAP_RESET'
+    );
+  }
+);
+
+it('uses the existing telemetry choice for magnetic variation and never backfills disabled decisions', async () => {
+  jest.useFakeTimers();
+  const send = jest.fn().mockImplementation((_, options) => ({
+    status: 200,
+    json: async () => ({
+      data: {
+        sendImuArrivalDecision: {
+          eventId: JSON.parse(options.body).variables.input.eventId,
+        },
+      },
+    }),
+  }));
+  global.fetch = send;
+  let enabled = true;
+  const emit = (magneticSd: number | null) => {
+    scheduleImuDecision(
+      {
+        ...stop,
+        observation: {
+          timeMs: stop.sensorMs,
+          baseline: 'stop',
+          magnetic: 'running',
+          guardedRestart: 'running',
+          stopProbability: 1,
+          magneticSd,
+          vetoEvidence: magneticSd === 4,
+          guardedMagneticVeto: magneticSd === null ? null : magneticSd === 4,
+        },
+      },
+      {},
+      () => enabled,
+      'base',
+      'test'
+    );
+  };
+  emit(4);
+  await jest.runAllTimersAsync();
+  emit(3);
+  enabled = false;
+  await jest.runAllTimersAsync();
+  emit(2);
+  enabled = true;
+  emit(0);
+  emit(null);
+  await jest.runAllTimersAsync();
+  expect(
+    send.mock.calls.map(([, opts]) => {
+      const o = JSON.parse(opts.body).variables.input.evidence.observation;
+      return [o.magneticSd, o.guardedMagneticVeto];
+    })
+  ).toEqual([
+    [4, true],
+    [0, false],
+    [null, null],
+  ]);
+});
