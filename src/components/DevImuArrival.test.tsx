@@ -33,6 +33,7 @@ import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrecti
 import { stationForHeaderAtom } from '~/store/atoms/navigation';
 import stationState, {
   activeImuDepartureAtom,
+  ambiguousImuStopAtom,
   arrivedAtom,
   displayApproachingAtom,
   displayArrivedAtom,
@@ -804,12 +805,12 @@ describe('Canary ETA for a single rail leg', () => {
     jest.useRealTimers();
   });
   const advance = (ms: number) => act(() => jest.advanceTimersByTime(ms));
-  const start = (experimentEnabled = true) => {
+  const start = (experimentEnabled = true, route = stops) => {
     const store = createStore();
     store.set(imuShadowEnabledAtom, experimentEnabled);
-    store.set(stationsAtom, stops);
-    store.set(stationAtom, origin);
-    store.set(selectedBoundAtom, terminus);
+    store.set(stationsAtom, route);
+    store.set(stationAtom, route[0]);
+    store.set(selectedBoundAtom, route[route.length - 1]);
     store.set(selectedDirectionAtom, 'INBOUND');
     store.set(imuRecordingActiveAtom, true);
     view = render(
@@ -832,6 +833,71 @@ describe('Canary ETA for a single rail leg', () => {
       );
     return { store, send, fix };
   };
+
+  const startLastFourStops = () => {
+    const route = ['練馬', '豊島園', '練馬春日町', '光が丘'].map((name, i) =>
+      createStation(i + 1, {
+        name,
+        line: { transportType: TransportType.Rail },
+      })
+    );
+    const arrivalSeconds = [0, 78.314, 243.67, 403.714];
+    const departureSeconds = [0, 114.314, 279.67, 403.714];
+    mockRoute.stops = route.map((station, i) => ({
+      stationId: station.id,
+      stopsHere: true,
+      cumulativeMinutes: arrivalSeconds[i] / 60,
+      departureCumulativeMinutes: departureSeconds[i] / 60,
+    }));
+    mockNextByOrigin = new Map(
+      route.slice(0, -1).map((_, i) => [i + 1, route[i + 1]])
+    );
+    return start(true, route);
+  };
+
+  it('GPSなしで途中駅の停車見逃し・遅延・駅間停止を区別できない間は駅を確定しない', () => {
+    const { store, send } = startLastFourStops();
+    expect(store.get(locationAtom)).toBeNull();
+    send('running', 1000);
+    advance(47000);
+    expect(store.get(displayApproachingAtom)).toBe(true);
+    expect(store.get(imuEtaTargetAtom)?.name).toBe('豊島園');
+    advance(175243);
+    send('stop', 223243);
+    expect(store.get(displayArrivedAtom)).toBe(false);
+    expect(store.get(displayApproachingAtom)).toBe(false);
+    expect(store.get(stationAtom)?.name).toBe('練馬');
+    expect(getImuDecisionDiagnostics().recent.at(-1)?.holdReason).toBe(
+      'ambiguous-stop'
+    );
+    advance(27616);
+    send('running', 250859);
+    advance(5411);
+    send('stop', 256270);
+    expect(store.get(displayArrivedAtom)).toBe(false);
+    expect(store.get(stationAtom)?.name).toBe('練馬');
+    const route = store.get(stationsAtom);
+    act(() =>
+      store.set(manualStationCorrectionAtom, {
+        station: route[2],
+        stations: route,
+        location: null,
+      })
+    );
+    expect(store.get(ambiguousImuStopAtom)).toBe(false);
+  });
+
+  it('GPSがなくても隣の停車駅より豊島園の予測に近い遅延到着を案内する', () => {
+    const { store, send } = startLastFourStops();
+    send('running', 1000);
+    advance(130000);
+    send('stop', 131000);
+    expect(store.get(stationAtom)?.name).toBe('豊島園');
+    expect(store.get(displayArrivedAtom)).toBe(true);
+    advance(36000);
+    send('running', 167000);
+    expect(store.get(imuEtaTargetAtom)?.name).toBe('練馬春日町');
+  });
 
   it.each(['none', 'coarse', 'intermittent'])(
     '地下で速度を取得できない間も終点まで一駅ずつ案内する（測位 %s）',

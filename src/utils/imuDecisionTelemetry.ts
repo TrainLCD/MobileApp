@@ -28,12 +28,14 @@ const transitions = {
 const newOutcomes = new Set<string>(['WAITING', 'RUNNING', 'GAP_RESET']);
 
 const holdReasons = {
+  // THQ accepts a closed enum. Preserve the held outcome and sensor evidence.
+  'ambiguous-stop': null,
   moving: 'MOVING',
   'auto-mode': 'AUTO_MODE',
   'route-changed': 'ROUTE_CHANGED',
   'manual-correction': 'MANUAL_CORRECTION',
   'fresh-location': 'FRESH_LOCATION',
-} satisfies Record<ImuArrivalHoldReason, string>;
+} satisfies Record<ImuArrivalHoldReason, string | null>;
 
 // async-graphql reports unknown input fields before invoking the mutation.
 const rejectsDiagnosticFields = (result: {

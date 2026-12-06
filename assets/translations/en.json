@@ -1,4 +1,5 @@
 {
+  "pendingStationIdentification": "Waiting to identify the station",
   "specifyStation": "Set current station",
   "errorTitle": "Error",
   "failedToFetchStation": "Failed to get station information.",

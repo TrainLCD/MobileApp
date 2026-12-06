@@ -2,6 +2,8 @@ import { render } from '@testing-library/react-native';
 import { useAtomValue } from 'jotai';
 import { createMockHeaderProps } from '~/__fixtures__/headerProps';
 import { APP_THEME } from '~/models/Theme';
+import { ambiguousImuStopAtom } from '~/store/atoms/station';
+import { translate } from '~/translation';
 import Header from './Header';
 
 // Mock dependencies
@@ -119,7 +121,9 @@ describe('Header', () => {
   });
 
   const setTheme = (theme: string) => {
-    mockUseAtomValue.mockReturnValue(theme);
+    mockUseAtomValue.mockImplementation((a) =>
+      a === ambiguousImuStopAtom ? false : theme
+    );
   };
 
   afterEach(() => {
@@ -142,6 +146,15 @@ describe('Header', () => {
       const { toJSON } = render(<Header />);
       expect(toJSON()).toBeNull();
     });
+  });
+
+  it('保留中は駅名を表示せず、停車駅を確認中と表示する', () => {
+    mockUseAtomValue.mockImplementation((a) =>
+      a === ambiguousImuStopAtom ? true : APP_THEME.TOEI
+    );
+    const { getByText, queryByTestId } = render(<Header />);
+    expect(getByText(translate('pendingStationIdentification'))).toBeTruthy();
+    expect(queryByTestId('HeaderTokyoMetro')).toBeNull();
   });
 
   describe('theme-based header selection', () => {

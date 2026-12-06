@@ -191,6 +191,7 @@ const displayDepartureAtom = atom<
   | (ImuLegContext & {
       etaDeparture?: ImuEtaDeparture;
       etaApproaching: boolean;
+      ambiguousStopAt?: number;
       leg: Leg;
       correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
     })
@@ -227,6 +228,20 @@ export const activeImuDepartureAtom = atom((get) => {
   return departure;
 });
 
+export const ambiguousImuStopAtom = atom(
+  (get) => get(activeImuDepartureAtom)?.ambiguousStopAt != null
+);
+
+export const holdAmbiguousStopAtom = atom(
+  null,
+  (get, set, observedAt: number) => {
+    const departure = get(activeImuDepartureAtom);
+    if (departure && departure.ambiguousStopAt == null) {
+      set(displayDepartureAtom, { ...departure, ambiguousStopAt: observedAt });
+    }
+  }
+);
+
 export const imuEtaTargetAtom = atom((get) => {
   const departure = get(activeImuDepartureAtom);
   return departure?.etaDeparture ? departure.target : null;
@@ -250,12 +265,14 @@ export const markImuEtaApproachAtom = atom(
 );
 export const etaApproachStationAtom = atom((get) => {
   const departure = get(activeImuDepartureAtom);
-  return departure?.etaApproaching ? departure.target : null;
+  return departure?.etaApproaching && departure.ambiguousStopAt == null
+    ? departure.target
+    : null;
 });
 export const displayApproachingAtom = atom((get) => {
   const departure = get(activeImuDepartureAtom);
   return departure?.etaDeparture
-    ? departure.etaApproaching
+    ? departure.etaApproaching && departure.ambiguousStopAt == null
     : get(approachingAtom);
 });
 
@@ -342,6 +359,7 @@ export const showImuDepartureAtom = atom(
       etaDeparture: previous?.etaDeparture ?? etaDeparture,
       etaRoute,
       etaApproaching: previous?.etaApproaching ?? false,
+      ambiguousStopAt: previous?.ambiguousStopAt,
       target,
       origin,
       bound,

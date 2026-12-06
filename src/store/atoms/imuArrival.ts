@@ -26,6 +26,7 @@ import stationState, {
   approachingAtom,
   arrivedAtom,
   confirmedApproachingStationAtom,
+  holdAmbiguousStopAtom,
   holdingGpsRecoveryAtom,
   type ImuLegContext,
   lastImuArrivalAtom,
@@ -219,10 +220,71 @@ const classifyCoarseFix = (
 };
 
 type Departure = NonNullable<ExtractAtomValue<typeof activeImuDepartureAtom>>;
+// Compare the two scheduled arrivals on the same departure clock. Time can
+// disqualify a unique station assignment, but never selects the later station.
+const couldHaveMissedTarget = (
+  departure: Departure,
+  elapsedSeconds: number,
+  fix: LocationObject | null,
+  now: number
+) => {
+  const { etaRoute, etaDeparture, leg } = departure;
+  if (!etaRoute || !etaDeparture || leg.etaSeconds == null) return false;
+  const { service, stops, targetIndex } = etaRoute;
+  const holiday = getIsHoliday(
+    new Date(etaDeparture.observedAtMs + leg.etaSeconds * 1000)
+  );
+  const { nextIndex } = nextScheduledVisit(
+    stops,
+    targetIndex,
+    (s, i) => service.servesStop(s, i, holiday),
+    service.visits
+  );
+  if (nextIndex < 0) return false;
+  const timings = service.timings(holiday);
+  const target = timings[targetIndex]?.cumulativeMinutes;
+  const following = timings[nextIndex]?.cumulativeMinutes;
+  if (target == null || following == null || following <= target) return false;
+  const followingEta = leg.etaSeconds + (following - target) * 60;
+  if (
+    Math.abs(elapsedSeconds - leg.etaSeconds) <
+    Math.abs(elapsedSeconds - followingEta)
+  )
+    return false;
+  const station = service.stationAt(nextIndex);
+  if (
+    !fix ||
+    !station ||
+    station.latitude == null ||
+    station.longitude == null ||
+    fix.timestamp <= etaDeparture.observedAtMs ||
+    fix.timestamp > now ||
+    now - fix.timestamp > LOCATION_TIME_INTERVAL ||
+    fix.coords.accuracy == null ||
+    !Number.isFinite(fix.coords.accuracy) ||
+    fix.coords.accuracy <= 0
+  )
+    return true;
+  return (
+    getDistance(fix.coords, {
+      latitude: station.latitude,
+      longitude: station.longitude,
+    }) <= fix.coords.accuracy
+  );
+};
+
 const classifyDepartureFix = (
   fix: LocationObject | null,
   departure: Departure
 ): FixDecision => {
+  if (
+    departure.ambiguousStopAt != null &&
+    (!fix ||
+      fix.timestamp <= departure.ambiguousStopAt ||
+      fix.timestamp > Date.now() ||
+      Date.now() - fix.timestamp > LOCATION_TIME_INTERVAL)
+  )
+    return 'hold';
   if (coversBothStops(fix, departure)) return 'hold';
   const eta = departure.etaDeparture;
   if (!eta) return 'use-gps';
@@ -314,6 +376,7 @@ export const applyGpsRecoveryAtom = atom(
 );
 
 export type ImuArrivalHoldReason =
+  | 'ambiguous-stop'
   | 'moving'
   | 'auto-mode'
   | 'route-changed'
@@ -358,7 +421,7 @@ const getImuArrivalHoldReason = (
 
 export const applyImuArrivalWithReasonAtom = atom(
   null,
-  (get, set, ctx: ImuLegContext) => {
+  (get, set, ctx: ImuLegContext, elapsedSeconds?: number) => {
     const arrivedAtMs = Date.now();
     const departure = get(activeImuDepartureAtom);
     const matchingDeparture =
@@ -368,7 +431,7 @@ export const applyImuArrivalWithReasonAtom = atom(
     const fix = get(locationAtom);
     const fixSpeedMps = freshRailSpeed(fix, arrivedAtMs);
     const fixAgeMs = fix ? arrivedAtMs - fix.timestamp : null;
-    const holdReason = getImuArrivalHoldReason(
+    let holdReason = getImuArrivalHoldReason(
       get,
       ctx,
       fixAgeMs,
@@ -376,6 +439,21 @@ export const applyImuArrivalWithReasonAtom = atom(
       fix,
       fixSpeedMps
     );
+    if (
+      !holdReason &&
+      matchingDeparture &&
+      (matchingDeparture.ambiguousStopAt != null ||
+        (elapsedSeconds != null &&
+          couldHaveMissedTarget(
+            matchingDeparture,
+            elapsedSeconds,
+            fix,
+            arrivedAtMs
+          )))
+    ) {
+      set(holdAmbiguousStopAtom, arrivedAtMs);
+      holdReason = 'ambiguous-stop';
+    }
     const decision = {
       holdReason,
       fixSpeedMps,

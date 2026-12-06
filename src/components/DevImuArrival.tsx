@@ -164,6 +164,7 @@ export const DevImuArrival = () => {
     telemetryStop: ImuTelemetryStop;
     pendingStopArrival: boolean;
     heldAtTarget: boolean;
+    stopElapsedSeconds?: number;
     distanceInterrupted: boolean;
   } | null>(null);
   useEffect(() => {
@@ -360,7 +361,11 @@ export const DevImuArrival = () => {
         );
     };
     const applyArrival = (timeMs: number, distance = false) => {
-      const decision = store.set(applyImuArrivalWithReasonAtom, context);
+      const decision = store.set(
+        applyImuArrivalWithReasonAtom,
+        context,
+        distance ? undefined : ride.stopElapsedSeconds
+      );
       const applied = decision.holdReason === null;
       record(
         distance
@@ -429,6 +434,9 @@ export const DevImuArrival = () => {
               longitude: target.longitude,
             }) <= coords.accuracy;
           // Time spent stopped must not qualify an early signal stop as an arrival.
+          ride.stopElapsedSeconds = ride.firstDeparture
+            ? (timeMs - ride.firstDeparture.sensorMs) / 1000
+            : undefined;
           ride.pendingStopArrival =
             ride.firstDeparture != null &&
             leg.etaSeconds != null &&
@@ -454,9 +462,11 @@ export const DevImuArrival = () => {
       } else if (phase == null || phase === 'waiting') {
         ride.pendingStopArrival = false;
         ride.firstDeparture = null;
-        if (displayedLeg.current)
-          store.set(clearImuDepartureAtom, displayedLeg.current);
-        displayedLeg.current = null;
+        if (store.get(activeImuDepartureAtom)?.ambiguousStopAt == null) {
+          if (displayedLeg.current)
+            store.set(clearImuDepartureAtom, displayedLeg.current);
+          displayedLeg.current = null;
+        }
       }
     };
     if (recording) {

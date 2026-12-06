@@ -133,6 +133,27 @@ export const useStationVisitFix = (record = false) => {
       (fix.timestamp < visit.timestamp ||
         (visit.source === 'imu' && fix.timestamp === visit.timestamp));
     if (superseded) held = true;
+    // A coarse fix near a later station can still cover the next scheduled
+    // stop. Keep the visit until a fix distinguishes them.
+    if (
+      !recovery &&
+      !recovered &&
+      next &&
+      nearest &&
+      !sameStop(nearest, visit.station) &&
+      !sameStop(nearest, next) &&
+      !getIsPass(nearest, fix.timestamp) &&
+      next.latitude != null &&
+      next.longitude != null &&
+      fix.coords.accuracy != null &&
+      Number.isFinite(fix.coords.accuracy) &&
+      getDistance(fix.coords, {
+        latitude: next.latitude,
+        longitude: next.longitude,
+      }) <= fix.coords.accuracy &&
+      !getIsPass(next, fix.timestamp)
+    )
+      held = true;
     if (
       !held &&
       !recovery &&
