@@ -8,7 +8,7 @@ const IS_DEV = process.env.APP_VARIANT === 'dev' || IS_LOCAL;
 export default {
   name: 'TrainLCD',
   slug: 'trainlcd',
-  version: '10.20.4',
+  version: '10.21.0',
   plugins: [
     'expo-image',
     'expo-font',
@@ -81,7 +81,7 @@ export default {
     },
     // Expo SDK 57 の各モジュール（expo / expo-modules-core ほか）は podspec で iOS 16.4 以上を要求する
     deploymentTarget: '16.4',
-    buildNumber: '3090',
+    buildNumber: '3092',
     scheme: IS_DEV ? 'CanaryTrainLCD' : 'ProdTrainLCD',
     bundleIdentifier: IS_DEV
       ? 'me.tinykitten.trainlcd.dev'
@@ -96,7 +96,7 @@ export default {
         : 'me.tinykitten.trainlcd',
     permissions: [],
     blockedPermissions: ['android.permission.ACTIVITY_RECOGNITION'],
-    versionCode: 100001121,
+    versionCode: 100001125,
   },
   owner: 'trainlcd',
   experiments: {

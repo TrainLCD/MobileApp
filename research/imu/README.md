@@ -67,3 +67,25 @@ node research/imu/check-ride-stop-trial.mjs "$out/src/lib/imuStopTrial.js" "$dat
 国内3乗車を通常の乗車画面のセンサー購読に入力して、時刻の目印は採点だけに使いました。GPS・駅間所要時間・距離をすべて外した条件では、新宿線の停車判定をそのまま次の駅へ割り当てると、小川町に実到着の211.22秒前に進みました。駅を裏付けられない場合に現在駅を据え置くと、同じ3乗車で推測だけの駅送りは0件でした。実発着時刻と判定そのものには上表のずれが残っています。
 
 以前のTrainLCDの乗車記録4本には、全停車駅の経路、駅間所要時間、距離、端末の計測時刻と手動到着が残っています。位置情報を与えず、最初の乗車駅から走行画面に全モーションを順番に入力しました。正解のタップで現在駅を補正していません。現在駅の自動更新は手動到着21駅中21駅で該当駅と一致し、19駅がタップの前後5秒以内でした。範囲外の2駅は6.18秒早い更新と5.40秒遅い更新でした。大江戸線の2記録では9駅すべてが前後5秒以内でした。同じ入力で新しい判定器の出力を外すと、距離推定だけによる更新は0駅でした。この4記録は停車モデルの開発にも使っています。
+
+### 距離が欠けた区間の制動後の停車判定
+
+補助モデルには、Stefan Czybik、Pia Hanfeld、Konrad Rieck による TrainTrack Dataset の独立した25記録（20旅程）を使用しました。重みを `assets/imu/brake-release-forest.json` に収録し、原資料と同じ CC BY-SA 4.0 で提供します。[TrainTrack Dataset](https://doi.org/10.5281/zenodo.22206115)・[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
+
+10 Hz の加速度と角速度から現在までの1秒、3秒、3〜8秒前、8〜16秒前の特徴を算出します。各窓では加速度の鉛直成分、水平成分の大きさ、角速度の大きさ、加速度の大きさについて、絶対値の平均、標準偏差、隣接値の差の絶対値の平均を求めます。水平方向の平均ベクトルの大きさも加えます。学習時には公開記録の発着注釈から走行中と停車中の観測を抽出します。国内3乗車と従来4乗車は学習対象に含めていません。
+
+次のコマンドで、準備済みのデータから重みを再生成できます（scikit-learn 1.9.1）。旅程単位の除外試験には `--holdout-dir` を指定して、各旅程を学習から外した重みを書き出します。2つ目のコマンドは通常の案内コンポーネントにセンサー入力を順に渡し、3乗車の駅名・到着時刻と、従来4乗車の21駅を照合します。
+
+```bash
+python research/imu/train_brake_release.py "$TRAINLCD_REPLAY_ROOT" assets/imu/brake-release-forest.json
+npm test -- --testMatch '**/imu-guidance.replay.tsx' --testTimeout=60000 --runInBand
+```
+
+公開記録では、各旅程を除いて学習したモデルを使い、補助判定の有無で案内の時間条件を満たす停車時刻を比較できます。上記の TypeScript コンパイルで作った `out` に、遅延読込する重みをコピーして実行します。
+
+```bash
+holdouts=$(mktemp -d)
+python research/imu/train_brake_release.py "$TRAINLCD_REPLAY_ROOT" "$holdouts/full.json" --holdout-dir "$holdouts"
+cp assets/imu/brake-release-forest.json "$out/assets/imu/"
+node research/imu/check-brake-release-holdouts.mjs "$out/src/lib/imuStopTrial.js" "$TRAINLCD_REPLAY_ROOT" "$holdouts"
+```

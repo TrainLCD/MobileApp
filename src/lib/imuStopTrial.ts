@@ -4,7 +4,9 @@ import {
   DEPARTURE_SECONDS,
   horizontalAcceleration,
   ImuShadowEstimator,
+  type Leg,
   MAX_GAP_SECONDS,
+  MAX_HORIZONTAL_ACCEL,
   MAX_ROTATION_DEG_PER_SECOND,
   type MotionSample,
 } from './imuShadow';
@@ -19,7 +21,12 @@ const featureWindowsSeconds = [
   [24, 15],
 ] as const;
 const floors = [0.04, 0.04, 1, 0.04, 0.04, 0.04, 1, 0.04, 0.04];
-type Frame = { seconds: number; signals: number[]; horizontal: number[] };
+type Frame = {
+  seconds: number;
+  signals: number[];
+  horizontal: number[];
+  vertical: number;
+};
 type Field = { timeMs: number; magnitude: number };
 export type StopTrialPhase = 'waiting' | 'running' | 'stop';
 export type StopTrialObservation = {
@@ -30,8 +37,22 @@ export type StopTrialObservation = {
   stopProbability: number | null;
   magneticSd: number | null;
   vetoEvidence: boolean;
+  brakeReleaseConfirmed?: boolean;
   guardedMagneticVeto?: boolean | null;
 };
+
+export type StopScoreDiagnostic =
+  | { kind: 'window'; sensorMs: number; reason: 'start' | 'gap' | 'invalid' }
+  | {
+      kind: 'score' | 'transition';
+      sensorMs: number;
+      probability: number | null;
+      phase: StopTrialPhase;
+      magneticGuidance: boolean;
+      magneticObserved: boolean;
+      magneticVeto: boolean | null;
+      aboveThresholdMs: number | null;
+    };
 
 const mean = (values: number[]) =>
   values.reduce((sum, v) => sum + v, 0) / values.length;
@@ -73,8 +94,12 @@ function probability(frames: Frame[], now: number): number | null {
       Math.fround(Math.log((value + floors[i]) / (reference[i] + floors[i])))
     )
   );
+  return forestVote(forest.trees, features);
+}
+
+function forestVote(trees: number[][][], features: number[]) {
   let sum = 0;
-  for (const tree of forest.trees) {
+  for (const tree of trees) {
     let index = 0;
     while (tree[index].length > 1) {
       const [feature, threshold, right] = tree[index];
@@ -82,7 +107,43 @@ function probability(frames: Frame[], now: number): number | null {
     }
     sum += tree[index][0];
   }
-  return sum / forest.trees.length;
+  return sum / trees.length;
+}
+
+// The release model was trained on 10 Hz motion in four trailing windows.
+// Reject a window if its span differs by more than one accepted sensor gap.
+function hasReleaseVote(frames: Frame[]) {
+  if (frames.length < 160) return false;
+  const features: number[] = [];
+  for (const [far, near] of [
+    [10, 0],
+    [30, 0],
+    [80, 30],
+    [160, 80],
+  ]) {
+    const rows = frames.slice(-far, near ? -near : undefined);
+    const span = rows[rows.length - 1].seconds - rows[0].seconds;
+    if (Math.abs(span - (rows.length - 1) / 10) > MAX_GAP_SECONDS) return false;
+    const columns = [
+      rows.map((r) => r.vertical),
+      rows.map((r) => r.signals[0]),
+      rows.map((r) => r.signals[2]),
+      rows.map((r) => Math.hypot(r.vertical, r.signals[0])),
+    ];
+    features.push(
+      ...columns.map((c) => mean(c.map(Math.abs))),
+      ...columns.map(sd),
+      ...columns.map((c) => mean(c.slice(1).map((v, i) => Math.abs(v - c[i])))),
+      Math.hypot(
+        ...[0, 1, 2].map((i) => mean(rows.map((r) => r.horizontal[i])))
+      )
+    );
+  }
+  // Load the auxiliary forest only when a distance-free leg is already overdue.
+  const { trees } = require('../../assets/imu/brake-release-forest.json') as {
+    trees: number[][][];
+  };
+  return forestVote(trees, features.map(Math.fround)) >= 0.5;
 }
 
 // Only the accelerating phase is used. The distance is a placeholder required
@@ -96,11 +157,91 @@ const departureDetector = () =>
     missingPairs: [],
   });
 
+const STOP_PROBABILITY = 0.65;
+
+function meanHorizontal(frames: Frame[]) {
+  const sum = [0, 0, 0];
+  for (const { horizontal } of frames) {
+    // Limit the influence of a single hand movement on the train axis.
+    const scale = Math.min(1, MAX_HORIZONTAL_ACCEL / Math.hypot(...horizontal));
+    for (let i = 0; i < 3; i++) sum[i] += horizontal[i] * scale;
+  }
+  return sum.map((value) => value / frames.length);
+}
+
+// A brief forest peak can coincide with the release of the brakes. Corroborate
+// it only after an opposing acceleration and a diminishing forward response.
+// Without a calibrated departure or after a gap the forest keeps its own gate.
+class BrakeReleaseEvidence {
+  private brakeMs = Number.NEGATIVE_INFINITY;
+  private releaseMs: number | null = null;
+  private peak = 0;
+  private highScoreMs = Number.NEGATIVE_INFINITY;
+
+  constructor(
+    private readonly axis: number[],
+    private readonly up: number[]
+  ) {}
+
+  confirms(
+    frames: Frame[],
+    t: number,
+    probability: number,
+    up: number[],
+    veto: boolean | null,
+    overdue: boolean
+  ) {
+    const recent = frames.filter((frame) => frame.seconds >= t / 1000 - 2);
+    const sameTilt =
+      up.reduce((sum, value, i) => sum + value * this.up[i], 0) >= 0.85;
+    if (!sameTilt || veto) this.brakeMs = Number.NEGATIVE_INFINITY;
+    const stable =
+      sameTilt &&
+      !veto &&
+      recent.length >= 8 &&
+      quantile(
+        recent.map((frame) => frame.signals[2]),
+        0.9
+      ) <= MAX_ROTATION_DEG_PER_SECOND;
+    const average = meanHorizontal(recent);
+    const along = average.reduce((sum, v, i) => sum + v * this.axis[i], 0);
+    const lateral = Math.hypot(
+      ...average.map((v, i) => v - along * this.axis[i])
+    );
+    if (stable && along < -DEPARTURE_ACCEL && lateral < -along)
+      this.brakeMs = t;
+    if (
+      !stable ||
+      along <= 0.2 ||
+      lateral >= along ||
+      t - this.brakeMs > 24_000
+    ) {
+      this.releaseMs = null;
+      this.peak = 0;
+      this.highScoreMs = Number.NEGATIVE_INFINITY;
+      return false;
+    }
+    this.releaseMs ??= t;
+    this.peak = Math.max(this.peak, along);
+    if (probability >= STOP_PROBABILITY) this.highScoreMs = t;
+    if (t - this.releaseMs < 2000 || this.peak < DEPARTURE_ACCEL) return false;
+    if (
+      along < DEPARTURE_ACCEL &&
+      t - this.highScoreMs <= 1000 &&
+      probability >= 0.5
+    )
+      return true;
+    return overdue && along < this.peak && hasReleaseVote(frames);
+  }
+}
+
 class ConfirmedStop {
   phase: StopTrialPhase = 'waiting';
   private detector = departureDetector();
+  private brakeRelease: BrakeReleaseEvidence | null = null;
   private runningSince = 0;
   private aboveSince: number | null = null;
+  aboveThresholdMs: number | null = null;
   private lastScoreAt = Number.NEGATIVE_INFINITY;
   private stoppedAt: number | null = null;
   private quietSince: number | null = null;
@@ -136,21 +277,29 @@ class ConfirmedStop {
     sample: MotionSample,
     p: number | null,
     veto: boolean | null,
-    gapMs: number
+    gapMs: number,
+    up?: number[]
   ) {
     const t = sample.timeMs;
+    if (gapMs > MAX_GAP_SECONDS * 1000) this.brakeRelease = null;
     if (this.phase !== 'running' && this.canCheckDeparture(sample, gapMs)) {
       const { phase } = this.detector.step(sample);
       if (phase === 'invalid') this.detector = departureDetector();
       if (phase === 'accelerating') {
+        const axis = this.detector.departureAxis;
+        this.brakeRelease =
+          up && axis
+            ? new BrakeReleaseEvidence([axis.x, axis.y, axis.z], up)
+            : null;
         this.runningSince = t;
         this.phase = 'running';
       }
     }
+    this.aboveThresholdMs = null;
     if (p == null) return null;
     if (t - this.lastScoreAt > 800) this.aboveSince = null;
     this.lastScoreAt = t;
-    if (this.phase !== 'running' || p < 0.65) {
+    if (this.phase !== 'running' || p < STOP_PROBABILITY) {
       this.aboveSince = null;
       return null;
     }
@@ -159,17 +308,47 @@ class ConfirmedStop {
       return true;
     }
     this.aboveSince ??= t;
+    this.aboveThresholdMs = t - this.aboveSince;
     if (t - this.aboveSince >= 1000) {
-      this.phase = 'stop';
-      if (this.guardRestart) this.stoppedAt = t;
-      this.aboveSince = null;
-      this.detector = departureDetector();
+      this.confirmStop(t);
     }
     return veto == null ? null : false;
+  }
+
+  confirmBrakeRelease(
+    frames: Frame[],
+    t: number,
+    p: number | null,
+    up: number[],
+    veto: boolean | null,
+    leg?: Pick<Leg, 'distanceM' | 'etaSeconds'>
+  ) {
+    // Measure from the latest classified departure, including restarts after held stops.
+    const overdue =
+      leg?.distanceM == null &&
+      leg?.etaSeconds != null &&
+      leg.etaSeconds > 0 &&
+      t - this.runningSince > leg.etaSeconds * 1000 * 1.4;
+    if (
+      p == null ||
+      this.phase !== 'running' ||
+      !this.brakeRelease?.confirms(frames, t, p, up, veto, overdue)
+    )
+      return false;
+    this.confirmStop(t);
+    return true;
+  }
+
+  private confirmStop(t: number) {
+    this.phase = 'stop';
+    if (this.guardRestart) this.stoppedAt = t;
+    this.aboveSince = null;
+    this.detector = departureDetector();
   }
 }
 
 export class ImuStopTrial {
+  guidanceLeg?: Pick<Leg, 'distanceM' | 'etaSeconds'>;
   private frames: Frame[] = [];
   private field: Field[] = [];
   private previous: MotionSample | null = null;
@@ -177,6 +356,10 @@ export class ImuStopTrial {
   private baseline = new ConfirmedStop();
   private magnetic = new ConfirmedStop();
   private guardedRestart = new ConfirmedStop(true);
+
+  constructor(
+    private readonly diagnose?: (entry: StopScoreDiagnostic) => void
+  ) {}
 
   get lastMotionTimeMs() {
     return this.previous?.timeMs ?? null;
@@ -197,7 +380,8 @@ export class ImuStopTrial {
 
   step(
     sample: MotionSample,
-    useMagneticGuidance = false
+    useMagneticGuidance = false,
+    diagnose = this.diagnose
   ): StopTrialObservation | null {
     const t = sample.timeMs;
     if (!Number.isFinite(t) || (this.previous && t <= this.previous.timeMs))
@@ -215,6 +399,8 @@ export class ImuStopTrial {
       ![norm, rotation, a.x, a.y, a.z].every(Number.isFinite)
     ) {
       this.frames = [];
+      if (this.previous)
+        diagnose?.({ kind: 'window', sensorMs: t, reason: 'invalid' });
       this.previous = null;
       this.nextScoreSeconds = Number.NEGATIVE_INFINITY;
       return null;
@@ -228,6 +414,11 @@ export class ImuStopTrial {
     if (gapMs > MAX_GAP_SECONDS * 1000) {
       // Restart the model window without resetting the confirmed travel phase.
       this.frames = [];
+      diagnose?.({
+        kind: 'window',
+        sensorMs: t,
+        reason: this.previous ? 'gap' : 'start',
+      });
       this.nextScoreSeconds = seconds + 24;
     }
     const up = gravity.map((v) => v / norm);
@@ -238,6 +429,7 @@ export class ImuStopTrial {
     this.frames.push({
       seconds,
       horizontal,
+      vertical,
       signals: [
         Math.hypot(...horizontal),
         Math.abs(vertical),
@@ -281,11 +473,21 @@ export class ImuStopTrial {
     const guardedRestart = this.guardedRestart.phase;
     this.baseline.step(sample, p, false, gapMs);
     this.magnetic.step(sample, p, veto, gapMs);
+    const fieldVeto = useMagneticGuidance && magneticSd != null ? veto : null;
     const guardedMagneticVeto = this.guardedRestart.step(
       sample,
       p,
-      useMagneticGuidance && magneticSd != null ? veto : null,
-      gapMs
+      fieldVeto,
+      gapMs,
+      up
+    );
+    const brakeReleaseConfirmed = this.guardedRestart.confirmBrakeRelease(
+      this.frames,
+      t,
+      p,
+      up,
+      fieldVeto,
+      this.guidanceLeg
     );
     if (
       p == null &&
@@ -294,6 +496,18 @@ export class ImuStopTrial {
       guardedRestart === this.guardedRestart.phase
     )
       return null;
+    if (p != null || guardedRestart !== this.guardedRestart.phase) {
+      diagnose?.({
+        kind: p != null ? 'score' : 'transition',
+        sensorMs: t,
+        phase: this.guardedRestart.phase,
+        probability: p,
+        magneticGuidance: useMagneticGuidance,
+        magneticObserved: magneticSd != null,
+        magneticVeto: guardedMagneticVeto,
+        aboveThresholdMs: this.guardedRestart.aboveThresholdMs,
+      });
+    }
     return {
       timeMs: t,
       baseline: this.baseline.phase,
@@ -302,6 +516,9 @@ export class ImuStopTrial {
       stopProbability: p,
       magneticSd,
       vetoEvidence: veto,
+      ...(brakeReleaseConfirmed && {
+        brakeReleaseConfirmed: true,
+      }),
       guardedMagneticVeto,
     };
   }

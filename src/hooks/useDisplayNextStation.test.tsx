@@ -19,6 +19,7 @@ jest.mock('jotai', () => ({
 }));
 
 jest.mock('../store/atoms/station', () => ({
+  ambiguousImuStopAtom: 'ambiguous-stop',
   approachingAtom: 'gps-approach',
   confirmedApproachingStationAtom: 'confirmed-station',
   imuEtaTargetAtom: 'eta-target',
@@ -82,7 +83,7 @@ describe('useDisplayNextStation', () => {
         ? nextStation
         : a === confirmedApproachingStationAtom
           ? approachingStation
-          : true
+          : a === approachingAtom
     );
     mockUseApproachingStation.mockReturnValue(approachingStation);
     const { getByTestId } = render(<TestComponent />);

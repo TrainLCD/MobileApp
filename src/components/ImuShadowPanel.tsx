@@ -39,6 +39,7 @@ import {
   backgroundTrialHandoffAtom,
   imuMagneticGuidanceAtom,
   imuRecordingActiveAtom,
+  recordedGuidanceLegAtom,
   recordedRidePhaseAtom,
   shadowRecordingActiveAtom,
 } from '~/store/atoms/imuShadow';
@@ -51,8 +52,8 @@ import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrecti
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import {
   arrivedAtom,
-  clearImuDepartureAtom,
   displayArrivedAtom,
+  resetImuSensorDepartureAtom,
   selectedBoundAtom,
   selectedDirectionAtom,
   showImuDepartureAtom,
@@ -63,6 +64,7 @@ import {
 import { isJapanese, translate } from '~/translation';
 import { getEtaPhaseNow } from '~/utils/etaPhaseNow';
 import { exportImuShadow } from '~/utils/exportImuShadow';
+import { recordStopScore } from '~/utils/imuDecisionDiagnostics';
 import { getTimetableService } from '~/utils/isPass';
 
 type Subscription = { remove(): void };
@@ -266,7 +268,7 @@ export const ImuShadowPanel = () => {
         store.get(backgroundLocationTrackingAtom)
           ? trialRef.current
           : null;
-      if (!handoff && leg) store.set(clearImuDepartureAtom, leg);
+      if (!handoff && leg) store.set(resetImuSensorDepartureAtom, leg);
       store.set(backgroundTrialHandoffAtom, handoff);
       store.set(recordedRidePhaseAtom, null);
       store.set(imuRecordingActiveAtom, false);
@@ -585,7 +587,11 @@ export const ImuShadowPanel = () => {
       const trialModule: typeof import('~/lib/imuStopTrial') | null = sensor
         ? require('~/lib/imuStopTrial')
         : null;
-      const trial = trialModule && new trialModule.ImuStopTrial();
+      const trial =
+        trialModule &&
+        new trialModule.ImuStopTrial((entry) =>
+          recordStopScore('recording', entry)
+        );
       setTrialOutput(null);
       setTrialMotionFresh(false);
       let latestTrialMotion = Number.NEGATIVE_INFINITY;
@@ -731,6 +737,8 @@ export const ImuShadowPanel = () => {
           });
           const advances =
             lastAcceptedTimeMs == null || sample.timeMs > lastAcceptedTimeMs;
+          // Use the current guidance route even while collecting manual observations.
+          trial.guidanceLeg = store.get(recordedGuidanceLegAtom);
           const decision = advances
             ? trial.step(sample, magneticGuidanceEnabled)
             : null;
@@ -832,7 +840,7 @@ export const ImuShadowPanel = () => {
     const value = readEstimate(recording, atMs);
     recordDeparture(recording, atMs, value);
     recordEvent(recording, 'arrival', leg.toId, atMs, value);
-    if (recording.mode === 'imu') store.set(clearImuDepartureAtom, leg);
+    if (recording.mode === 'imu') store.set(resetImuSensorDepartureAtom, leg);
     arrivalMarkedAtRef.current = atMs;
     setArrivalMarked(true);
   };

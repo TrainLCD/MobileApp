@@ -316,7 +316,7 @@ export const getMotionSampleTimeMs = (
   return Number.isFinite(ms) ? ms : null;
 };
 export const MAX_ROTATION_DEG_PER_SECOND = 15;
-const MAX_HORIZONTAL_ACCEL = 2.5;
+export const MAX_HORIZONTAL_ACCEL = 2.5;
 export const DEPARTURE_ACCEL = 0.3;
 export const DEPARTURE_SECONDS = 1;
 const STOP_SECONDS = 2;
@@ -356,6 +356,10 @@ export class ImuShadowEstimator {
   private sawBraking = false;
   private sawMovement = false;
   private lastEtaSeconds = 0;
+
+  get departureAxis(): Readonly<Vector> | null {
+    return this.axis;
+  }
 
   constructor(
     readonly leg: Leg,

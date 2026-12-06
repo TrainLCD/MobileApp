@@ -421,6 +421,8 @@ describe('DevOverlay', () => {
       });
       expect(Array.isArray(copied.locationDelivery.recent)).toBe(true);
       expect(copied.imuDecisions).toEqual({
+        scoreHistoryLimit: 420,
+        scores: [],
         scope: 'js-runtime',
         historyLimit: 40,
         recent: [],

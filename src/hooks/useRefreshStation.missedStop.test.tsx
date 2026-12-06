@@ -5,6 +5,7 @@ import { StopCondition, TransportType } from '~/@types/graphql';
 import * as remoteConfig from '~/lib/remoteConfig';
 import { store as appStore } from '~/store';
 import { etaAnchorAtom, etaStopsAtom } from '~/store/atoms/etaFallback';
+import { applyImuArrivalWithReasonAtom } from '~/store/atoms/imuArrival';
 import { locationAtom, setLocation } from '~/store/atoms/location';
 import {
   headerStateAtom,
@@ -12,6 +13,7 @@ import {
 } from '~/store/atoms/navigation';
 import {
   activeImuDepartureAtom,
+  ambiguousImuStopAtom,
   approachingAtom,
   arrivedAtom,
   displayApproachingAtom,
@@ -255,6 +257,60 @@ const setup = ({
     shinEgota,
   };
 };
+
+it('駅名を保留し、停車前の後着測位を無視して新しい測位で復帰する', () => {
+  const { store, result, receive, nerima, kasugacho } = setup();
+  const departure = store.get(activeImuDepartureAtom);
+  if (!departure) throw new Error('Missing departure');
+  const stopTime = Date.now();
+  act(() => {
+    expect(
+      store.set(applyImuArrivalWithReasonAtom, departure, 222).holdReason
+    ).toBe('ambiguous-stop');
+  });
+  expect(result.current).toBeUndefined();
+  receive(Number(nerima.latitude), 12, stopTime - 1, 139, stopTime + 100);
+  expect(store.get(stationAtom)).toBe(kasugacho);
+  expect(result.current).toBeUndefined();
+  receive(Number(nerima.latitude), 12, stopTime + 200);
+  expect(store.get(stationAtom)).toBe(nerima);
+  expect(result.current).toBeDefined();
+});
+
+it('停車後の新しい測位で発車駅を再確認した場合も駅名案内を再開する', () => {
+  const { store, result, receive, kasugacho } = setup();
+  const departure = store.get(activeImuDepartureAtom);
+  if (!departure) throw new Error('Missing departure');
+  act(() => {
+    store.set(arrivedAtom, true);
+    store.set(applyImuArrivalWithReasonAtom, departure, 222);
+  });
+  expect(result.current).toBeUndefined();
+  receive(Number(kasugacho.latitude), 12, Date.now() + 1000);
+  expect(store.get(ambiguousImuStopAtom)).toBe(false);
+  expect(store.get(stationAtom)).toBe(kasugacho);
+  expect(result.current).toBeDefined();
+});
+
+it('200m未満でも二つの停車駅を含む新しい測位では駅名を保留する', () => {
+  const { store, result, receive } = setup({ missedLatitude: 35.0012 });
+  const departure = store.get(activeImuDepartureAtom);
+  if (!departure) throw new Error('Missing departure');
+  act(() => {
+    store.set(locationAtom, {
+      timestamp: Date.now(),
+      coords: { latitude: 35.0006, longitude: 139, accuracy: 120 },
+    } as LocationObject);
+    expect(
+      store.set(applyImuArrivalWithReasonAtom, departure, 222).holdReason
+    ).toBe('fresh-location');
+  });
+  expect(result.current).toBeUndefined();
+  receive(35.0006, 120, Date.now() + 1000);
+  expect(result.current).toBeUndefined();
+  receive(35, 15, Date.now() + 1000);
+  expect(store.get(ambiguousImuStopAtom)).toBe(false);
+});
 
 it('後続駅の到着見込み時刻から、単発の測位で接近案内を終える', () => {
   const {
@@ -805,4 +861,45 @@ it('折返し前に同じホームを一度通過しても再停車の予定時�
   receive(35.00635, 2000, departureTime + 360_001);
   expect(store.get(stationAtom)).toBe(toshimaen);
   expect(store.get(etaAnchorAtom)?.stationId).toBe(toshimaen.id);
+});
+
+it('次の停車駅も含む測位点が先の駅へ飛んでも、接近先と現在駅を進めない', () => {
+  const route = ['練馬', '豊島園', '練馬春日町', '光が丘'].map((name, i) =>
+    createStation(i + 1, {
+      name,
+      latitude: [30, 30.00625, 30.018, 30.03][i],
+      longitude: 10,
+      line: { transportType: TransportType.Rail },
+    })
+  );
+  const store = createStore();
+  const [origin, target, following, bound] = route;
+  store.set(stationsAtom, route);
+  store.set(stationAtom, origin);
+  store.set(selectedBoundAtom, bound);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  const { result } = renderHook(
+    () => {
+      useRefreshStation();
+      return useDisplayNextStation();
+    },
+    {
+      wrapper: ({ children }) => <Provider store={store}>{children}</Provider>,
+    }
+  );
+  const receive = (latitude: number, accuracy: number) =>
+    act(() => {
+      jest.advanceTimersByTime(10000);
+      store.set(locationAtom, {
+        timestamp: Date.now(),
+        coords: { latitude, longitude: 10, accuracy, speed: -1 },
+      } as LocationObject);
+    });
+  receive(30, 30);
+  receive(30.0151, 2000);
+  expect(store.get(stationAtom)).toBe(origin);
+  expect(result.current?.id).toBe(target.id);
+  expect(store.get(displayApproachingAtom)).toBe(false);
+  receive(Number(following.latitude), 25);
+  expect(store.get(stationAtom)).toBe(following);
 });

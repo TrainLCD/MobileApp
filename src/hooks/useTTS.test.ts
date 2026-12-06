@@ -1,10 +1,16 @@
 import { act, renderHook, waitFor } from '@testing-library/react-native';
-import { createStore, Provider } from 'jotai';
+import { createStore, type PrimitiveAtom, Provider } from 'jotai';
 import React from 'react';
 import { Platform } from 'react-native';
 import { isRemoteTTSEnabled } from '~/lib/remoteConfig';
 import speechState, { resetFirstSpeechAtom } from '~/store/atoms/speech';
+import { ambiguousImuStopAtom } from '~/store/atoms/station';
 import { useTTS } from './useTTS';
+
+jest.mock('~/store/atoms/station', () => ({
+  ...jest.requireActual('~/store/atoms/station'),
+  ambiguousImuStopAtom: jest.requireActual('jotai').atom(false),
+}));
 
 jest.mock('~/utils/isDevApp', () => ({
   isDevApp: false,
@@ -551,6 +557,30 @@ describe('useTTS', () => {
       previous.mockImplementation(() => ['', '']);
       state.mockReturnValue('CURRENT');
     }
+  });
+
+  it('駅名の保留で再生中と待機中の発話を止め、遅い完了通知を無視する', async () => {
+    const { useTTSText } = jest.requireMock('./useTTSText') as {
+      useTTSText: jest.Mock;
+    };
+    const store = createStore();
+    store.set(speechState, defaultSpeechState);
+    const { rerender } = renderHook(() => useTTS(), {
+      wrapper: createWrapper(store),
+    });
+    await flushAsync();
+    expect(mockSpeak).toHaveBeenCalledTimes(2);
+    useTTSText.mockReturnValue({ text: ['queued ja', 'queued en'] });
+    rerender({});
+    act(() => store.set(ambiguousImuStopAtom as PrimitiveAtom<boolean>, true));
+    expect(mockSpeechStop).toHaveBeenCalled();
+    act(() => finishAllUtterances());
+    await flushAsync();
+    expect(mockSpeak).toHaveBeenCalledTimes(2);
+    useTTSText.mockReturnValue({ text: ['resolved ja', 'resolved en'] });
+    act(() => store.set(ambiguousImuStopAtom as PrimitiveAtom<boolean>, false));
+    await flushAsync();
+    expect(mockSpeak).toHaveBeenCalledTimes(4);
   });
 
   it('テキスト空時にpendingをクリアする', async () => {

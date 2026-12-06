@@ -1,4 +1,8 @@
-import type { StopTrialObservation, StopTrialPhase } from '~/lib/imuStopTrial';
+import type {
+  StopScoreDiagnostic,
+  StopTrialObservation,
+  StopTrialPhase,
+} from '~/lib/imuStopTrial';
 import type { ImuArrivalHoldReason } from '~/store/atoms/imuArrival';
 
 import type { ImuTelemetryEvent } from './imuDecisionTelemetry';
@@ -30,6 +34,27 @@ type Decision = {
 export type TimedImuDecision = Decision & {
   atMs: number;
   telemetryEvent?: ImuTelemetryEvent;
+};
+
+// Three minutes of scores at the classifier's fastest cadence, plus window events.
+const scoreHistoryLimit = 420;
+type MotionSubscription = {
+  kind: 'subscription';
+  previousSensorMs: number | null;
+  stationListChanged: boolean | null;
+  distanceEstimator: 'new' | 'retained' | 'interrupted' | 'no-distance';
+};
+type ScoreEntry = (StopScoreDiagnostic | MotionSubscription) & {
+  atMs: number;
+  source: Decision['source'];
+};
+const scores: ScoreEntry[] = [];
+export const recordStopScore = (
+  source: Decision['source'],
+  entry: StopScoreDiagnostic | MotionSubscription
+) => {
+  scores.push({ ...entry, atMs: Date.now(), source });
+  if (scores.length > scoreHistoryLimit) scores.shift();
 };
 
 const historyLimit = 40;
@@ -72,4 +97,6 @@ export const getImuDecisionDiagnostics = () => ({
   scope: 'js-runtime' as const,
   historyLimit,
   recent: recent.slice(),
+  scoreHistoryLimit,
+  scores: scores.slice(),
 });
