@@ -148,6 +148,7 @@ export const DevImuArrival = () => {
     return () => clearTimeout(timer);
   }, [departure, shadowEnabled, store]);
 
+  const lastSubscribedStations = useRef<Station[] | null>(null);
   const displayedLeg = useRef<Leg | null>(null);
   const session = useRef<{
     recording: boolean;
@@ -177,6 +178,7 @@ export const DevImuArrival = () => {
       if (displayedLeg.current)
         store.set(clearImuDepartureAtom, displayedLeg.current);
       displayedLeg.current = null;
+      lastSubscribedStations.current = null;
       session.current = null;
     };
   }, [onRideScreen, store]);
@@ -548,6 +550,7 @@ export const DevImuArrival = () => {
           started = false;
           return;
         }
+        const previousEstimator = ride.distanceEstimator;
         // A refreshed station list can resubscribe mid-leg. Integrate from the
         // same departure while the distance and timetable inputs still agree.
         if (
@@ -637,6 +640,22 @@ export const DevImuArrival = () => {
           )
             session.current = null;
         });
+        recordStopScore('sensor', {
+          kind: 'subscription',
+          previousSensorMs: ride.timeMs,
+          stationListChanged:
+            lastSubscribedStations.current === null
+              ? null
+              : stations !== lastSubscribedStations.current,
+          distanceEstimator: ride.distanceInterrupted
+            ? 'interrupted'
+            : !ride.distanceEstimator
+              ? 'no-distance'
+              : ride.distanceEstimator === previousEstimator
+                ? 'retained'
+                : 'new',
+        });
+        lastSubscribedStations.current = stations;
       } catch {
         // Native motion can be unavailable on an existing JS-only build.
       }

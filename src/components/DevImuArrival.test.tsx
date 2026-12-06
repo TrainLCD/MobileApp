@@ -12,6 +12,7 @@ import {
 import { useNextStation } from '~/hooks/useNextStation';
 import { ImuShadowEstimator, type RouteStop } from '~/lib/imuShadow';
 import * as recordingStore from '~/lib/imuShadowRecording';
+
 import { ImuStopTrial, type StopTrialPhase } from '~/lib/imuStopTrial';
 import * as trackDistances from '~/lib/trackDistances';
 import {
@@ -1069,9 +1070,16 @@ it.each([true, false])(
   }
 );
 
-it.each(['station', 'signal', 'gap'] as const)(
-  'replays a coarse-GPS ride across a route refresh (%s)',
-  async (scenario) => {
+it.each([
+  { scenario: 'station', accuracy: null },
+  { scenario: 'signal', accuracy: null },
+  { scenario: 'gap', accuracy: null },
+  { scenario: 'station', accuracy: 2000 },
+  { scenario: 'signal', accuracy: 2000 },
+  { scenario: 'gap', accuracy: 2000 },
+])(
+  'replays a ride across a route refresh ($scenario, fix accuracy $accuracy)',
+  async ({ scenario, accuracy }) => {
     const stops = [1, 2].map((id, i) =>
       createStation(id, {
         latitude: 35,
@@ -1096,10 +1104,11 @@ it.each(['station', 'signal', 'gap'] as const)(
     store.set(stationAtom, stops[0]);
     store.set(selectedBoundAtom, stops[1]);
     store.set(selectedDirectionAtom, 'INBOUND');
-    store.set(locationAtom, {
-      timestamp: Date.now(),
-      coords: { latitude: 35, longitude: 139, accuracy: 2000, speed: null },
-    } as LocationObject);
+    if (accuracy !== null)
+      store.set(locationAtom, {
+        timestamp: Date.now(),
+        coords: { latitude: 35, longitude: 139, accuracy, speed: null },
+      } as LocationObject);
     const state = AppState.currentState;
     AppState.currentState = 'active';
     const view = render(
@@ -1129,6 +1138,12 @@ it.each(['station', 'signal', 'gap'] as const)(
       });
       expect(store.get(stationAtom)).toBe(stops[0]);
       await act(async () => store.set(stationsAtom, [...stops]));
+      expect(getImuDecisionDiagnostics().scores.at(-1)).toMatchObject({
+        kind: 'subscription',
+        previousSensorMs: 12000,
+        stationListChanged: true,
+        distanceEstimator: 'retained',
+      });
       await act(async () => {
         for (
           let t = scenario === 'gap' ? 13000 : 12100;
@@ -1161,3 +1176,118 @@ it.each(['station', 'signal', 'gap'] as const)(
     }
   }
 );
+
+it('advances on magnetic-guided motion after a signal stop and restart without any location fixes or track distance', async () => {
+  const stops = [91, 92].map((id) =>
+    createStation(id, { line: { transportType: TransportType.Rail } })
+  );
+  // Control the forest output to test the station assignment for a given stop
+  // probability. The adjacent distance replay uses the shipped forest.
+  const forest = jest.requireActual<
+    typeof import('../../assets/imu/stop-forest.json')
+  >('../../assets/imu/stop-forest.json');
+  const trees = jest.replaceProperty(forest, 'trees', [[[0.2]]]);
+  const oldRoute = mockRoute;
+  mockNextByOrigin = new Map([[91, stops[1]]]);
+  mockRoute = {
+    stops: stops.map((s, i) => ({
+      stationId: s.id,
+      stopsHere: true,
+      cumulativeMinutes: (i * 91.29) / 60,
+      departureCumulativeMinutes: (i * 91.29) / 60,
+    })),
+  };
+  jest.spyOn(trackDistances, 'getTrackDistance').mockReturnValue(null);
+  let field: ((t: number, magnitude: number) => void) | undefined;
+  jest
+    .spyOn(
+      jest.requireMock<typeof import('~/lib/imuShadowSensor')>(
+        '~/lib/imuShadowSensor'
+      ),
+      'subscribeImuTrialField'
+    )
+    .mockImplementation(async (receive) => {
+      field = receive;
+      return { remove: jest.fn() };
+    });
+  const store = createStore();
+  store.set(stationsAtom, stops);
+  store.set(stationAtom, stops[0]);
+  store.set(selectedBoundAtom, stops[1]);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  store.set(imuShadowEnabledAtom, true);
+  store.set(imuMagneticGuidanceAtom, true);
+  const state = AppState.currentState;
+  AppState.currentState = 'active';
+  const view = render(
+    <Provider store={store}>
+      <EnabledImuArrival />
+    </Provider>
+  );
+  try {
+    await act(async () => {});
+    expect(field).toBeDefined();
+    expect(mockListener).toBeDefined();
+    let t = 0;
+    const feed = (
+      until: number,
+      acceleration: (i: number) => number,
+      moving: boolean
+    ) => {
+      for (; t <= until; t += 100) {
+        const i = t / 100;
+        const x = acceleration(i);
+        const timestamp = t / 1000;
+        field?.(t, 50 + (moving ? (i % 2) * 8 : 0));
+        const z = moving && i > 40 ? 0.3 * Math.cos(i * 1.3) : 0;
+        const rotation = moving && i > 40 ? 8 * Math.sin(i * 0.9) : 0;
+        mockListener?.({
+          acceleration: { x, y: 0, z, timestamp },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 + z, timestamp },
+          rotationRate: { alpha: rotation, beta: 0, gamma: 0, timestamp },
+        } as DeviceMotionMeasurement);
+      }
+    };
+    const cruise = (i: number) => Math.sin(i * 1.1) * 0.7;
+    await act(async () => {
+      feed(900, () => 0, false);
+      feed(3900, () => 0.6, true);
+      feed(32900, cruise, true);
+      trees.replaceValue([[[0.8]]]);
+      feed(43900, () => 0, false);
+    });
+    const decisions = () =>
+      getImuDecisionDiagnostics().recent.filter(
+        (d) => d.originId === 91 && d.targetId === 92
+      );
+    expect(decisions().map((d) => d.outcome)).toContain(
+      'before-arrival-window'
+    );
+    expect(store.get(stationAtom)).toBe(stops[0]);
+    await act(async () => {
+      trees.replaceValue([[[0.2]]]);
+      feed(46900, () => 0.6, true);
+      feed(89200, cruise, true);
+      trees.replaceValue([[[0.8]]]);
+      feed(91200, cruise, true);
+    });
+    expect(decisions().at(-1)).toMatchObject({ phase: 'running' });
+    expect(store.get(stationAtom)).toBe(stops[0]);
+    expect(getImuDecisionDiagnostics().scores.at(-1)).toMatchObject({
+      magneticVeto: true,
+      phase: 'running',
+    });
+    await act(async () => feed(101200, () => 0, false));
+    expect(store.get(locationAtom)).toBeNull();
+    expect(store.get(stationAtom)).toBe(stops[1]);
+    expect(decisions().at(-1)).toMatchObject({
+      outcome: 'arrival-applied',
+      magneticGuidance: true,
+      observation: { magneticSd: expect.any(Number) },
+    });
+  } finally {
+    view.unmount();
+    AppState.currentState = state;
+    mockRoute = oldRoute;
+  }
+});

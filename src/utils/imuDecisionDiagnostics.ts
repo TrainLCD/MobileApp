@@ -38,14 +38,20 @@ export type TimedImuDecision = Decision & {
 
 // Three minutes of scores at the classifier's fastest cadence, plus window events.
 const scoreHistoryLimit = 420;
-type ScoreEntry = StopScoreDiagnostic & {
+type MotionSubscription = {
+  kind: 'subscription';
+  previousSensorMs: number | null;
+  stationListChanged: boolean | null;
+  distanceEstimator: 'new' | 'retained' | 'interrupted' | 'no-distance';
+};
+type ScoreEntry = (StopScoreDiagnostic | MotionSubscription) & {
   atMs: number;
   source: Decision['source'];
 };
 const scores: ScoreEntry[] = [];
 export const recordStopScore = (
   source: Decision['source'],
-  entry: StopScoreDiagnostic
+  entry: StopScoreDiagnostic | MotionSubscription
 ) => {
   scores.push({ ...entry, atMs: Date.now(), source });
   if (scores.length > scoreHistoryLimit) scores.shift();
