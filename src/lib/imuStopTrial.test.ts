@@ -48,6 +48,7 @@ test.each([true, false])(
           magnetic: 'running',
           guardedRestart: enabled ? 'running' : 'stop',
           vetoEvidence: true,
+          guardedMagneticVeto: enabled ? true : null,
         });
         // After field updates cease, the same frozen score can confirm both arms.
         let last: ReturnType<ImuStopTrial['step']> = null;
@@ -56,6 +57,7 @@ test.each([true, false])(
         expect(last).toMatchObject({
           magnetic: 'stop',
           magneticSd: null,
+          guardedMagneticVeto: null,
           vetoEvidence: false,
         });
       } finally {

@@ -29,11 +29,17 @@ import {
 import { isLEDThemeAtom } from '~/store/atoms/theme';
 import { getBackgroundLocationDiagnostics } from '~/utils/backgroundLocationDiagnostics';
 import { getEtaPhaseNow } from '~/utils/etaPhaseNow';
+import { recordImuDecision } from '~/utils/imuDecisionDiagnostics';
+import { scheduleImuDecision } from '~/utils/imuDecisionTelemetry';
 import DevOverlay, {
   getDevOverlayClampedPosition,
   getDevOverlayDragTranslation,
   isDevOverlayRotatedToLandscape,
 } from './DevOverlay';
+
+jest.mock('expo-crypto', () => ({
+  randomUUID: () => require('node:crypto').randomUUID(),
+}));
 
 jest.mock('jotai', () => {
   const actual = jest.requireActual('jotai');
@@ -613,6 +619,76 @@ describe('DevOverlay', () => {
       expect(mockCopyTextToClipboard).toHaveBeenCalledTimes(1);
       expect(queryByText('COPIED')).toBeNull();
       expect(getByText('COPY')).toBeTruthy();
+    });
+    it('copies the transmitted decision once and keeps the magnetic measurement on the device', async () => {
+      setupAtomValues({ imuShadowEnabled: true });
+      const fetchBefore = global.fetch;
+      const send = jest.fn(async (_url, options) => {
+        const { input } = JSON.parse(options.body).variables;
+        return {
+          status: 200,
+          json: async () => ({
+            data: { sendImuArrivalDecision: { eventId: input.eventId } },
+          }),
+        };
+      });
+      global.fetch = send as unknown as typeof fetch;
+      try {
+        const decision = recordImuDecision({
+          source: 'sensor',
+          outcome: 'arrival-held',
+          phase: 'stop',
+          sensorMs: 0,
+          originId: 1,
+          targetId: 2,
+          etaSeconds: 60,
+          elapsedSeconds: 59,
+          fixAccuracy: 8,
+          fixAgeMs: 0,
+          fixSpeedMps: 0,
+          holdReason: 'fresh-location',
+          magneticGuidance: true,
+          observation: {
+            timeMs: 0,
+            baseline: 'stop',
+            magnetic: 'stop',
+            guardedRestart: 'stop',
+            stopProbability: 1,
+            magneticSd: 0,
+            vetoEvidence: false,
+            guardedMagneticVeto: false,
+          },
+        });
+        if (!decision) throw new Error('expected a new IMU decision');
+        scheduleImuDecision(
+          decision,
+          {},
+          () => true,
+          'http://localhost',
+          'test'
+        );
+        const { getByTestId } = render(<DevOverlay />);
+        await act(async () =>
+          fireEvent.press(getByTestId('dev-overlay-copy-button'))
+        );
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const row = JSON.parse(
+          mockCopyTextToClipboard.mock.calls[0][0]
+        ).imuDecisions.recent.at(-1);
+        const { input } = JSON.parse(send.mock.calls[0][1].body).variables;
+        expect(row).toEqual({ telemetryEvent: input, magneticSd: 0 });
+        expect(input.evidence.observation).toEqual({
+          baseline: 'STOP',
+          magnetic: 'STOP',
+          guardedRestart: 'STOP',
+          stopProbability: 1,
+          magneticObserved: true,
+          vetoEvidence: false,
+          guardedMagneticVeto: false,
+        });
+      } finally {
+        global.fetch = fetchBefore;
+      }
     });
   });
 

@@ -15,6 +15,18 @@ const outcomes = {
   'distance-arrival-applied': 'DISTANCE_ARRIVAL_APPLIED',
 } as const;
 
+const phases = {
+  waiting: 'WAITING',
+  running: 'RUNNING',
+  stop: 'STOP',
+} as const;
+const transitions = {
+  waiting: 'WAITING',
+  running: 'RUNNING',
+  stop: 'STOP_DETECTED',
+} as const;
+const newOutcomes = new Set<string>(['WAITING', 'RUNNING', 'GAP_RESET']);
+
 const holdReasons = {
   moving: 'MOVING',
   'auto-mode': 'AUTO_MODE',
@@ -34,7 +46,7 @@ const rejectsDiagnosticFields = (result: {
       error != null &&
       error.path == null &&
       typeof error.message === 'string' &&
-      /^Invalid value for argument "input", unknown field "(holdReason|fixSpeedMps)" of type "ImuArrivalDecisionInput"$/.test(
+      /^Invalid value for argument "input", unknown field "(holdReason|fixSpeedMps|evidence)" of type "ImuArrivalDecisionInput"$/.test(
         error.message
       )
   );
@@ -48,14 +60,34 @@ export type ImuTelemetryStop = { id?: string };
 const createEvent = (
   decision: TimedImuDecision,
   stop: ImuTelemetryStop,
-  outcome: (typeof outcomes)[keyof typeof outcomes] | 'STOP_DETECTED'
+  outcome:
+    | (typeof outcomes)[keyof typeof outcomes]
+    | (typeof transitions)[keyof typeof transitions]
+    | 'GAP_RESET'
 ) => {
   const { sessionId, platform, channel, appVersion } =
     getTelemetryEventContext();
   stop.id ??= randomUUID();
   // THQ stores fixAgeMs as a nullable i64 and the other measurements as floats.
   const fixAgeMs = measurement(decision.fixAgeMs);
+  const obs = decision.observation;
   return {
+    evidence: {
+      sensorMs: decision.sensorMs,
+      phase: phases[decision.phase],
+      magneticGuidance: decision.magneticGuidance,
+      observation: obs
+        ? {
+            baseline: phases[obs.baseline],
+            magnetic: phases[obs.magnetic],
+            guardedRestart: phases[obs.guardedRestart],
+            stopProbability: obs.stopProbability,
+            magneticObserved: obs.magneticSd != null,
+            vetoEvidence: obs.magneticSd == null ? null : obs.vetoEvidence,
+            guardedMagneticVeto: obs.guardedMagneticVeto ?? null,
+          }
+        : null,
+    },
     eventId: randomUUID(),
     stopId: stop.id,
     sessionId,
@@ -72,12 +104,8 @@ const createEvent = (
       fixAgeMs === null || fixAgeMs >= 2 ** 63 ? null : Math.floor(fixAgeMs),
     fixAccuracyMeters: measurement(decision.fixAccuracy),
 
-    ...(decision.holdReason && {
-      holdReason: holdReasons[decision.holdReason],
-    }),
-    ...(decision.fixSpeedMps !== undefined && {
-      fixSpeedMps: decision.fixSpeedMps,
-    }),
+    holdReason: decision.holdReason ? holdReasons[decision.holdReason] : null,
+    fixSpeedMps: decision.fixSpeedMps ?? null,
   };
 };
 
@@ -93,18 +121,23 @@ export const scheduleImuDecision = (
   if (decision.source !== 'sensor' || !enabled()) return;
   const outcome =
     decision.outcome === 'phase'
-      ? decision.phase === 'stop' && 'STOP_DETECTED'
-      : decision.outcome !== 'gap-reset' && outcomes[decision.outcome];
-  if (!outcome) return;
+      ? transitions[decision.phase]
+      : decision.outcome === 'gap-reset'
+        ? 'GAP_RESET'
+        : outcomes[decision.outcome];
 
   const send = async () => {
     if (!enabled() || !baseUrl || !token) return;
     const input = createEvent(decision, stop, outcome);
     decision.telemetryEvent = input;
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    const { holdReason, fixSpeedMps, ...legacyInput } = input;
-    let includeDiagnostics =
-      holdReason !== undefined || fixSpeedMps !== undefined;
+    const {
+      holdReason: _reason,
+      fixSpeedMps: _speed,
+      evidence: _evidence,
+      ...legacyInput
+    } = input;
+    let includeDiagnostics = true;
     const requestBody = () =>
       JSON.stringify({
         query:
@@ -132,7 +165,11 @@ export const scheduleImuDecision = (
           retry = true;
           const result = await response.json();
           if (Array.isArray(result?.errors) && result.errors.length) {
-            if (includeDiagnostics && rejectsDiagnosticFields(result)) {
+            if (
+              includeDiagnostics &&
+              !newOutcomes.has(outcome) &&
+              rejectsDiagnosticFields(result)
+            ) {
               includeDiagnostics = false;
               // This request never executed. Keep the normal delivery retry budget.
               attempt--;

@@ -86,6 +86,14 @@ it('keeps the occurrence time and stop identity across rejection and network ret
     originStationId: 1,
     targetStationId: 2,
     outcome: 'STOP_DETECTED',
+    holdReason: null,
+    fixSpeedMps: null,
+    evidence: {
+      sensorMs: 18600,
+      phase: 'STOP',
+      magneticGuidance: true,
+      observation: null,
+    },
     elapsedSeconds: 18.6,
     etaSeconds: 78.3,
     fixAgeMs: null,
@@ -252,7 +260,8 @@ it.each([
       ([, options]) => JSON.parse(options.body).variables.input
     );
     expect(inputs).toHaveLength(fallback ? 2 : 1);
-    const { holdReason, fixSpeedMps, ...legacy } = inputs[0];
+    const { holdReason, fixSpeedMps, evidence, ...legacy } = inputs[0];
+    expect(evidence.phase).toBe('STOP');
     expect([holdReason, fixSpeedMps]).toEqual(['FRESH_LOCATION', 0]);
     if (fallback) expect(inputs[1]).toEqual(legacy);
   }
@@ -303,3 +312,36 @@ it('keeps the exact consented event in the copyable history before dispatch', as
     captured
   );
 });
+
+it.each(['gap-reset', 'phase'] as const)(
+  'does not relabel an unsupported %s on an old server',
+  async (outcome) => {
+    jest.useFakeTimers();
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const send = jest.fn().mockResolvedValue({
+      status: 200,
+      json: async () => ({
+        data: null,
+        errors: [
+          {
+            message:
+              'Invalid value for argument "input", unknown field "evidence" of type "ImuArrivalDecisionInput"',
+          },
+        ],
+      }),
+    });
+    global.fetch = send;
+    scheduleImuDecision(
+      { ...stop, outcome, phase: 'running' },
+      {},
+      () => true,
+      'base',
+      'test'
+    );
+    await jest.runAllTimersAsync();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(send.mock.calls[0][1].body).variables.input.outcome).toBe(
+      outcome === 'phase' ? 'RUNNING' : 'GAP_RESET'
+    );
+  }
+);
