@@ -1,4 +1,4 @@
-import { ImuStopTrial } from './imuStopTrial';
+import { ImuStopTrial, type StopScoreDiagnostic } from './imuStopTrial';
 
 const sample = (i: number) => {
   const x = i < 40 ? 0 : i < 60 ? 0.5 : Math.sin(i * 1.1) * 0.7;
@@ -37,7 +37,8 @@ test.each([true, false])(
       try {
         const { ImuStopTrial: Trial } =
           jest.requireActual<typeof import('./imuStopTrial')>('./imuStopTrial');
-        const trial = new Trial();
+        const entries: StopScoreDiagnostic[] = [];
+        const trial = new Trial((entry) => entries.push(entry));
         for (let i = 0; i < 250; i++) {
           trial.addField(i * 100, 20 + 12 * (i % 2));
           trial.step(sample(i), enabled);
@@ -51,6 +52,13 @@ test.each([true, false])(
           guardedRestart: enabled ? 'running' : 'stop',
           vetoEvidence: true,
           guardedMagneticVeto: enabled ? true : null,
+        });
+        expect(entries.at(-1)).toMatchObject({
+          kind: 'score',
+          sensorMs: 25000,
+          probability: 1,
+          magneticVeto: enabled ? true : null,
+          aboveThresholdMs: enabled ? null : 1000,
         });
         // After field updates cease, the same frozen score can confirm both arms.
         let last: ReturnType<ImuStopTrial['step']> = null;
@@ -135,13 +143,35 @@ test.each([
 );
 
 test('waits for a complete new motion window after a gap and preserves the departure', () => {
-  const trial = new ImuStopTrial();
+  const entries: StopScoreDiagnostic[] = [];
+  const trial = new ImuStopTrial((entry) => entries.push(entry));
   for (let i = 0; i <= 240; i++) trial.step(sample(i));
   for (let i = 500; i < 740; i++) {
     expect(trial.step(sample(i))?.stopProbability ?? null).toBeNull();
   }
+  expect(entries.at(-1)).toEqual({
+    kind: 'window',
+    reason: 'gap',
+    sensorMs: 50000,
+  });
   expect(trial.step(sample(740))).toMatchObject({
     baseline: 'running',
     stopProbability: expect.any(Number),
+  });
+});
+
+test('keeps only the most recent local diagnostic samples across restarts', () => {
+  const { recordStopScore, getImuDecisionDiagnostics } =
+    require('~/utils/imuDecisionDiagnostics') as typeof import('~/utils/imuDecisionDiagnostics');
+  const { scoreHistoryLimit } = getImuDecisionDiagnostics();
+  for (let sensorMs = 0; sensorMs <= scoreHistoryLimit; sensorMs++) {
+    recordStopScore('sensor', { kind: 'window', reason: 'start', sensorMs });
+  }
+  const { scores } = getImuDecisionDiagnostics();
+  expect(scores).toHaveLength(scoreHistoryLimit);
+  expect(scores[0]).toMatchObject({
+    source: 'sensor',
+    sensorMs: 1,
+    atMs: expect.any(Number),
   });
 });

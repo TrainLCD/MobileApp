@@ -33,6 +33,19 @@ export type StopTrialObservation = {
   guardedMagneticVeto?: boolean | null;
 };
 
+export type StopScoreDiagnostic =
+  | { kind: 'window'; sensorMs: number; reason: 'start' | 'gap' | 'invalid' }
+  | {
+      kind: 'score' | 'transition';
+      sensorMs: number;
+      probability: number | null;
+      phase: StopTrialPhase;
+      magneticGuidance: boolean;
+      magneticObserved: boolean;
+      magneticVeto: boolean | null;
+      aboveThresholdMs: number | null;
+    };
+
 const mean = (values: number[]) =>
   values.reduce((sum, v) => sum + v, 0) / values.length;
 const sd = (values: number[]) => {
@@ -101,6 +114,7 @@ class ConfirmedStop {
   private detector = departureDetector();
   private runningSince = 0;
   private aboveSince: number | null = null;
+  aboveThresholdMs: number | null = null;
   private lastScoreAt = Number.NEGATIVE_INFINITY;
   private stoppedAt: number | null = null;
   private quietSince: number | null = null;
@@ -147,6 +161,7 @@ class ConfirmedStop {
         this.phase = 'running';
       }
     }
+    this.aboveThresholdMs = null;
     if (p == null) return null;
     if (t - this.lastScoreAt > 800) this.aboveSince = null;
     this.lastScoreAt = t;
@@ -159,6 +174,7 @@ class ConfirmedStop {
       return true;
     }
     this.aboveSince ??= t;
+    this.aboveThresholdMs = t - this.aboveSince;
     if (t - this.aboveSince >= 1000) {
       this.phase = 'stop';
       if (this.guardRestart) this.stoppedAt = t;
@@ -177,6 +193,10 @@ export class ImuStopTrial {
   private baseline = new ConfirmedStop();
   private magnetic = new ConfirmedStop();
   private guardedRestart = new ConfirmedStop(true);
+
+  constructor(
+    private readonly diagnose?: (entry: StopScoreDiagnostic) => void
+  ) {}
 
   get lastMotionTimeMs() {
     return this.previous?.timeMs ?? null;
@@ -197,7 +217,8 @@ export class ImuStopTrial {
 
   step(
     sample: MotionSample,
-    useMagneticGuidance = false
+    useMagneticGuidance = false,
+    diagnose = this.diagnose
   ): StopTrialObservation | null {
     const t = sample.timeMs;
     if (!Number.isFinite(t) || (this.previous && t <= this.previous.timeMs))
@@ -215,6 +236,8 @@ export class ImuStopTrial {
       ![norm, rotation, a.x, a.y, a.z].every(Number.isFinite)
     ) {
       this.frames = [];
+      if (this.previous)
+        diagnose?.({ kind: 'window', sensorMs: t, reason: 'invalid' });
       this.previous = null;
       this.nextScoreSeconds = Number.NEGATIVE_INFINITY;
       return null;
@@ -228,6 +251,11 @@ export class ImuStopTrial {
     if (gapMs > MAX_GAP_SECONDS * 1000) {
       // Restart the model window without resetting the confirmed travel phase.
       this.frames = [];
+      diagnose?.({
+        kind: 'window',
+        sensorMs: t,
+        reason: this.previous ? 'gap' : 'start',
+      });
       this.nextScoreSeconds = seconds + 24;
     }
     const up = gravity.map((v) => v / norm);
@@ -294,6 +322,18 @@ export class ImuStopTrial {
       guardedRestart === this.guardedRestart.phase
     )
       return null;
+    if (p != null || guardedRestart !== this.guardedRestart.phase) {
+      diagnose?.({
+        kind: p != null ? 'score' : 'transition',
+        sensorMs: t,
+        phase: this.guardedRestart.phase,
+        probability: p,
+        magneticGuidance: useMagneticGuidance,
+        magneticObserved: magneticSd != null,
+        magneticVeto: guardedMagneticVeto,
+        aboveThresholdMs: this.guardedRestart.aboveThresholdMs,
+      });
+    }
     return {
       timeMs: t,
       baseline: this.baseline.phase,

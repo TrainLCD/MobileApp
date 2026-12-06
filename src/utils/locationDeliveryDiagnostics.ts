@@ -29,6 +29,8 @@ export type NativeLocationSample = z.infer<typeof nativeLocationSampleSchema>;
 
 type DeliveryRecord = {
   sequence: number;
+  accuracy: number | null;
+  maxPermitAccuracy: number | null;
   sampleTimestampMs: number | null;
   receivedAtMs: number;
   completedAtMs: number | null;
@@ -78,10 +80,13 @@ const readNativeSample = (
 
 export const beginLocationDelivery = (
   location: Location.LocationObject,
-  source: DeliveryRecord['source']
+  source: DeliveryRecord['source'],
+  maxPermitAccuracy: number | null = null
 ): ((outcome: DeliveryRecord['outcome']) => void) => {
   const record: DeliveryRecord = {
     sequence: ++sequence,
+    accuracy: location.coords?.accuracy ?? null,
+    maxPermitAccuracy,
     sampleTimestampMs: Number.isFinite(location.timestamp)
       ? location.timestamp
       : null,

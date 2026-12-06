@@ -63,6 +63,7 @@ import {
 import { isJapanese, translate } from '~/translation';
 import { getEtaPhaseNow } from '~/utils/etaPhaseNow';
 import { exportImuShadow } from '~/utils/exportImuShadow';
+import { recordStopScore } from '~/utils/imuDecisionDiagnostics';
 import { getTimetableService } from '~/utils/isPass';
 
 type Subscription = { remove(): void };
@@ -585,7 +586,11 @@ export const ImuShadowPanel = () => {
       const trialModule: typeof import('~/lib/imuStopTrial') | null = sensor
         ? require('~/lib/imuStopTrial')
         : null;
-      const trial = trialModule && new trialModule.ImuStopTrial();
+      const trial =
+        trialModule &&
+        new trialModule.ImuStopTrial((entry) =>
+          recordStopScore('recording', entry)
+        );
       setTrialOutput(null);
       setTrialMotionFresh(false);
       let latestTrialMotion = Number.NEGATIVE_INFINITY;

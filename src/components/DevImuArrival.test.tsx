@@ -1068,3 +1068,96 @@ it.each([true, false])(
     }
   }
 );
+
+it.each(['station', 'signal', 'gap'] as const)(
+  'replays a coarse-GPS ride across a route refresh (%s)',
+  async (scenario) => {
+    const stops = [1, 2].map((id, i) =>
+      createStation(id, {
+        latitude: 35,
+        longitude: 139 + i * 0.003,
+        line: { transportType: TransportType.Rail },
+      })
+    );
+    const oldRoute = mockRoute;
+    mockRoute = {
+      stops: stops.map((s, i) => ({
+        stationId: s.id,
+        stopsHere: true,
+        cumulativeMinutes: (i * 40) / 60,
+        departureCumulativeMinutes: (i * 40) / 60,
+      })),
+    };
+    mockNextByOrigin = new Map([[1, stops[1]]]);
+    jest.spyOn(trackDistances, 'getTrackDistance').mockReturnValue(300);
+    const store = createStore();
+    store.set(imuShadowEnabledAtom, true);
+    store.set(stationsAtom, stops);
+    store.set(stationAtom, stops[0]);
+    store.set(selectedBoundAtom, stops[1]);
+    store.set(selectedDirectionAtom, 'INBOUND');
+    store.set(locationAtom, {
+      timestamp: Date.now(),
+      coords: { latitude: 35, longitude: 139, accuracy: 2000, speed: null },
+    } as LocationObject);
+    const state = AppState.currentState;
+    AppState.currentState = 'active';
+    const view = render(
+      <Provider store={store}>
+        <EnabledImuArrival />
+      </Provider>
+    );
+    let now = 0;
+    jest.spyOn(performance, 'now').mockImplementation(() => now);
+    try {
+      await act(async () => {});
+      expect(mockListener).toBeDefined();
+      const coastEnd = scenario === 'signal' ? 15000 : 30000;
+      const send = (t: number, x: number) => {
+        now = t;
+        const timestamp = t / 1000;
+        mockListener?.({
+          acceleration: { x, y: 0, z: 0, timestamp },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81, timestamp },
+          rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp },
+        } as DeviceMotionMeasurement);
+      };
+      await act(async () => {
+        send(0, 0);
+        for (let t = 100; t <= 10000; t += 100) send(t, 1);
+        for (let t = 10100; t <= 12000; t += 100) send(t, 0);
+      });
+      expect(store.get(stationAtom)).toBe(stops[0]);
+      await act(async () => store.set(stationsAtom, [...stops]));
+      await act(async () => {
+        for (
+          let t = scenario === 'gap' ? 13000 : 12100;
+          t <= coastEnd;
+          t += 100
+        )
+          send(t, 0);
+        for (let t = coastEnd + 100; t <= coastEnd + 10000; t += 100)
+          send(t, -1);
+        expect(store.get(stationAtom)).toBe(stops[0]);
+        for (let t = coastEnd + 10100; t <= coastEnd + 15000; t += 100)
+          send(t, 0);
+      });
+      expect(store.get(stationAtom)).toBe(
+        stops[scenario === 'station' ? 1 : 0]
+      );
+      if (scenario === 'station')
+        expect(getImuDecisionDiagnostics().recent).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              outcome: 'distance-arrival-applied',
+              targetId: 2,
+            }),
+          ])
+        );
+    } finally {
+      view.unmount();
+      AppState.currentState = state;
+      mockRoute = oldRoute;
+    }
+  }
+);

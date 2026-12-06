@@ -98,7 +98,8 @@ export const handleTrackingLocation = (
   location: Location.LocationObject,
   source: 'task' | 'watch' | 'foreground-heartbeat' = 'watch'
 ) => {
-  const finish = beginLocationDelivery(location, source);
+  const maxPermitAccuracy = getMaxPermitAccuracy();
+  const finish = beginLocationDelivery(location, source, maxPermitAccuracy);
   try {
     // Keep transport metadata out of application state and downstream consumers.
     let trackingLocation = location;
@@ -109,7 +110,10 @@ export const handleTrackingLocation = (
       delete copy.trainLCDDiagnostic;
       trackingLocation = copy;
     }
-    const outcome = processTrackingLocation(trackingLocation);
+    const outcome = processTrackingLocation(
+      trackingLocation,
+      maxPermitAccuracy
+    );
     finish(outcome ?? 'unreported');
     return outcome;
   } catch (error) {
@@ -118,7 +122,10 @@ export const handleTrackingLocation = (
   }
 };
 
-const processTrackingLocation = (location: Location.LocationObject) => {
+const processTrackingLocation = (
+  location: Location.LocationObject,
+  maxPermitAccuracy: number
+) => {
   // 重複・順序逆転した測位の破棄。Android 16(API 36)ではJobSchedulerクォータ対策で
   // TaskManagerとwatchPositionAsyncの直接コールバックを併用しており、同一の測位が
   // 2系統から届く。破棄しないと同じ測位にEMAスムージングが二重適用されて座標が歪み、
@@ -152,7 +159,7 @@ const processTrackingLocation = (location: Location.LocationObject) => {
   }
 
   const { accuracy } = location.coords;
-  if (accuracy != null && accuracy > getMaxPermitAccuracy()) {
+  if (accuracy != null && accuracy > maxPermitAccuracy) {
     // ワープ対策として座標自体は破棄するが、棄却が起きたことは記録する。
     // 座標を捨てるとlocationAtomが前回値で凍結し精度悪化が下流から見えなくなるため、
     // この外れ値フラグを介して到着判定に「位置を信用できない」状態を伝える。
