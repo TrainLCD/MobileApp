@@ -77,6 +77,19 @@ jobs:
           echo "CCACHE_MAXSIZE=1G" >> "$GITHUB_ENV"
           echo "XCODE_BUILD=$(xcodebuild -version | awk 'END {print $NF}')" >> "$GITHUB_ENV"
 
+          # Xcode launches compiler processes with its own environment. Bake the
+          # executable and cache settings into the archive's compiler launchers.
+          for compiler in clang clang++; do
+            launcher="$RUNNER_TEMP/canary-$compiler"
+            {
+              echo '#!/bin/bash'
+              printf 'export CCACHE_DIR=%q CCACHE_MAXSIZE=1G CCACHE_CONFIGPATH=%q\n' \
+                "$RUNNER_TEMP/ccache" "$GITHUB_WORKSPACE/node_modules/react-native/scripts/xcode/ccache.conf"
+              printf 'exec %q %q "$@"\n' "$(command -v ccache)" "$(xcrun --find "$compiler")"
+            } > "$launcher"
+            chmod +x "$launcher"
+          done
+
           # Canary promotions bump the build number even when compiler settings are identical.
           project_hash=$(sed '/^[[:space:]]*CURRENT_PROJECT_VERSION[[:space:]]*=/d' ios/TrainLCD.xcodeproj/project.pbxproj | shasum -a 256)
           echo "XCODE_PROJECT_HASH=${project_hash%% *}" >> "$GITHUB_ENV"
@@ -85,9 +98,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/ccache
-          key: ios-canary-ccache-v2-${{ runner.arch }}-${{ env.XCODE_BUILD }}-${{ env.XCODE_PROJECT_HASH }}-${{ hashFiles('package-lock.json', 'patches/**', 'ios/Podfile*', 'ios/**/*.m', 'ios/**/*.mm', 'ios/**/*.h', 'ios/**/*.cpp', 'modules/**') }}
+          key: ios-canary-ccache-v3-${{ runner.arch }}-${{ env.XCODE_BUILD }}-${{ env.XCODE_PROJECT_HASH }}-${{ hashFiles('package-lock.json', 'patches/**', 'ios/Podfile*', 'ios/**/*.m', 'ios/**/*.mm', 'ios/**/*.h', 'ios/**/*.cpp', 'modules/**') }}
           restore-keys: |
-            ios-canary-ccache-v2-${{ runner.arch }}-${{ env.XCODE_BUILD }}-
+            ios-canary-ccache-v3-${{ runner.arch }}-${{ env.XCODE_BUILD }}-
 
       - name: Install CocoaPods dependencies
         working-directory: ios
@@ -218,6 +231,9 @@ jobs:
             -authenticationKeyPath "$API_KEY_PATH" \
             -authenticationKeyID "$API_KEY_ID" \
             -authenticationKeyIssuerID "$API_ISSUER_ID" \
+            -showBuildTimingSummary \
+            CC="$RUNNER_TEMP/canary-clang" \
+            CXX="$RUNNER_TEMP/canary-clang++" \
             archive
 
           dsym_path="$RUNNER_TEMP/TrainLCD.xcarchive/dSYMs/CanaryTrainLCD.app.dSYM"
