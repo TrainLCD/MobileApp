@@ -439,14 +439,22 @@ export const useRefreshStation = (): void => {
         }
         return prev.station;
       })();
+      const confirmedStation = approaching ? approachingStation : null;
       if (
+        prev.approachingStation === confirmedStation &&
         prev.approaching === approaching &&
         prev.arrived === isArrived &&
         prev.station === station
       ) {
         return prev;
       }
-      return { ...prev, approaching, arrived: isArrived, station };
+      return {
+        ...prev,
+        approaching,
+        approachingStation: confirmedStation,
+        arrived: isArrived,
+        station,
+      };
     });
 
     const recovery = store.get(lastGpsRecoveryAtom);
