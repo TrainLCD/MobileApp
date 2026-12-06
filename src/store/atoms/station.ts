@@ -84,12 +84,20 @@ export const confirmedGpsRecoveryAtom = atom((get) => {
 const stationVisitAtom = atom<{
   station: Station;
   timestamp: number;
+  source: 'gps' | 'imu';
+  origin: Station | null;
   correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
 } | null>(null);
 
 export const observeStationVisitAtom = atom(
   null,
-  (get, set, station: Station, timestamp: number, source: 'gps' | 'imu') => {
+  (
+    get,
+    set,
+    station: Station,
+    timestamp: number,
+    source: 'gps' | 'imu' | 'gps-correction'
+  ) => {
     const previous = get(stationVisitAtom);
     const correction = get(manualStationCorrectionAtom);
     const sameVisit = (a: Station, b: Station) => {
@@ -113,18 +121,35 @@ export const observeStationVisitAtom = atom(
         set(stationVisitAtom, { ...previous, station });
       return;
     }
-    set(stationVisitAtom, { station, timestamp, correction });
+    // A position correction starts a visit without evidence of travel from the old cursor.
+    const origin = source === 'gps-correction' ? null : get(stationAtom);
+    set(stationVisitAtom, {
+      station,
+      timestamp,
+      correction,
+      source: source === 'gps-correction' ? 'gps' : source,
+      origin:
+        previous &&
+        previous.correction === correction &&
+        sameVisit(previous.station, station)
+          ? previous.origin
+          : origin,
+    });
   }
 );
 
-export const stationObservationTimeAtom = atom((get) => {
+export const currentStationVisitAtom = atom((get) => {
   const visit = get(stationVisitAtom);
   return visit &&
     sameRouteStation(visit.station, get(stationAtom)) &&
     visit.correction === get(manualStationCorrectionAtom)
-    ? visit.timestamp
+    ? visit
     : undefined;
 });
+
+export const stationObservationTimeAtom = atom(
+  (get) => get(currentStationVisitAtom)?.timestamp
+);
 
 export const observedStationAtom = atom((get) => {
   const station = get(stationAtom);
