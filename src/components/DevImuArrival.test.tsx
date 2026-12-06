@@ -486,7 +486,6 @@ it.each([
               rangeHpa: 0.75,
             });
         }
-        return;
       }
       if (!hasRoute) {
         expect(store.get(stationAtom)).toBe(stops[0]);
