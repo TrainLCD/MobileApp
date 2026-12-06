@@ -53,6 +53,7 @@ import {
   clearImuDepartureAtom,
   type ImuLegContext,
   markImuEtaApproachAtom,
+  resetImuSensorDepartureAtom,
   sameRouteStation,
   sameRouteStops,
   selectedBoundAtom,
@@ -164,6 +165,7 @@ export const DevImuArrival = () => {
     telemetryStop: ImuTelemetryStop;
     pendingStopArrival: boolean;
     heldAtTarget: boolean;
+    stopElapsedSeconds?: number;
     distanceInterrupted: boolean;
   } | null>(null);
   useEffect(() => {
@@ -257,6 +259,11 @@ export const DevImuArrival = () => {
     const ride =
       saved &&
       saved.recording === recording &&
+      !(
+        saved.firstDeparture &&
+        originObservedAt != null &&
+        originObservedAt > saved.firstDeparture.observedAtMs
+      ) &&
       sameRouteStation(saved.station, origin) &&
       (saved.target == null || sameRouteStation(saved.target, target)) &&
       sameRouteStops(saved.stations, stations) &&
@@ -286,8 +293,9 @@ export const DevImuArrival = () => {
             distanceInterrupted: false,
           };
     if (saved && saved !== ride && displayedLeg.current) {
-      store.set(clearImuDepartureAtom, displayedLeg.current);
-      displayedLeg.current = null;
+      store.set(resetImuSensorDepartureAtom, displayedLeg.current);
+      if (store.get(activeImuDepartureAtom)?.leg !== displayedLeg.current)
+        displayedLeg.current = null;
     }
     session.current = ride;
     const showDeparture = () => {
@@ -360,7 +368,11 @@ export const DevImuArrival = () => {
         );
     };
     const applyArrival = (timeMs: number, distance = false) => {
-      const decision = store.set(applyImuArrivalWithReasonAtom, context);
+      const decision = store.set(
+        applyImuArrivalWithReasonAtom,
+        context,
+        distance ? undefined : ride.stopElapsedSeconds
+      );
       const applied = decision.holdReason === null;
       record(
         distance
@@ -429,6 +441,9 @@ export const DevImuArrival = () => {
               longitude: target.longitude,
             }) <= coords.accuracy;
           // Time spent stopped must not qualify an early signal stop as an arrival.
+          ride.stopElapsedSeconds = ride.firstDeparture
+            ? (timeMs - ride.firstDeparture.sensorMs) / 1000
+            : undefined;
           ride.pendingStopArrival =
             ride.firstDeparture != null &&
             leg.etaSeconds != null &&
@@ -455,8 +470,8 @@ export const DevImuArrival = () => {
         ride.pendingStopArrival = false;
         ride.firstDeparture = null;
         if (displayedLeg.current)
-          store.set(clearImuDepartureAtom, displayedLeg.current);
-        displayedLeg.current = null;
+          store.set(resetImuSensorDepartureAtom, displayedLeg.current);
+        if (!store.get(activeImuDepartureAtom)) displayedLeg.current = null;
       }
     };
     if (recording) {

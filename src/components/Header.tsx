@@ -1,8 +1,12 @@
 import { useAtomValue } from 'jotai';
 import React from 'react';
+import { StyleSheet } from 'react-native';
+import { LOW_POWER_THEME_COLORS } from '~/constants';
 import { useHeaderCommonData } from '~/hooks';
 import { APP_THEME } from '~/models/Theme';
+import { ambiguousImuStopAtom } from '~/store/atoms/station';
 import { themeAtom } from '~/store/atoms/theme';
+import { translate } from '~/translation';
 import HeaderE231 from './HeaderE231';
 import HeaderE235 from './HeaderE235';
 import HeaderJL from './HeaderJL';
@@ -15,13 +19,38 @@ import HeaderSaikyo from './HeaderSaikyo';
 import HeaderSanyo from './HeaderSanyo';
 import HeaderTokyoMetro from './HeaderTokyoMetro';
 import HeaderTY from './HeaderTY';
+import Typography from './Typography';
+
+const styles = StyleSheet.create({
+  lowPowerPending: { color: LOW_POWER_THEME_COLORS.primary },
+  pendingStation: {
+    textAlign: 'center',
+    paddingVertical: 24,
+    fontSize: 20,
+    fontWeight: '600',
+  },
+});
 
 const Header = () => {
+  const ambiguous = useAtomValue(ambiguousImuStopAtom);
   const theme = useAtomValue(themeAtom);
   const commonData = useHeaderCommonData();
 
   if (!commonData) {
     return null;
+  }
+
+  if (ambiguous) {
+    return (
+      <Typography
+        style={[
+          styles.pendingStation,
+          theme === APP_THEME.LOW_POWER && styles.lowPowerPending,
+        ]}
+      >
+        {translate('pendingStationIdentification')}
+      </Typography>
+    );
   }
 
   switch (theme) {

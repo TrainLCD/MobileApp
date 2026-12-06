@@ -1,6 +1,7 @@
 import { useAtomValue } from 'jotai';
 import type { Station } from '~/@types/graphql';
 import {
+  ambiguousImuStopAtom,
   approachingAtom,
   confirmedApproachingStationAtom,
   imuEtaTargetAtom,
@@ -18,6 +19,7 @@ import { useNextStation } from './useNextStation';
  * 現在地が取得できず接近駅を特定できない場合は useNextStation にフォールバックする。
  */
 export const useDisplayNextStation = (): Station | undefined => {
+  const ambiguous = useAtomValue(ambiguousImuStopAtom);
   const approaching = useAtomValue(approachingAtom);
   const etaTarget = useAtomValue(imuEtaTargetAtom);
   const nextStation = useNextStation();
@@ -26,6 +28,7 @@ export const useDisplayNextStation = (): Station | undefined => {
   // 駅を伴わず接近状態だけを設定した場合は、測位日の候補を使う。
   const approachingStation = confirmedStation || candidate;
 
+  if (ambiguous) return undefined;
   if (etaTarget) return etaTarget;
   if (approaching && approachingStation) {
     return approachingStation;
