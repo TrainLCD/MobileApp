@@ -21,6 +21,7 @@ import { autoModeEnabledAtom, headerStateAtom } from './navigation';
 export interface StationState {
   arrived: boolean;
   approaching: boolean;
+  approachingStation?: Station | null;
   station: Station | null;
   stations: Station[];
   stationsCache: Station[][];
@@ -36,6 +37,7 @@ export interface StationState {
 // 購読コンポーネントが再レンダーされるため、読み取りは必ずこちらを購読する。
 export const arrivedAtom = atom(true);
 export const approachingAtom = atom(false);
+export const confirmedApproachingStationAtom = atom<Station | null>(null);
 export const stationAtom = atom<Station | null>(null);
 export const stationsAtom = atom<Station[]>([]);
 export const stationsCacheAtom = atom<Station[][]>([]);
@@ -364,6 +366,7 @@ export const clearImuDepartureAtom = atom(null, (get, set, leg: Leg) => {
 const readStationState = (get: Getter): StationState => ({
   arrived: get(arrivedAtom),
   approaching: get(approachingAtom),
+  approachingStation: get(confirmedApproachingStationAtom),
   station: get(stationAtom),
   stations: get(stationsAtom),
   stationsCache: get(stationsCacheAtom),
@@ -428,6 +431,17 @@ const stationState = atom(
     }
     if (!Object.is(prev.approaching, next.approaching)) {
       set(approachingAtom, next.approaching);
+    }
+    // 駅リストの再取得・行先や方向の変更後は、前の行程の判定を使わない。
+    const approachingStation =
+      next.approaching &&
+      next.stations === prev.stations &&
+      next.selectedDirection === prev.selectedDirection &&
+      sameRouteStation(next.selectedBound, prev.selectedBound)
+        ? (next.approachingStation ?? null)
+        : null;
+    if (prev.approachingStation !== approachingStation) {
+      set(confirmedApproachingStationAtom, approachingStation);
     }
     if (!Object.is(prev.station, next.station)) {
       set(stationAtom, next.station);

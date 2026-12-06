@@ -3,7 +3,11 @@ import { useAtomValue } from 'jotai';
 import type React from 'react';
 import { Text } from 'react-native';
 import { createStation } from '~/utils/test/factories';
-import { approachingAtom, imuEtaTargetAtom } from '../store/atoms/station';
+import {
+  approachingAtom,
+  confirmedApproachingStationAtom,
+  imuEtaTargetAtom,
+} from '../store/atoms/station';
 import { useApproachingStation } from './useApproachingStation';
 import { useDisplayNextStation } from './useDisplayNextStation';
 import { useNextStation } from './useNextStation';
@@ -16,6 +20,7 @@ jest.mock('jotai', () => ({
 
 jest.mock('../store/atoms/station', () => ({
   approachingAtom: 'gps-approach',
+  confirmedApproachingStationAtom: 'confirmed-station',
   imuEtaTargetAtom: 'eta-target',
 }));
 
@@ -73,7 +78,11 @@ describe('useDisplayNextStation', () => {
 
   it('ETAで接近中は粗い測位が指した駅より発車時の次停車駅を優先する', () => {
     mockUseAtomValue.mockImplementation((a) =>
-      a === imuEtaTargetAtom ? nextStation : true
+      a === imuEtaTargetAtom
+        ? nextStation
+        : a === confirmedApproachingStationAtom
+          ? approachingStation
+          : true
     );
     mockUseApproachingStation.mockReturnValue(approachingStation);
     const { getByTestId } = render(<TestComponent />);

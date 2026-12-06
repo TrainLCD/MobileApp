@@ -25,6 +25,7 @@ import stationState, {
   activeImuDepartureAtom,
   approachingAtom,
   arrivedAtom,
+  confirmedApproachingStationAtom,
   holdingGpsRecoveryAtom,
   type ImuLegContext,
   lastImuArrivalAtom,
@@ -392,6 +393,7 @@ export const applyImuArrivalWithReasonAtom = atom(
     set(observeStationVisitAtom, ctx.target, arrivedAtMs, 'imu');
     set(stationAtom, ctx.target);
     set(approachingAtom, false);
+    set(confirmedApproachingStationAtom, null);
     set(arrivedAtom, true);
     set(stationForHeaderAtom, ctx.target);
     return decision;
