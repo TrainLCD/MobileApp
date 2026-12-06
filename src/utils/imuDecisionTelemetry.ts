@@ -83,6 +83,7 @@ const createEvent = (
             guardedRestart: phases[obs.guardedRestart],
             stopProbability: obs.stopProbability,
             magneticObserved: obs.magneticSd != null,
+            magneticSd: obs.magneticSd,
             vetoEvidence: obs.magneticSd == null ? null : obs.vetoEvidence,
             guardedMagneticVeto: obs.guardedMagneticVeto ?? null,
           }

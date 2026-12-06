@@ -43,7 +43,9 @@ test.each([true, false])(
           trial.step(sample(i), enabled);
         }
         trial.addField(25000, 20);
-        expect(trial.step(sample(250), enabled)).toMatchObject({
+        const scored = trial.step(sample(250), enabled);
+        expect(scored?.magneticSd).toBeCloseTo((12 * Math.sqrt(110)) / 21, 10);
+        expect(scored).toMatchObject({
           baseline: 'stop',
           magnetic: 'running',
           guardedRestart: enabled ? 'running' : 'stop',

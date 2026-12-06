@@ -345,3 +345,60 @@ it.each(['gap-reset', 'phase'] as const)(
     );
   }
 );
+
+it('uses the existing telemetry choice for magnetic variation and never backfills disabled decisions', async () => {
+  jest.useFakeTimers();
+  const send = jest.fn().mockImplementation((_, options) => ({
+    status: 200,
+    json: async () => ({
+      data: {
+        sendImuArrivalDecision: {
+          eventId: JSON.parse(options.body).variables.input.eventId,
+        },
+      },
+    }),
+  }));
+  global.fetch = send;
+  let enabled = true;
+  const emit = (magneticSd: number | null) => {
+    scheduleImuDecision(
+      {
+        ...stop,
+        observation: {
+          timeMs: stop.sensorMs,
+          baseline: 'stop',
+          magnetic: 'running',
+          guardedRestart: 'running',
+          stopProbability: 1,
+          magneticSd,
+          vetoEvidence: magneticSd === 4,
+          guardedMagneticVeto: magneticSd === null ? null : magneticSd === 4,
+        },
+      },
+      {},
+      () => enabled,
+      'base',
+      'test'
+    );
+  };
+  emit(4);
+  await jest.runAllTimersAsync();
+  emit(3);
+  enabled = false;
+  await jest.runAllTimersAsync();
+  emit(2);
+  enabled = true;
+  emit(0);
+  emit(null);
+  await jest.runAllTimersAsync();
+  expect(
+    send.mock.calls.map(([, opts]) => {
+      const o = JSON.parse(opts.body).variables.input.evidence.observation;
+      return [o.magneticSd, o.guardedMagneticVeto];
+    })
+  ).toEqual([
+    [4, true],
+    [0, false],
+    [null, null],
+  ]);
+});

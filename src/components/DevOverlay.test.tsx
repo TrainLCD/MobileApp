@@ -620,7 +620,7 @@ describe('DevOverlay', () => {
       expect(queryByText('COPIED')).toBeNull();
       expect(getByText('COPY')).toBeTruthy();
     });
-    it('copies the transmitted decision once and keeps the magnetic measurement on the device', async () => {
+    it('copies the same magnetic measurement as the transmitted decision', async () => {
       setupAtomValues({ imuShadowEnabled: true });
       const fetchBefore = global.fetch;
       const send = jest.fn(async (_url, options) => {
@@ -676,13 +676,14 @@ describe('DevOverlay', () => {
           mockCopyTextToClipboard.mock.calls[0][0]
         ).imuDecisions.recent.at(-1);
         const { input } = JSON.parse(send.mock.calls[0][1].body).variables;
-        expect(row).toEqual({ telemetryEvent: input, magneticSd: 0 });
+        expect(row).toEqual({ telemetryEvent: input });
         expect(input.evidence.observation).toEqual({
           baseline: 'STOP',
           magnetic: 'STOP',
           guardedRestart: 'STOP',
           stopProbability: 1,
           magneticObserved: true,
+          magneticSd: 0,
           vetoEvidence: false,
           guardedMagneticVeto: false,
         });

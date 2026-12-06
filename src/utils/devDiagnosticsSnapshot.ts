@@ -201,12 +201,7 @@ export const buildDevDiagnosticsSnapshot = (input: DevDiagnosticsInput) => ({
   imuDecisions: input.imuDecisions && {
     ...input.imuDecisions,
     recent: input.imuDecisions.recent.map((row) =>
-      row.telemetryEvent
-        ? {
-            telemetryEvent: row.telemetryEvent,
-            magneticSd: row.observation?.magneticSd ?? null,
-          }
-        : row
+      row.telemetryEvent ? { telemetryEvent: row.telemetryEvent } : row
     ),
   },
   locationDelivery: input.locationDelivery,
