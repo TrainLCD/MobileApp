@@ -4,6 +4,7 @@ import { type Station, TransportType } from '~/@types/graphql';
 import type { Leg, RouteStop } from '~/lib/imuShadow';
 import type { HeaderTransitionState } from '~/models/HeaderTransitionState';
 import getIsPass, { type getTimetableService } from '~/utils/isPass';
+import { freshRailSpeed, MAX_STOP_SPEED_MPS } from '~/utils/railStopSpeed';
 import { stationOnObservationDay } from '~/utils/stationOnObservationDay';
 import { sameStop, stationVisitIndices } from '~/utils/stationVisits';
 import type { LineDirection } from '../../models/Bound';
@@ -20,6 +21,7 @@ import { autoModeEnabledAtom, headerStateAtom } from './navigation';
 export interface StationState {
   arrived: boolean;
   approaching: boolean;
+  approachingStation?: Station | null;
   station: Station | null;
   stations: Station[];
   stationsCache: Station[][];
@@ -35,6 +37,7 @@ export interface StationState {
 // 購読コンポーネントが再レンダーされるため、読み取りは必ずこちらを購読する。
 export const arrivedAtom = atom(true);
 export const approachingAtom = atom(false);
+export const confirmedApproachingStationAtom = atom<Station | null>(null);
 export const stationAtom = atom<Station | null>(null);
 export const stationsAtom = atom<Station[]>([]);
 export const stationsCacheAtom = atom<Station[][]>([]);
@@ -83,12 +86,20 @@ export const confirmedGpsRecoveryAtom = atom((get) => {
 const stationVisitAtom = atom<{
   station: Station;
   timestamp: number;
+  source: 'gps' | 'imu';
+  origin: Station | null;
   correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
 } | null>(null);
 
 export const observeStationVisitAtom = atom(
   null,
-  (get, set, station: Station, timestamp: number, source: 'gps' | 'imu') => {
+  (
+    get,
+    set,
+    station: Station,
+    timestamp: number,
+    source: 'gps' | 'imu' | 'gps-correction'
+  ) => {
     const previous = get(stationVisitAtom);
     const correction = get(manualStationCorrectionAtom);
     const sameVisit = (a: Station, b: Station) => {
@@ -112,18 +123,35 @@ export const observeStationVisitAtom = atom(
         set(stationVisitAtom, { ...previous, station });
       return;
     }
-    set(stationVisitAtom, { station, timestamp, correction });
+    // A position correction starts a visit without evidence of travel from the old cursor.
+    const origin = source === 'gps-correction' ? null : get(stationAtom);
+    set(stationVisitAtom, {
+      station,
+      timestamp,
+      correction,
+      source: source === 'gps-correction' ? 'gps' : source,
+      origin:
+        previous &&
+        previous.correction === correction &&
+        sameVisit(previous.station, station)
+          ? previous.origin
+          : origin,
+    });
   }
 );
 
-export const stationObservationTimeAtom = atom((get) => {
+export const currentStationVisitAtom = atom((get) => {
   const visit = get(stationVisitAtom);
   return visit &&
     sameRouteStation(visit.station, get(stationAtom)) &&
     visit.correction === get(manualStationCorrectionAtom)
-    ? visit.timestamp
+    ? visit
     : undefined;
 });
+
+export const stationObservationTimeAtom = atom(
+  (get) => get(currentStationVisitAtom)?.timestamp
+);
 
 export const observedStationAtom = atom((get) => {
   const station = get(stationAtom);
@@ -271,6 +299,13 @@ export const showImuDepartureAtom = atom(
       currentStations.find(
         (s) => s.id != null && leg.toAliases?.includes(s.id) && eligible(s)
       );
+    const speed = freshRailSpeed(get(locationAtom), Date.now());
+    if (
+      !get(activeImuDepartureAtom) &&
+      speed != null &&
+      speed <= MAX_STOP_SPEED_MPS
+    )
+      return false;
     if (
       (!get(arrivedAtom) && etaDeparture == null) ||
       !origin ||
@@ -331,6 +366,7 @@ export const clearImuDepartureAtom = atom(null, (get, set, leg: Leg) => {
 const readStationState = (get: Getter): StationState => ({
   arrived: get(arrivedAtom),
   approaching: get(approachingAtom),
+  approachingStation: get(confirmedApproachingStationAtom),
   station: get(stationAtom),
   stations: get(stationsAtom),
   stationsCache: get(stationsCacheAtom),
@@ -395,6 +431,17 @@ const stationState = atom(
     }
     if (!Object.is(prev.approaching, next.approaching)) {
       set(approachingAtom, next.approaching);
+    }
+    // 駅リストの再取得・行先や方向の変更後は、前の行程の判定を使わない。
+    const approachingStation =
+      next.approaching &&
+      next.stations === prev.stations &&
+      next.selectedDirection === prev.selectedDirection &&
+      sameRouteStation(next.selectedBound, prev.selectedBound)
+        ? (next.approachingStation ?? null)
+        : null;
+    if (prev.approachingStation !== approachingStation) {
+      set(confirmedApproachingStationAtom, approachingStation);
     }
     if (!Object.is(prev.station, next.station)) {
       set(stationAtom, next.station);

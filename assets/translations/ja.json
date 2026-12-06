@@ -382,7 +382,7 @@
   "portraitPromoBannerSubtitle": "縦持ちのまま見やすい表示に",
   "portraitPromoSpotlightDescription": "端末を縦に持っている間だけ、縦画面用の表示に切り替わります。ここをタップしてオンにしてください。",
   "portraitPromoSpotlightDismiss": "あとで",
-  "telemetryDescription": "位置情報や乗車中の移動状態、端末・バッテリー・アプリの情報、アプリ内ログ、操作イベントを解析用サーバに送信します。送信した情報は解析にのみ使用します。",
+  "telemetryDescription": "位置情報や乗車中の移動状態、端末・バッテリー・アプリの情報、アプリ内ログ、操作イベントを解析用サーバに送信します。停車判定に使った磁場強度の標準偏差（µT）も送信し、停車候補を採用・棄却する閾値の検証に使います。送信した情報は解析にのみ使用します。",
   "consoleLogTelemetryTitle": "コンソールログを送信",
   "consoleLogTelemetryDescription": "オンにすると、警告やエラーなどのコンソールログ本文を解析用サーバに送信・保存します。ログは同じセッション ID で位置情報や操作イベントと結び付きます。",
   "batterySettings": "バッテリー",

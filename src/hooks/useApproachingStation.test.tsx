@@ -26,6 +26,13 @@ jest.mock('../store/atoms/station', () => ({
   stationsAtom: 'STATIONS_ATOM',
 }));
 
+// This suite supplies coordinates directly to test candidate selection.
+jest.mock('./useStationVisitFix', () => ({
+  useStationVisitFix: () => ({
+    location: jest.requireMock('jotai').useAtomValue('LOCATION_ATOM'),
+  }),
+}));
+
 jest.mock('./useLoopLine', () => ({
   useLoopLine: () => ({ isLoopLine: false }),
 }));

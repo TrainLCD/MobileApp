@@ -198,7 +198,12 @@ export const buildDevDiagnosticsSnapshot = (input: DevDiagnosticsInput) => ({
   // (あちらは継続測位の配信も含む)、合計は一致しない。
   heartbeat: input.heartbeat,
   backgroundHeartbeat: input.backgroundHeartbeat,
-  imuDecisions: input.imuDecisions,
+  imuDecisions: input.imuDecisions && {
+    ...input.imuDecisions,
+    recent: input.imuDecisions.recent.map((row) =>
+      row.telemetryEvent ? { telemetryEvent: row.telemetryEvent } : row
+    ),
+  },
   locationDelivery: input.locationDelivery,
   eta: {
     phase: input.etaPhase,

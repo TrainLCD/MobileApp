@@ -12,6 +12,7 @@ import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
 import { consoleLogOptInAtom } from '~/store/atoms/telemetry';
 import tuningState from '~/store/atoms/tuning';
+import { translate } from '~/translation';
 import {
   completePresentedDialogDismissal,
   dismissPresentedDialog,
@@ -47,7 +48,7 @@ jest.mock('~/components/SettingsHeader', () => ({
 }));
 jest.mock('~/components/Button', () => () => null);
 jest.mock('~/translation', () => ({
-  translate: (key: string) => key,
+  translate: jest.fn((key: string) => key),
   isJapanese: false,
 }));
 
@@ -221,6 +222,32 @@ describe('ExperimentalSettingsScreen', () => {
     expect(queryByLabelText('etaAssistTitle')).toBeNull();
   });
 
+  it.each([
+    require('../../assets/translations/ja.json'),
+    require('../../assets/translations/en.json'),
+  ])(
+    'shows the magnetic measurement and purpose beside the telemetry switch',
+    (messages) => {
+      jest.replaceProperty(appVariant, 'isDevApp', true);
+      jest
+        .mocked(translate)
+        .mockImplementation((key: string) => messages[key] ?? key);
+      try {
+        const screen = renderWithStore(false);
+        expect(screen.getByText(messages.telemetryDescription)).toBeTruthy();
+        expect(messages.telemetryDescription).toMatch(/µT/);
+        expect(messages.telemetryDescription).toMatch(/閾値|threshold/);
+        const toggle = () =>
+          screen.getByLabelText(messages.optInTelemetryTitle);
+        fireEvent.press(toggle());
+        expect(screen.store.get(tuningState).telemetryEnabled).toBe(true);
+        fireEvent.press(toggle());
+        expect(screen.store.get(tuningState).telemetryEnabled).toBe(false);
+      } finally {
+        jest.mocked(translate).mockImplementation((key: string) => key);
+      }
+    }
+  );
   it('テレメトリをONにするとatomとストレージへ保存される', () => {
     const { getByLabelText, store } = renderWithStore();
 
@@ -277,7 +304,7 @@ describe('ExperimentalSettingsScreen', () => {
     expect(storage.getString(STORAGE_KEYS.TELEMETRY_ENABLED)).toBe('false');
   });
 
-  it('テレメトリのストレージ保存に失敗した場合はatom状態をロールバックしエラーを通知する', () => {
+  it('テレメトリの保存失敗時には同意の変更を通知せずエラーを表示する', () => {
     jest.spyOn(storage, 'set').mockImplementationOnce(() => {
       throw new Error('storage failure');
     });
@@ -286,8 +313,12 @@ describe('ExperimentalSettingsScreen', () => {
       .mockImplementation(() => {});
     const { getByLabelText, store } = renderWithStore();
 
+    const listener = jest.fn();
+    const unsubscribe = store.sub(tuningState, listener);
     fireEvent.press(getByLabelText('optInTelemetryTitle'));
 
+    unsubscribe();
+    expect(listener).not.toHaveBeenCalled();
     expect(store.get(tuningState).telemetryEnabled).toBe(false);
 
     expect(consoleErrorSpy).toHaveBeenCalledWith(
