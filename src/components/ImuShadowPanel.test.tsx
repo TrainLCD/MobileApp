@@ -6,9 +6,11 @@ import { AppState, Platform } from 'react-native';
 import { type Station, StopCondition, TransportType } from '~/@types/graphql';
 import type { RouteStop } from '~/lib/imuShadow';
 import { getLastImuShadowRecording } from '~/lib/imuShadowRecording';
+import { ImuStopTrial } from '~/lib/imuStopTrial';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import {
   imuRecordingActiveAtom,
+  recordedGuidanceLegAtom,
   recordedRidePhaseAtom,
   shadowRecordingActiveAtom,
 } from '~/store/atoms/imuShadow';
@@ -915,6 +917,49 @@ test('trial decisions and manual labels share the existing DO recording and expo
     expect(mockRemoveField).toHaveBeenCalled();
   } finally {
     screen.unmount();
+    AppState.currentState = previousState;
+  }
+});
+
+test('manual arrival labels do not select or clear the classifier guidance leg', async () => {
+  const previousState = AppState.currentState;
+  AppState.currentState = 'active';
+  const store = createStore();
+  const leg = {
+    fromId: 40,
+    toId: 41,
+    etaSeconds: 91,
+    distanceM: null,
+    missingPairs: [],
+  };
+  store.set(recordedGuidanceLegAtom, leg);
+  const step = jest.spyOn(ImuStopTrial.prototype, 'step');
+  const view = render(
+    <Provider store={store}>
+      <ImuShadowPanel />
+    </Provider>
+  );
+  const sample = (timestamp: number) =>
+    act(() =>
+      mockReceive?.({
+        acceleration: { x: 0, y: 0, z: 0, timestamp },
+        accelerationIncludingGravity: { x: 0, y: 0, z: 9.81, timestamp },
+        rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp },
+      } as DeviceMotionMeasurement)
+    );
+  try {
+    await act(async () => fireEvent.press(view.getByText('Record IMU')));
+    sample(1);
+    expect(step.mock.contexts.at(-1)?.guidanceLeg).toBe(leg);
+    fireEvent.press(view.getByText('Actual next arrival'));
+    sample(1.1);
+    expect(step.mock.contexts.at(-1)?.guidanceLeg).toBe(leg);
+    store.set(recordedGuidanceLegAtom, undefined);
+    sample(1.2);
+    expect(step.mock.contexts.at(-1)?.guidanceLeg).toBeUndefined();
+  } finally {
+    view.unmount();
+    step.mockRestore();
     AppState.currentState = previousState;
   }
 });

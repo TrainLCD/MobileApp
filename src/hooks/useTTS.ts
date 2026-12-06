@@ -5,7 +5,11 @@ import { Platform } from 'react-native';
 import { TransportType } from '~/@types/graphql';
 import { isRemoteTTSEnabled } from '~/lib/remoteConfig';
 import speechState, { resetFirstSpeechAtom } from '../store/atoms/speech';
-import { displayArrivedAtom, selectedBoundAtom } from '../store/atoms/station';
+import {
+  ambiguousImuStopAtom,
+  displayArrivedAtom,
+  selectedBoundAtom,
+} from '../store/atoms/station';
 import { computeSuppressionDecision } from '../utils/computeSuppressionDecision';
 import type { SpeechEngine, SpeechEngineRequest } from './tts/speechEngine';
 import { useNativeSpeechEngine } from './tts/useNativeSpeechEngine';
@@ -46,6 +50,7 @@ type Announcement = {
 export const useTTS = (): void => {
   const { enabled, backgroundEnabled, ttsEnabledLanguages } =
     useAtomValue(speechState);
+  const ambiguous = useAtomValue(ambiguousImuStopAtom);
   const arrived = useAtomValue(displayArrivedAtom);
   const selectedBound = useAtomValue(selectedBoundAtom);
   const currentLine = useCurrentLine();
@@ -375,6 +380,16 @@ export const useTTS = (): void => {
   }, [selectedBound]);
 
   useEffect(() => {
+    if (ambiguous) {
+      pendingRef.current = null;
+      lastNextKeyRef.current = undefined;
+      if (playingRef.current) {
+        speechRunIdRef.current += 1;
+        stopAllEnginesRef.current();
+        finishPlaying();
+      }
+      return;
+    }
     if (
       !enabled ||
       (prevTextJa === textJa &&
@@ -417,6 +432,8 @@ export const useTTS = (): void => {
     pendingRef.current = null;
     speechWithTextRef.current?.(announcement);
   }, [
+    ambiguous,
+    finishPlaying,
     arrived,
     enabled,
     nextKey,

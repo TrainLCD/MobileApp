@@ -142,6 +142,145 @@ test.each([
   }
 );
 
+test.each([
+  'release',
+  'curve',
+  'gap',
+  'rotation',
+  'veto',
+  'tilt',
+  'sustained-acceleration',
+  'no-brake',
+  'no-score',
+  'overdue',
+  'within-eta-window',
+  'known-distance',
+  'no-eta',
+  'no-release-vote',
+] as const)(
+  'checks a short stop-score peak against directional braking (%s)',
+  (scenario) => {
+    const model = jest.requireActual<
+      typeof import('../../assets/imu/stop-forest.json')
+    >('../../assets/imu/stop-forest.json');
+    const original = jest.replaceProperty(model, 'trees', [[[0.1]]]);
+    const auxiliary = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/brake-release-forest.json'
+      ),
+      'trees',
+      [[[scenario === 'no-release-vote' ? 0.49 : 0.51]]]
+    );
+    const checkOverdue = [
+      'overdue',
+      'within-eta-window',
+      'known-distance',
+      'no-eta',
+      'no-release-vote',
+    ].includes(scenario);
+    const trial = new ImuStopTrial();
+    if (checkOverdue) {
+      trial.guidanceLeg = {
+        etaSeconds:
+          scenario === 'no-eta'
+            ? null
+            : scenario === 'within-eta-window'
+              ? 40
+              : 25,
+        distanceM: scenario === 'known-distance' ? 900 : null,
+      };
+    }
+    let last: ReturnType<ImuStopTrial['step']> = null;
+    let releaseConfirmed = false;
+    try {
+      for (let i = 0; i <= 480; i++) {
+        if (scenario === 'gap' && i >= 335 && i < 345) continue;
+        // All scores except a single peak fall below the usual stop threshold.
+        if (i === 400) original.replaceValue([[[0.56]]]);
+        if (i === 450 && !checkOverdue && scenario !== 'no-score')
+          original.replaceValue([[[0.7]]]);
+        if (i === 451) original.replaceValue([[[0.56]]]);
+        let x = 0;
+        if (i >= 10 && i < 35) x = 0.6;
+        if (i >= 290 && i < 340 && scenario !== 'no-brake') x = -0.6;
+        if (i >= 400)
+          x = i < 425 || scenario === 'sustained-acceleration' ? 0.45 : 0.25;
+        const y = scenario === 'curve' && i >= 400 ? 0.7 : 0;
+        const rotation = scenario === 'rotation' && i >= 400 ? 30 : 0;
+        if (scenario === 'veto') trial.addField(i * 100, 50 + (i % 2) * 10);
+        const result = trial.step(
+          {
+            timeMs: i * 100,
+            acceleration: { x, y, z: 0 },
+            accelerationIncludingGravity:
+              scenario === 'tilt' && i >= 400
+                ? { x, y: y + 9.81, z: 0 }
+                : { x, y, z: 9.81 },
+            rotationDegPerSecond: rotation,
+          },
+          scenario === 'veto'
+        );
+        if (result) last = result;
+        releaseConfirmed ||= result?.brakeReleaseConfirmed === true;
+      }
+      const expected = scenario === 'release' || scenario === 'overdue';
+      expect(releaseConfirmed).toBe(expected);
+      expect(last?.baseline).toBe('running');
+      expect(last?.guardedRestart).toBe(expected ? 'stop' : 'running');
+    } finally {
+      auxiliary.restore();
+      original.restore();
+    }
+  }
+);
+
+test('an intermediate stop restarts the overdue clock even when the route ETA is unchanged', () => {
+  const primary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/stop-forest.json'
+    ),
+    'trees',
+    [[[0.1]]]
+  );
+  const auxiliary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/brake-release-forest.json'
+    ),
+    'trees',
+    [[[1]]]
+  );
+  const trial = new ImuStopTrial();
+  trial.guidanceLeg = { distanceM: null, etaSeconds: 30 };
+  const stops: number[] = [];
+  let previous = 'waiting';
+  try {
+    for (let i = 0; i < 950; i++) {
+      if (i === 240) primary.replaceValue([[[1]]]);
+      if (i === 251) primary.replaceValue([[[0.1]]]);
+      let x = 0;
+      if ((i >= 10 && i < 35) || (i >= 350 && i < 375)) x = 0.6;
+      if ((i >= 480 && i < 515) || (i >= 790 && i < 825)) x = -0.6;
+      if ((i >= 560 && i < 585) || (i >= 870 && i < 895)) x = 0.45;
+      if ((i >= 585 && i < 630) || (i >= 895 && i < 940)) x = 0.25;
+      const result = trial.step({
+        ...sample(i),
+        acceleration: { x, y: 0, z: 0 },
+        accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+      });
+      if (!result) continue;
+      if (result.guardedRestart === 'stop' && previous !== 'stop')
+        stops.push(i);
+      previous = result.guardedRestart;
+    }
+    expect(stops).toHaveLength(2);
+    expect(stops[0]).toBe(250);
+    expect(stops[1]).toBeGreaterThan(895);
+  } finally {
+    primary.restore();
+    auxiliary.restore();
+  }
+});
+
 test('waits for a complete new motion window after a gap and preserves the departure', () => {
   const entries: StopScoreDiagnostic[] = [];
   const trial = new ImuStopTrial((entry) => entries.push(entry));
