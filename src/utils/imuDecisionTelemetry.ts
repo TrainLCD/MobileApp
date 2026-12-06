@@ -78,6 +78,7 @@ const createEvent = (
       sensorMs: decision.sensorMs,
       phase: phases[decision.phase],
       magneticGuidance: decision.magneticGuidance,
+      ...(decision.barometer && { barometer: decision.barometer }),
       observation: obs
         ? {
             baseline: phases[obs.baseline],
@@ -141,12 +142,19 @@ export const scheduleImuDecision = (
       ...legacyInput
     } = input;
     let includeDiagnostics = true;
+    let includeBarometer = true;
+    const { barometer: _barometer, ...priorEvidence } = input.evidence;
+    const priorInput = { ...input, evidence: priorEvidence };
     const requestBody = () =>
       JSON.stringify({
         query:
           'mutation SendImuArrivalDecision($input: ImuArrivalDecisionInput!) { sendImuArrivalDecision(input: $input) { eventId } }',
         variables: {
-          input: includeDiagnostics ? input : legacyInput,
+          input: includeDiagnostics
+            ? includeBarometer
+              ? input
+              : priorInput
+            : legacyInput,
         },
       });
     for (let attempt = 0; attempt < 2 && enabled(); attempt++) {
@@ -168,6 +176,24 @@ export const scheduleImuDecision = (
           retry = true;
           const result = await response.json();
           if (Array.isArray(result?.errors) && result.errors.length) {
+            if (
+              includeDiagnostics &&
+              includeBarometer &&
+              input.evidence.barometer &&
+              result.data == null &&
+              result.errors.every(
+                (error: { path?: unknown; message?: unknown } | null) =>
+                  error &&
+                  error.path == null &&
+                  typeof error.message === 'string' &&
+                  error.message ===
+                    'Invalid value for argument "input.evidence", unknown field "barometer" of type "ImuDecisionEvidenceInput"'
+              )
+            ) {
+              includeBarometer = false;
+              attempt--;
+              continue;
+            }
             if (
               includeDiagnostics &&
               !newOutcomes.has(outcome) &&

@@ -1,6 +1,7 @@
 import { atom } from 'jotai';
 import { atomWithLazy } from 'jotai/vanilla/utils';
 import { STORAGE_KEYS } from '~/constants/storage';
+import type { BarometerWindow } from '~/lib/barometerWindow';
 import type { Leg } from '~/lib/imuShadow';
 import type {
   ImuStopTrial,
@@ -21,6 +22,12 @@ export const imuShadowEnabledAtom = atom(
     set(motionPreferenceAtom, enabled);
     if (!enabled) set(lastImuArrivalAtom, null);
   }
+);
+
+export const barometerWindowAtom = atom<BarometerWindow | null>(null);
+
+export const barometerObservationAtom = atomWithLazy(
+  () => storage.getString(STORAGE_KEYS.IMU_BAROMETER_OBSERVATION) === 'true'
 );
 
 export const magneticGuidancePreferenceAtom = atomWithLazy(

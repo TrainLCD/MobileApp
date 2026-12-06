@@ -21,6 +21,7 @@ import {
 } from '~/store/atoms/imuArrival';
 import {
   backgroundTrialHandoffAtom,
+  barometerObservationAtom,
   imuMagneticGuidanceAtom,
   imuRecordingActiveAtom,
   imuShadowEnabledAtom,
@@ -62,6 +63,21 @@ let mockRoute: { stops: RouteStop[] } = {
   ],
 };
 let mockListener: ((data: DeviceMotionMeasurement) => void) | undefined;
+let mockPressureListener:
+  | ((v: { timestamp: number; pressure: number }) => void)
+  | undefined;
+const mockPressureRemove = jest.fn();
+const mockPressureAvailable = jest.fn(async () => true);
+jest.mock('expo-sensors', () => ({
+  Barometer: {
+    isAvailableAsync: () => mockPressureAvailable(),
+    setUpdateInterval: jest.fn(),
+    addListener: (cb: typeof mockPressureListener) => {
+      mockPressureListener = cb;
+      return { remove: mockPressureRemove };
+    },
+  },
+}));
 const mockRemove = jest.fn();
 const mockGetMotionPermission = jest.fn(async () => ({ granted: true }));
 const mockRequestMotionPermission = jest.fn(async () => ({ granted: true }));
@@ -88,6 +104,8 @@ jest.mock('~/lib/imuShadowSensor', () => ({
 }));
 
 beforeEach(() => {
+  mockPressureListener = undefined;
+  mockPressureRemove.mockClear();
   jest
     .mocked(useNextStation)
     .mockImplementation((_ignorePass, origin) =>
@@ -123,6 +141,11 @@ it.each([false, true])(
 );
 
 it.each([
+  { recording: false, hasRoute: true, pressureMode: 'variable' as const },
+  { recording: false, hasRoute: true, pressureMode: 'steady' },
+  { recording: false, hasRoute: true, pressureMode: 'unavailable' },
+  { recording: false, hasRoute: true, pressureMode: 'disable' },
+  { recording: false, hasRoute: true, pressureMode: 'stale' },
   { recording: false, hasRoute: true },
   { recording: true, hasRoute: true },
   { recording: false, hasRoute: false },
@@ -136,9 +159,10 @@ it.each([
   { recording: false, hasRoute: true, heldStop: true },
   { recording: true, hasRoute: true, heldStop: true },
 ])(
-  'uses guarded motion in station guidance (recording=$recording, ETA route=$hasRoute)',
+  'uses guarded motion in station guidance (recording=$recording, ETA route=$hasRoute, pressure=$pressureMode)',
   async ({
     recording,
+    pressureMode,
     hasRoute,
     gap,
     heldStop,
@@ -218,6 +242,9 @@ it.each([
     mockListener = undefined;
     const store = createStore();
     store.set(imuShadowEnabledAtom, true);
+    if (pressureMode === 'unavailable')
+      mockPressureAvailable.mockResolvedValueOnce(false);
+    store.set(barometerObservationAtom, !!pressureMode);
     store.set(imuRecordingActiveAtom, recording);
     store.set(
       stationsAtom,
@@ -414,7 +441,52 @@ it.each([
         expect(new Set(step.mock.instances).size).toBe(2);
         return;
       }
+      if (pressureMode === 'unavailable')
+        expect(mockPressureListener).toBeUndefined();
+      if (pressureMode && pressureMode !== 'unavailable') {
+        await send('running', 37000);
+        const last = pressureMode === 'stale' ? 34 : 37;
+        for (let t = last - 15; t <= last; t++)
+          mockPressureListener?.({
+            timestamp: t,
+            pressure: pressureMode === 'steady' ? 1000 : 1000 + t / 20,
+          });
+        if (pressureMode === 'disable') {
+          act(() => store.set(barometerObservationAtom, false));
+          expect(mockPressureRemove).toHaveBeenCalled();
+          mockPressureListener?.({ timestamp: 37.4, pressure: 1004 });
+        }
+      }
       await send('stop', 37500);
+      if (pressureMode) {
+        expect(store.get(stationAtom)).toBe(stops[1]);
+        const applied = telemetry.mock.calls.find(
+          ([d]) => d.outcome === 'arrival-applied'
+        );
+        expect(applied?.[0].sensorMs).toBe(37500);
+        const stop = telemetry.mock.calls.find(
+          ([d]) => d.outcome === 'phase' && d.sensorMs === 37500
+        );
+        expect(applied?.[1]).toBe(stop?.[1]);
+        const evidence = applied?.[0].barometer;
+        if (pressureMode === 'disable') expect(evidence).toBeUndefined();
+        else {
+          expect(evidence?.status).toBe(
+            new Map([
+              ['steady', 'STABLE'],
+              ['variable', 'VARIABLE'],
+              ['stale', 'STALE'],
+              ['unavailable', 'MISSING'],
+            ]).get(pressureMode)
+          );
+          if (pressureMode === 'variable')
+            expect(evidence).toMatchObject({
+              sampleSensorMs: 37000,
+              pressureHpa: 1001.85,
+              rangeHpa: 0.75,
+            });
+        }
+      }
       if (!hasRoute) {
         expect(store.get(stationAtom)).toBe(stops[0]);
         expect(view.toJSON()).toBeNull();
