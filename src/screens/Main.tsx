@@ -12,7 +12,6 @@ import {
   Linking,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   useWindowDimensions,
   View,
@@ -30,7 +29,6 @@ import { EnabledImuArrival } from '~/components/DevImuArrival';
 import DevOverlay from '~/components/DevOverlay';
 import { FxTTS } from '~/components/FxTTS';
 import Header from '~/components/Header';
-import { ImuShadowPanel } from '~/components/ImuShadowPanel';
 import { SelectBoundModal } from '~/components/SelectBoundModal';
 import {
   IS_LIVE_UPDATE_ELIGIBLE_PLATFORM,
@@ -79,7 +77,6 @@ import { storage } from '~/lib/storage';
 import { getLineSymbolImage } from '~/lineSymbolImage';
 import { APP_THEME } from '~/models/Theme';
 import { portraitModeEnabledAtom } from '~/store/atoms/display';
-import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import lineState from '~/store/atoms/line';
 import { rideLogEnabledAtom } from '~/store/atoms/rideLog';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
@@ -281,7 +278,6 @@ const MainScreen: React.FC = () => {
   const bottomState = useAtomValue(bottomStateAtom);
   const setNavigationState = useSetAtom(navigationState);
   const setLineState = useSetAtom(lineState);
-  const shadowEnabled = useAtomValue(imuShadowEnabledAtom);
   const { devOverlayEnabled, untouchableModeEnabled } =
     useAtomValue(tuningState);
   const portraitModeEnabled = useAtomValue(portraitModeEnabledAtom);
@@ -846,33 +842,11 @@ const MainScreen: React.FC = () => {
     />
   );
 
-  // 本番では利用者が有効にした記録パネルだけを表示する。
-  const shadowPanel =
-    !isDevApp &&
-    shadowEnabled &&
-    !isClip() &&
-    (Platform.OS === 'ios' || Platform.OS === 'android') ? (
-      <ScrollView
-        key="imu-shadow-recorder"
-        style={{
-          display: pictureInPictureActive ? 'none' : 'flex',
-          position: 'absolute',
-          top: '10%',
-          right: 8,
-          width: '68%',
-          maxHeight: '80%',
-        }}
-      >
-        <ImuShadowPanel />
-      </ScrollView>
-    ) : null;
-
   if (pictureInPictureActive) {
     return (
       <>
         <MainScreenEffects />
         <AndroidPictureInPictureView />
-        {shadowPanel}
       </>
     );
   }
@@ -891,7 +865,6 @@ const MainScreen: React.FC = () => {
         <MainScreenEffects />
         <SquareMain onTransferPress={handleTransferPress} />
         {isDevApp && devOverlayEnabled && <DevOverlay unrotated />}
-        {shadowPanel}
         {selectBoundModal}
       </>
     );
@@ -910,7 +883,6 @@ const MainScreen: React.FC = () => {
         />
         {/* 回転ラッパーの外＝画面の向きのまま描画されるので unrotated を渡す */}
         {isDevApp && devOverlayEnabled && <DevOverlay unrotated />}
-        {shadowPanel}
         {selectBoundModal}
       </>
     );
@@ -924,7 +896,6 @@ const MainScreen: React.FC = () => {
           <Header />
           <LineBoard hasTerminus={hasTerminus} />
         </View>
-        {shadowPanel}
         {/* 回転しているビューの外に置いて正立させる(案A) */}
         <PortraitModePrompt />
       </>
@@ -951,7 +922,6 @@ const MainScreen: React.FC = () => {
 
         {/* 回転ラッパーの外に置いているので unrotated を渡す */}
         {isDevApp && devOverlayEnabled && <DevOverlay unrotated />}
-        {shadowPanel}
         {/* 回転しているビューの外に置いて正立させる(案A) */}
         <PortraitModePrompt />
       </>
@@ -978,7 +948,6 @@ const MainScreen: React.FC = () => {
 
         {isDevApp && devOverlayEnabled && <DevOverlay />}
       </View>
-      {shadowPanel}
 
       {/* 回転しているビューの外に置いて正立させる(案A) */}
       <PortraitModePrompt />
