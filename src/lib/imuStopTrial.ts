@@ -42,6 +42,7 @@ export type StopTrialObservation = {
   assistedPhase?: StopTrialPhase;
   pressureReleaseConfirmed?: boolean;
   comparisonChanged?: boolean;
+  resumedUnassisted?: boolean;
   pressureAssistEnabled?: boolean;
   barometer?: BarometerEvidence;
   brakeReleaseConfirmed?: boolean;
@@ -529,8 +530,11 @@ export class ImuStopTrial {
       fieldVeto,
       this.guidanceLeg
     );
-    const active = this.assisted ?? this.guardedRestart;
     const previousAssisted = this.assisted?.phase ?? guardedRestart;
+    const resumedUnassisted =
+      this.assisted != null && pressureWindow === undefined;
+    if (resumedUnassisted) this.assisted = null;
+    const active = this.assisted ?? this.guardedRestart;
     if (this.assisted) {
       active.step(
         sample,
@@ -559,14 +563,15 @@ export class ImuStopTrial {
       this.assisted.confirmStop(t);
     }
     const effectivePhase = (this.assisted ?? this.guardedRestart).phase;
-    const compare = pressureWindow !== undefined || this.assisted != null;
+    const compare = pressureWindow !== undefined;
     const comparisonChanged =
       compare &&
       (previousAssisted !== effectivePhase ||
         guardedRestart !== this.guardedRestart.phase);
     if (
       p == null &&
-      previousAssisted === (this.assisted ?? this.guardedRestart).phase &&
+      !resumedUnassisted &&
+      previousAssisted === effectivePhase &&
       baseline === this.baseline.phase &&
       magnetic === this.magnetic.phase &&
       guardedRestart === this.guardedRestart.phase
@@ -590,6 +595,7 @@ export class ImuStopTrial {
       magnetic: this.magnetic.phase,
       guardedRestart: this.guardedRestart.phase,
       ...(compare && { assistedPhase: effectivePhase }),
+      ...(resumedUnassisted && { resumedUnassisted: true }),
       ...(comparisonChanged && {
         comparisonChanged: true,
         pressureAssistEnabled: pressureWindow !== undefined,

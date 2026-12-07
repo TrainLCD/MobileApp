@@ -179,6 +179,13 @@ export const DevImuArrival = () => {
     phase: StopTrialPhase;
     firstDeparture: ReturnType<typeof observeDeparture> | null;
     telemetryStop: ImuTelemetryStop;
+    comparisonStop?: {
+      originId: number | null;
+      targetId: number | null;
+      etaSeconds: number | null;
+      departureMs: number | null;
+      telemetryStop: ImuTelemetryStop;
+    };
     pendingStopArrival: boolean;
     heldAtTarget: boolean;
     stopElapsedSeconds?: number;
@@ -355,10 +362,15 @@ export const DevImuArrival = () => {
       if (!shadowEnabled) return;
       const fix = store.get(locationAtom);
       const barometer = store.get(barometerWindowAtom);
+      const comparison =
+        outcome === 'classifier-comparison' ? ride.comparisonStop : undefined;
+      const departureMs = comparison
+        ? comparison.departureMs
+        : ride.firstDeparture?.sensorMs;
       const added = recordImuDecision(
         {
-          originId: origin.id ?? null,
-          targetId: target.id ?? null,
+          originId: comparison ? comparison.originId : (origin.id ?? null),
+          targetId: comparison ? comparison.targetId : (target.id ?? null),
           source: recording ? 'recording' : 'sensor',
           sensorMs,
           phase:
@@ -377,10 +389,9 @@ export const DevImuArrival = () => {
             }),
           ...(decision && { fixSpeedMps: decision.fixSpeedMps }),
           ...(decision?.holdReason && { holdReason: decision.holdReason }),
-          etaSeconds: leg.etaSeconds,
-          elapsedSeconds: ride.firstDeparture
-            ? (sensorMs - ride.firstDeparture.sensorMs) / 1000
-            : null,
+          etaSeconds: comparison ? comparison.etaSeconds : leg.etaSeconds,
+          elapsedSeconds:
+            departureMs != null ? (sensorMs - departureMs) / 1000 : null,
           observation: observation?.timeMs === sensorMs ? observation : null,
           magneticGuidance,
           fixAccuracy: decision
@@ -395,8 +406,10 @@ export const DevImuArrival = () => {
         ride.handoffHistory
       );
       if (added)
-        scheduleImuDecision(added, ride.telemetryStop, () =>
-          store.get(telemetryEnabledAtom)
+        scheduleImuDecision(
+          added,
+          comparison?.telemetryStop ?? ride.telemetryStop,
+          () => store.get(telemetryEnabledAtom)
         );
     };
     const applyArrival = (timeMs: number, distance = false) => {
@@ -421,15 +434,36 @@ export const DevImuArrival = () => {
     };
     const applyPhase = (phase: StopTrialPhase | null, timeMs: number) => {
       if (session.current !== ride) return;
-      if (observation?.comparisonChanged)
+      // A settings change is not a train restart. Discard a held assisted
+      // arrival before normal motion can retry it after the fix expires.
+      if (observation?.resumedUnassisted) {
+        ride.comparisonStop = undefined;
+        if (ride.phase === 'stop' && phase === 'running') {
+          ride.pendingStopArrival = false;
+          ride.heldAtTarget = false;
+          ride.phase = phase;
+          return;
+        }
+      }
+      // Select the stop identity before recording either classifier.
+      if (ride.phase === 'waiting' && phase === 'stop') ride.telemetryStop = {};
+      if (phase !== 'stop') ride.comparisonStop = undefined;
+      if (observation?.comparisonChanged) {
+        if (phase === 'stop' && !ride.comparisonStop) {
+          ride.comparisonStop = {
+            originId: origin.id ?? null,
+            targetId: target.id ?? null,
+            etaSeconds: leg.etaSeconds,
+            departureMs: ride.firstDeparture?.sensorMs ?? null,
+            telemetryStop: ride.telemetryStop,
+          };
+        }
         record('classifier-comparison', timeMs);
+      }
       // Retry an eligible stop while waiting for a fresh GPS fix to expire.
       if (phase === ride.phase && phase !== 'stop') return;
       const previousPhase = ride.phase;
       ride.phase = phase ?? 'waiting';
-      // A distance-based arrival can already be held on this run before the classifier stops.
-      if (previousPhase === 'waiting' && ride.phase === 'stop')
-        ride.telemetryStop = {};
       if (previousPhase !== ride.phase) record('phase', timeMs);
       if (phase === 'running') {
         if (
@@ -672,6 +706,7 @@ export const DevImuArrival = () => {
             ) {
               ride.trial = new Trial();
               ride.phase = 'waiting';
+              ride.comparisonStop = undefined;
               record('gap-reset', sample.timeMs);
               ride.pendingStopArrival = false;
               ride.firstDeparture = null;

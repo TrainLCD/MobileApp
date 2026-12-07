@@ -1473,7 +1473,14 @@ it('advances on magnetic-guided motion after a signal stop and restart without a
   }
 });
 
-it.each(['enabled', 'disabled', 'stale', 'variable', 'no-brake'])(
+it.each([
+  'enabled',
+  'disabled',
+  'stale',
+  'variable',
+  'no-brake',
+  'disable-held',
+])(
   'compares pressure-assisted and unassisted decisions through the normal ride (%s)',
   async (scenario) => {
     const stops = [801, 802, 803].map((id) =>
@@ -1548,7 +1555,40 @@ it.each(['enabled', 'disabled', 'stale', 'variable', 'no-brake'])(
       if (scenario === 'disabled') expect(mockPressureListener).toBeDefined();
       await feed(0, 399);
       expect(store.get(stationAtom)).toBe(stops[0]);
-      await feed(400, 500);
+      if (scenario === 'disable-held') {
+        act(() =>
+          store.set(locationAtom, {
+            timestamp: Date.now(),
+            coords: {
+              latitude: stops[1].latitude ?? 35,
+              longitude: stops[1].longitude ?? 139,
+              altitude: null,
+              altitudeAccuracy: null,
+              heading: null,
+              accuracy: 30,
+              speed: 0,
+            },
+          } as LocationObject)
+        );
+      }
+      // Allow the station update to install the following leg before the next native sample.
+      for (let tick = 400; tick <= 500; tick += 5)
+        await feed(tick, Math.min(tick + 4, 500));
+      if (scenario === 'disable-held') {
+        expect(
+          emitted.mock.calls.some(([d]) => d.outcome === 'arrival-held')
+        ).toBe(true);
+        act(() => {
+          store.set(barometerObservationAtom, false);
+          store.set(locationAtom, null);
+        });
+        await feed(501, 545);
+        expect(store.get(stationAtom)).toBe(stops[0]);
+        expect(
+          emitted.mock.calls.some(([d]) => d.outcome === 'arrival-applied')
+        ).toBe(false);
+        return;
+      }
       if (scenario !== 'enabled') {
         expect(store.get(stationAtom)).toBe(stops[0]);
         return;
@@ -1578,7 +1618,20 @@ it.each(['enabled', 'disabled', 'stale', 'variable', 'no-brake'])(
       expect(
         assisted.sensorMs - assisted.barometer.sampleSensorMs
       ).toBeLessThan(1000);
-      await feed(501, 650);
+      score.replaceValue([[[1]]]);
+      await feed(501, 525);
+      const caughtUp = emitted.mock.calls.find(
+        ([d]) =>
+          d.outcome === 'classifier-comparison' &&
+          d.sensorMs > 50000 &&
+          d.observation?.guardedRestart === 'stop'
+      );
+      expect(caughtUp?.[0]).toMatchObject({ originId: 801, targetId: 802 });
+      expect(caughtUp?.[1]).toBe(
+        emitted.mock.calls.find(([d]) => d === assisted)?.[1]
+      );
+      score.replaceValue([[[0.56]]]);
+      await feed(526, 650);
       expect(store.get(stationAtom)).toBe(stops[1]);
       expect(store.get(displayArrivedAtom)).toBe(false);
       await feed(651, 950);
