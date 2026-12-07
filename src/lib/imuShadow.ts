@@ -319,6 +319,8 @@ export const MAX_ROTATION_DEG_PER_SECOND = 15;
 export const MAX_HORIZONTAL_ACCEL = 2.5;
 export const DEPARTURE_ACCEL = 0.3;
 export const DEPARTURE_SECONDS = 1;
+const MAX_HANDLING_MS = 500;
+const MAX_HANDLING_ROTATION_DEG = 15;
 const STOP_SECONDS = 2;
 const ETA_UPDATE_SECONDS = 10;
 
@@ -352,6 +354,8 @@ export class ImuShadowEstimator {
   private p00 = 4;
   private p01 = 0;
   private p11 = 0.04;
+  private handlingMs = 0;
+  private handlingRotationDeg = 0;
   private stoppedSeconds = 0;
   private sawBraking = false;
   private sawMovement = false;
@@ -406,6 +410,7 @@ export class ImuShadowEstimator {
       sigmaM,
       elapsedSeconds,
       arrivalCandidate:
+        this.handlingMs === 0 &&
         this.phase === 'stopped' &&
         this.sawMovement &&
         this.sawBraking &&
@@ -483,18 +488,15 @@ export class ImuShadowEstimator {
     if (!a || rotation == null || !Number.isFinite(rotation)) {
       return this.invalidate('missing-motion');
     }
-    if (
+    const deviceMotion =
       rotation > MAX_ROTATION_DEG_PER_SECOND ||
-      magnitude(a) > MAX_HORIZONTAL_ACCEL
-    ) {
-      if (this.axis == null) {
+      magnitude(a) > MAX_HORIZONTAL_ACCEL;
+    if (this.axis == null) {
+      if (deviceMotion) {
         this.calibration = { x: 0, y: 0, z: 0 };
         this.calibrationSeconds = 0;
         return this.snapshot();
       }
-      return this.invalidate('device-motion');
-    }
-    if (this.axis == null) {
       const norm = magnitude(a);
       // Only a sustained, consistently directed departure acceleration defines the sign.
       if (
@@ -522,10 +524,27 @@ export class ImuShadowEstimator {
       return this.snapshot();
     }
     const longitudinal = dot(a, this.axis);
-    // Lateral movement or a change in phone orientation destroys the calibrated axis.
-    if (magnitude(add(a, scale(this.axis, -longitudinal))) > 1.5) {
-      return this.invalidate('transverse-motion');
+    // Ignore brief disturbances during integration, but retire the axis
+    // after sustained handling or a substantial turn.
+    if (
+      deviceMotion ||
+      magnitude(add(a, scale(this.axis, -longitudinal))) > 1.5
+    ) {
+      this.handlingMs += sample.timeMs - previous;
+      this.handlingRotationDeg += rotation * dt;
+      this.stoppedSeconds = 0;
+      if (
+        this.handlingMs >= MAX_HANDLING_MS ||
+        this.handlingRotationDeg >= MAX_HANDLING_ROTATION_DEG
+      ) {
+        return this.invalidate(
+          deviceMotion ? 'device-motion' : 'transverse-motion'
+        );
+      }
+      return this.snapshot();
     }
+    this.handlingMs = 0;
+    this.handlingRotationDeg = 0;
     this.filteredAccel +=
       (longitudinal - this.filteredAccel) * (1 - Math.exp(-dt / 0.35));
     const accel = Math.abs(this.filteredAccel) < 0.04 ? 0 : this.filteredAccel;

@@ -359,9 +359,9 @@ it.each([
       expect(store.get(stationAtom)).toBe(stops[0]);
       expect(view.toJSON()).toBeNull();
       if (earlyFix) {
-        stops.forEach((station, i) =>
-          Object.assign(station, { latitude: 35 + i / 100, longitude: 139 })
-        );
+        stops.forEach((station, i) => {
+          Object.assign(station, { latitude: 35 + i / 100, longitude: 139 });
+        });
         const now = Date.now() + 10;
         jest.spyOn(Date, 'now').mockReturnValue(now);
         const precise = {

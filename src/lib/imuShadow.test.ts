@@ -242,12 +242,50 @@ describe('IMU shadow estimator', () => {
     ]);
     expect(estimate.phase).toBe('waiting');
   });
-  test('phone rotation invalidates the estimate', () => {
+  test('sustained phone rotation invalidates the estimate', () => {
     const estimator = new ImuShadowEstimator(leg(400));
     run(estimator, [[2, 0.9]]);
-    const estimate = estimator.step(sample(2100, 0, 30));
+    for (const t of [2100, 2200, 2300, 2400]) {
+      expect(estimator.step(sample(t, 0, 20)).phase).not.toBe('invalid');
+    }
+    const estimate = estimator.step(sample(2500, 0, 20));
     expect(estimate.reason).toBe('device-motion');
     expect(estimate.arrivalCandidate).toBe(false);
+  });
+  test('brief handling skips disturbed motion and resumes from the next sample', () => {
+    const estimator = new ImuShadowEstimator(leg(400));
+    const previous = run(estimator, [[2, 0.9]]);
+    expect(estimator.step(sample(2100, 5, 30))).toMatchObject({
+      distanceM: previous.distanceM,
+      speedMps: previous.speedMps,
+      arrivalCandidate: false,
+    });
+    expect(estimator.step(sample(2200)).distanceM).toBeGreaterThan(
+      previous.distanceM
+    );
+    expect(estimator.step(sample(2300, 0, 160)).reason).toBe('device-motion');
+  });
+  test('handling interrupts an existing candidate until a full quiet window returns', () => {
+    const estimator = new ImuShadowEstimator(leg(300));
+    expect(
+      run(estimator, [
+        [10, 1],
+        [20, 0],
+        [10, -1],
+        [5, 0],
+      ]).arrivalCandidate
+    ).toBe(true);
+    expect(estimator.step(sample(45_100, 0, 20)).arrivalCandidate).toBe(false);
+    for (let t = 45_200; t < 47_100; t += 100) {
+      expect(estimator.step(sample(t)).arrivalCandidate).toBe(false);
+    }
+    expect(estimator.step(sample(47_100)).arrivalCandidate).toBe(true);
+  });
+  test('a native sample gap during handling still invalidates the leg', () => {
+    const estimator = new ImuShadowEstimator(leg(400));
+    run(estimator, [[2, 0.9]]);
+    estimator.step(sample(2100, 0, 30));
+    expect(estimator.step(sample(2601)).reason).toBe('sample-gap');
   });
   test('missing distance cannot create an arrival candidate', () => {
     const estimate = run(new ImuShadowEstimator(leg(null)), [
