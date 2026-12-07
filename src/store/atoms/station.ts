@@ -191,6 +191,7 @@ const displayDepartureAtom = atom<
   | (ImuLegContext & {
       etaDeparture?: ImuEtaDeparture;
       etaApproaching: boolean;
+      unresolvedRestart?: { observedAtMs: number; elapsedSeconds: number };
       ambiguousStopAt?: number;
       leg: Leg;
       correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
@@ -246,6 +247,21 @@ export const imuEtaTargetAtom = atom((get) => {
   const departure = get(activeImuDepartureAtom);
   return departure?.etaDeparture ? departure.target : null;
 });
+
+// The train restarted after spending the arrival window at an unidentified
+// stop. The original ETA alone can no longer locate it on this leg.
+export const recordUnresolvedImuRestartAtom = atom(
+  null,
+  (get, set, elapsedSeconds: number) => {
+    const departure = get(activeImuDepartureAtom);
+    if (departure?.etaDeparture)
+      set(displayDepartureAtom, {
+        ...departure,
+        etaApproaching: false,
+        unresolvedRestart: { observedAtMs: Date.now(), elapsedSeconds },
+      });
+  }
+);
 
 // Ignore a callback queued for a previous stop, direction or visit.
 export const markImuEtaApproachAtom = atom(
@@ -360,6 +376,7 @@ export const showImuDepartureAtom = atom(
       etaRoute,
       etaApproaching: previous?.etaApproaching ?? false,
       ambiguousStopAt: previous?.ambiguousStopAt,
+      unresolvedRestart: previous?.unresolvedRestart,
       target,
       origin,
       bound,

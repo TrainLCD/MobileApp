@@ -8,7 +8,7 @@ import {
   ARRIVED_MIN_THRESHOLD,
   BAD_ACCURACY_THRESHOLD,
 } from '~/constants/threshold';
-import { nextScheduledVisit } from '~/lib/imuShadow';
+import { hasReachedImuArrivalTime, nextScheduledVisit } from '~/lib/imuShadow';
 import { getAccuracyBonus } from '~/utils/accuracyBonus';
 import { getIsHoliday } from '~/utils/isHoliday';
 import { freshRailSpeed, MAX_STOP_SPEED_MPS } from '~/utils/railStopSpeed';
@@ -254,9 +254,22 @@ const couldHaveMissedTarget = (
   const following = timings[nextIndex]?.cumulativeMinutes;
   if (target == null || following == null || following <= target) return false;
   const followingEta = leg.etaSeconds + (following - target) * 60;
+  const restart = departure.unresolvedRestart;
+  const targetDeparture = timings[targetIndex]?.departureCumulativeMinutes;
+  // The rejected stop may have been the scheduled target. In that case
+  // the following train run starts at the observed restart, excluding dwell.
+  const followingRunPossible =
+    restart != null &&
+    targetDeparture != null &&
+    following > targetDeparture &&
+    hasReachedImuArrivalTime(
+      (following - targetDeparture) * 60,
+      elapsedSeconds - restart.elapsedSeconds
+    );
   if (
+    !followingRunPossible &&
     Math.abs(elapsedSeconds - leg.etaSeconds) <
-    Math.abs(elapsedSeconds - followingEta)
+      Math.abs(elapsedSeconds - followingEta)
   )
     return false;
   const station = service.stationAt(nextIndex);
@@ -265,7 +278,7 @@ const couldHaveMissedTarget = (
     !station ||
     station.latitude == null ||
     station.longitude == null ||
-    fix.timestamp <= etaDeparture.observedAtMs ||
+    fix.timestamp <= (restart?.observedAtMs ?? etaDeparture.observedAtMs) ||
     fix.timestamp > now ||
     now - fix.timestamp > LOCATION_TIME_INTERVAL ||
     fix.coords.accuracy == null ||

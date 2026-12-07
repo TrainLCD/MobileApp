@@ -908,6 +908,36 @@ describe('Canary ETA for a single rail leg', () => {
     return { store, send, fix };
   };
 
+  it('withdraws the elapsed-time approach when a rejected stop spans the arrival window', () => {
+    const { store, send } = start();
+    send('running', 1000);
+    advance(59000);
+    send('stop', 60000);
+    advance(30000);
+    expect(store.get(displayApproachingAtom)).toBe(true);
+    send('running', 90000);
+    advance(120000);
+    expect(store.get(displayApproachingAtom)).toBe(false);
+    expect(store.get(stationAtom)).toBe(origin);
+    expect(store.get(activeImuDepartureAtom)?.target).toBe(target);
+  });
+
+  it.each([
+    { nextStop: 150000, ambiguous: false },
+    { nextStop: 162000, ambiguous: true },
+  ])(
+    'compares a new stop with the run from an unresolved restart ($nextStop)',
+    ({ nextStop, ambiguous }) => {
+      const { store, send } = start();
+      send('running', 1000);
+      send('stop', 60000);
+      send('running', 90000);
+      send('stop', nextStop);
+      expect(store.get(ambiguousImuStopAtom)).toBe(ambiguous);
+      expect(store.get(stationAtom)).toBe(ambiguous ? origin : target);
+    }
+  );
+
   const startLastFourStops = () => {
     const route = ['練馬', '豊島園', '練馬春日町', '光が丘'].map((name, i) =>
       createStation(i + 1, {
