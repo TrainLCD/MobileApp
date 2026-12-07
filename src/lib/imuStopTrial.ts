@@ -1,4 +1,5 @@
 import forest from '../../assets/imu/stop-forest.json';
+import type { BarometerEvidence, BarometerWindow } from './barometerWindow';
 import {
   DEPARTURE_ACCEL,
   DEPARTURE_SECONDS,
@@ -37,6 +38,13 @@ export type StopTrialObservation = {
   stopProbability: number | null;
   magneticSd: number | null;
   vetoEvidence: boolean;
+  // guardedRestart remains the synchronized classifier without pressure.
+  assistedPhase?: StopTrialPhase;
+  pressureReleaseConfirmed?: boolean;
+  comparisonChanged?: boolean;
+  resumedUnassisted?: boolean;
+  pressureAssistEnabled?: boolean;
+  barometer?: BarometerEvidence;
   brakeReleaseConfirmed?: boolean;
   guardedMagneticVeto?: boolean | null;
 };
@@ -173,6 +181,7 @@ function meanHorizontal(frames: Frame[]) {
 // it only after an opposing acceleration and a diminishing forward response.
 // Without a calibrated departure or after a gap the forest keeps its own gate.
 class BrakeReleaseEvidence {
+  pressureEligible = false;
   private brakeMs = Number.NEGATIVE_INFINITY;
   private releaseMs: number | null = null;
   private peak = 0;
@@ -191,6 +200,7 @@ class BrakeReleaseEvidence {
     veto: boolean | null,
     overdue: boolean
   ) {
+    this.pressureEligible = false;
     const recent = frames.filter((frame) => frame.seconds >= t / 1000 - 2);
     const sameTilt =
       up.reduce((sum, value, i) => sum + value * this.up[i], 0) >= 0.85;
@@ -225,6 +235,10 @@ class BrakeReleaseEvidence {
     this.peak = Math.max(this.peak, along);
     if (probability >= STOP_PROBABILITY) this.highScoreMs = t;
     if (t - this.releaseMs < 2000 || this.peak < DEPARTURE_ACCEL) return false;
+    // Stable pressure can corroborate a diminishing brake release at the
+    // existing majority-vote floor even when there was no recent score peak.
+    this.pressureEligible =
+      along < DEPARTURE_ACCEL && along < this.peak && probability >= 0.5;
     if (
       along < DEPARTURE_ACCEL &&
       t - this.highScoreMs <= 1000 &&
@@ -354,7 +368,11 @@ class ConfirmedStop {
     return true;
   }
 
-  private confirmStop(t: number) {
+  get pressureEligible() {
+    return this.phase === 'running' && this.brakeRelease?.pressureEligible;
+  }
+
+  confirmStop(t: number) {
     this.phase = 'stop';
     this.highScoreSince = null;
     this.previousVeto = false;
@@ -372,7 +390,23 @@ export class ImuStopTrial {
   private nextScoreSeconds = Number.NEGATIVE_INFINITY;
   private baseline = new ConfirmedStop();
   private magnetic = new ConfirmedStop();
-  private guardedRestart = new ConfirmedStop(true);
+  private readonly guardedRestart = new ConfirmedStop(true);
+  // Both trajectories share state until pressure first changes a decision.
+  private assisted: ConfirmedStop | null = null;
+  // Guidance may have advanced to a station that the reference never detected.
+  // Retain that accepted trajectory as the fallback for subsequent live legs.
+  private committedGuidance: ConfirmedStop | null = null;
+
+  private get liveDetector() {
+    return this.assisted ?? this.committedGuidance ?? this.guardedRestart;
+  }
+
+  markArrivalApplied() {
+    if (this.assisted?.phase === 'stop') {
+      this.committedGuidance = this.assisted;
+      this.assisted = null;
+    }
+  }
 
   constructor(
     private readonly diagnose?: (entry: StopScoreDiagnostic) => void
@@ -398,7 +432,8 @@ export class ImuStopTrial {
   step(
     sample: MotionSample,
     useMagneticGuidance = false,
-    diagnose = this.diagnose
+    diagnose = this.diagnose,
+    pressureWindow?: BarometerWindow | null
   ): StopTrialObservation | null {
     const t = sample.timeMs;
     if (!Number.isFinite(t) || (this.previous && t <= this.previous.timeMs))
@@ -489,6 +524,10 @@ export class ImuStopTrial {
     }
     const baseline = this.baseline.phase;
     const magnetic = this.magnetic.phase;
+    const previousAssisted = this.liveDetector.phase;
+    const resumedUnassisted =
+      this.assisted != null && pressureWindow === undefined;
+    if (resumedUnassisted) this.assisted = null;
     const guardedRestart = this.guardedRestart.phase;
     this.baseline.step(sample, p, false, gapMs);
     this.magnetic.step(sample, p, veto, gapMs);
@@ -509,8 +548,44 @@ export class ImuStopTrial {
       fieldVeto,
       this.guidanceLeg
     );
+    for (const detector of [this.committedGuidance, this.assisted]) {
+      if (!detector) continue;
+      detector.step(
+        sample,
+        p,
+        fieldVeto,
+        gapMs,
+        up,
+        useMagneticGuidance && quietField
+      );
+      detector.confirmBrakeRelease(
+        this.frames,
+        t,
+        p,
+        up,
+        fieldVeto,
+        this.guidanceLeg
+      );
+    }
+    const candidatePressure =
+      p != null && this.liveDetector.pressureEligible
+        ? pressureWindow?.evidence(t)
+        : undefined;
+    const pressureConfirmed = candidatePressure?.status === 'STABLE';
+    if (pressureConfirmed) {
+      this.assisted ??= new ConfirmedStop(true);
+      this.assisted.confirmStop(t);
+    }
+    const effectivePhase = this.liveDetector.phase;
+    const compare = pressureWindow !== undefined;
+    const comparisonChanged =
+      compare &&
+      (previousAssisted !== effectivePhase ||
+        guardedRestart !== this.guardedRestart.phase);
     if (
       p == null &&
+      !resumedUnassisted &&
+      previousAssisted === effectivePhase &&
       baseline === this.baseline.phase &&
       magnetic === this.magnetic.phase &&
       guardedRestart === this.guardedRestart.phase
@@ -533,6 +608,16 @@ export class ImuStopTrial {
       baseline: this.baseline.phase,
       magnetic: this.magnetic.phase,
       guardedRestart: this.guardedRestart.phase,
+      ...((compare || this.committedGuidance) && {
+        assistedPhase: effectivePhase,
+      }),
+      ...(resumedUnassisted && { resumedUnassisted: true }),
+      ...(comparisonChanged && {
+        comparisonChanged: true,
+        pressureAssistEnabled: pressureWindow !== undefined,
+        barometer: candidatePressure ?? pressureWindow?.evidence(t),
+      }),
+      ...(pressureConfirmed && { pressureReleaseConfirmed: true }),
       stopProbability: p,
       magneticSd,
       vetoEvidence: veto,

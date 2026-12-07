@@ -30,6 +30,13 @@ export const barometerObservationAtom = atomWithLazy(
   () => storage.getString(STORAGE_KEYS.IMU_BAROMETER_OBSERVATION) === 'true'
 );
 
+// Telemetry also opens a pressure window for users who only share observations.
+export const ridePressureAssistAtom = atom((get) =>
+  get(imuShadowEnabledAtom) && get(barometerObservationAtom)
+    ? get(barometerWindowAtom)
+    : undefined
+);
+
 export const magneticGuidancePreferenceAtom = atomWithLazy(
   () => storage.getString(STORAGE_KEYS.IMU_MAGNETIC_GUIDANCE) === 'true'
 );
@@ -57,5 +64,6 @@ export const recordedGuidanceLegAtom = atom<Leg | undefined>(undefined);
 export const recordedRidePhaseAtom = atom<{
   phase: StopTrialPhase;
   observation?: StopTrialObservation;
+  trial?: ImuStopTrial;
   timeMs: number;
 } | null>(null);

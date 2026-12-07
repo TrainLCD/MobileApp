@@ -156,11 +156,11 @@ export const playAudio = (options: {
 
   // didJustFinishが届かないままプレイヤーが停止した場合の検知
   // （ネイティブエラー・音声フォーカス喪失・バックグラウンド遷移など）
+  // playing が true のまま止まることもあるため、実際の位置変化で進行を判定する。
   const watchdog = setInterval(() => {
     try {
-      const playing = player.playing;
       const currentTime = player.currentTime;
-      if (playing || currentTime !== lastCurrentTime) {
+      if (Number.isFinite(currentTime) && currentTime !== lastCurrentTime) {
         lastCurrentTime = currentTime;
         stalledTicks = 0;
         return;
