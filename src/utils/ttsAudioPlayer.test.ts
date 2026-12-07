@@ -232,7 +232,7 @@ describe('playAudio', () => {
     warnSpy.mockRestore();
   });
 
-  it('playing=true の間はストール扱いしない', () => {
+  it('playing=true でも位置が固定され続けたら一度だけ打ち切る', () => {
     const mock = createMockPlayer({ playing: true });
     mockCreateAudioPlayer.mockReturnValue(mock.player);
 
@@ -242,7 +242,7 @@ describe('playAudio', () => {
 
     jest.advanceTimersByTime(STALL_TIMEOUT_MS * 3);
 
-    expect(onError).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
     expect(onFinish).not.toHaveBeenCalled();
   });
 
@@ -455,7 +455,7 @@ describe('playAudio', () => {
 
   it('プレイヤーのプロパティ参照が例外を投げた場合は onError で復帰する', () => {
     const mock = createMockPlayer();
-    Object.defineProperty(mock.player, 'playing', {
+    Object.defineProperty(mock.player, 'currentTime', {
       get: () => {
         throw new Error('player released');
       },
