@@ -233,12 +233,23 @@ export const ambiguousImuStopAtom = atom(
   (get) => get(activeImuDepartureAtom)?.ambiguousStopAt != null
 );
 
+// 停車場所が未確定でも、発車時に案内していたダイヤ上の次駅は分かる。
+export const heldImuNextStationAtom = atom((get) =>
+  get(ambiguousImuStopAtom) ? get(activeImuDepartureAtom)?.target : undefined
+);
+
 export const holdAmbiguousStopAtom = atom(
   null,
   (get, set, observedAt: number) => {
     const departure = get(activeImuDepartureAtom);
     if (departure && departure.ambiguousStopAt == null) {
       set(displayDepartureAtom, { ...departure, ambiguousStopAt: observedAt });
+      // 接近を取り消すときは、表示中の言語のまま次駅案内に戻す。
+      set(
+        headerStateAtom,
+        (state) =>
+          state.replace(/^(ARRIVING|CURRENT)/, 'NEXT') as HeaderTransitionState
+      );
     }
   }
 );

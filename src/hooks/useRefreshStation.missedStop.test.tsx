@@ -1,13 +1,18 @@
-import { act, renderHook } from '@testing-library/react-native';
+import { act, render, renderHook } from '@testing-library/react-native';
 import type { LocationObject } from 'expo-location';
 import { createStore, Provider } from 'jotai';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { StopCondition, TransportType } from '~/@types/graphql';
+import Header from '~/components/Header';
 import * as remoteConfig from '~/lib/remoteConfig';
+import { APP_THEME } from '~/models/Theme';
 import { store as appStore } from '~/store';
 import { etaAnchorAtom, etaStopsAtom } from '~/store/atoms/etaFallback';
 import { applyImuArrivalWithReasonAtom } from '~/store/atoms/imuArrival';
 import { locationAtom, setLocation } from '~/store/atoms/location';
 import {
+  enabledLanguagesAtom,
+  firstStopAtom,
   headerStateAtom,
   stationForHeaderAtom,
 } from '~/store/atoms/navigation';
@@ -26,13 +31,26 @@ import {
   stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
+import { themePreferenceAtom } from '~/store/atoms/theme';
+import tuningState from '~/store/atoms/tuning';
+import { setI18nConfig } from '~/translation';
 import { getTimetableService } from '~/utils/isPass';
-import { createStation } from '~/utils/test/factories';
+import { createStation, createStationNumber } from '~/utils/test/factories';
 import { useDisplayNextStation } from './useDisplayNextStation';
 import { useEtaAnchor } from './useEtaAnchor';
 import { useRefreshStation } from './useRefreshStation';
 import { useStoppingState } from './useStoppingState';
 import { useTransitionHeaderState } from './useTransitionHeaderState';
+
+jest.mock('~/hooks', () => ({
+  ...jest.requireActual('./useHeaderCommonData'),
+  ...jest.requireActual('./useNumbering'),
+  ...jest.requireActual('./useLandscapeWindowDimensions'),
+  ...jest.requireActual('./useLowPowerLayout'),
+  ...jest.requireActual('./useTransferLines'),
+  ...jest.requireActual('./useEstimatedMinutesByStationId'),
+  useEstimateArrivalTimes: () => ({ route: null }),
+}));
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -44,6 +62,7 @@ afterEach(() => {
 const setup = ({
   missedLatitude = 35.00635,
   missedHolidayStop = false,
+  extraRouteStation = false,
   departureAgeMs = 300_000,
   junction = false,
   transferWalk = false,
@@ -69,6 +88,8 @@ const setup = ({
   const stop = (id: number, latitude: number) =>
     createStation(id, {
       latitude,
+      name: `駅${id}`,
+      stationNumbers: [createStationNumber('T', `T${id}`)],
       longitude: 139,
       line: { id: loop ? 11302 : 1, transportType: TransportType.Rail },
     });
@@ -158,6 +179,9 @@ const setup = ({
   if (loop) timetable.unshift(...timetable.splice(-1));
   const direction = loop ? 'INBOUND' : 'OUTBOUND';
   const stations = timetable.map(({ station }) => station).reverse();
+  // 路線の駅一覧にはあるが、乗車中の列車のダイヤにはない駅。
+  if (extraRouteStation)
+    stations.splice(stations.length - 1, 0, stop(99, 35.016));
   const stops = timetable
     .filter(({ station }) => passInTimetable || station.id !== 38)
     .map(({ station, seconds }) => ({
@@ -257,6 +281,57 @@ const setup = ({
     shinEgota,
   };
 };
+
+it.each([APP_THEME.LED, APP_THEME.LOW_POWER])(
+  '%sでは駅名保留中も通常の次駅案内を続け、新しい測位で到着案内に戻る',
+  (theme) => {
+    setI18nConfig();
+    const { store, receive, kasugacho, toshimaen, nerima } = setup({
+      extraRouteStation: true,
+    });
+    act(() => {
+      store.set(themePreferenceAtom, theme);
+      store.set(tuningState, (previous) => ({
+        ...previous,
+        devOverlayEnabled: false,
+      }));
+      store.set(firstStopAtom, false);
+      store.set(enabledLanguagesAtom, ['EN']);
+      store.set(headerStateAtom, 'ARRIVING_EN');
+    });
+    const screen = render(
+      <Provider store={store}>
+        <SafeAreaInsetsContext.Provider
+          value={{ top: 0, right: 0, bottom: 0, left: 0 }}
+        >
+          <Header />
+        </SafeAreaInsetsContext.Provider>
+      </Provider>
+    );
+    expect(screen.getAllByText('Soon').length).toBeGreaterThan(0);
+    const departure = store.get(activeImuDepartureAtom);
+    if (!departure) throw new Error('Missing departure');
+    act(() => {
+      store.set(applyImuArrivalWithReasonAtom, departure, 222);
+    });
+    expect(store.get(ambiguousImuStopAtom)).toBe(true);
+    expect(store.get(stationAtom)).toBe(kasugacho);
+    expect(screen.queryByText('Soon')).toBeNull();
+    expect(screen.queryByText(/停車駅を確認中|Waiting to identify/)).toBeNull();
+    expect(screen.getByText('Next')).toBeTruthy();
+    expect(screen.getByText(`Station${toshimaen.id}`)).toHaveStyle({
+      color: theme === APP_THEME.LED ? 'orange' : '#FFFFFF',
+    });
+    expect(
+      screen.getByText(theme === APP_THEME.LED ? '(T36)' : 'T36')
+    ).toBeTruthy();
+    receive(Number(nerima.latitude), 12, Date.now() + 1000);
+    expect(store.get(ambiguousImuStopAtom)).toBe(false);
+    expect(store.get(headerStateAtom)).toBe('CURRENT_EN');
+    expect(screen.getByText(`Station${nerima.id}`)).toBeTruthy();
+    expect(screen.queryByText('Next')).toBeNull();
+  }
+);
 
 it('駅名を保留し、停車前の後着測位を無視して新しい測位で復帰する', () => {
   const { store, result, receive, nerima, kasugacho } = setup();

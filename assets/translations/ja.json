@@ -1,5 +1,4 @@
 {
-  "pendingStationIdentification": "停車駅を確認中",
   "specifyStation": "駅を指定する",
   "errorTitle": "エラー",
   "failedToFetchStation": "駅情報の取得に失敗しました。",
