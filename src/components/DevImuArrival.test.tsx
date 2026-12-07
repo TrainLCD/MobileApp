@@ -46,9 +46,11 @@ import stationState, {
   stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
+import tuningState from '~/store/atoms/tuning';
 import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
 import * as imuTelemetry from '~/utils/imuDecisionTelemetry';
 import * as appVariant from '~/utils/isDevApp';
+import * as telemetryConfig from '~/utils/telemetryConfig';
 import { createStation, createStationNumber } from '~/utils/test/factories';
 import { EnabledImuArrival } from './DevImuArrival';
 
@@ -1470,3 +1472,124 @@ it('advances on magnetic-guided motion after a signal stop and restart without a
     mockRoute = oldRoute;
   }
 });
+
+it.each(['enabled', 'disabled', 'stale', 'variable', 'no-brake'])(
+  'compares pressure-assisted and unassisted decisions through the normal ride (%s)',
+  async (scenario) => {
+    const stops = [801, 802, 803].map((id) =>
+      createStation(id, {
+        groupId: id,
+        line: { id: 73, transportType: TransportType.Rail },
+      })
+    );
+    const priorRoute = mockRoute;
+    mockRoute = {
+      stops: stops.map((s, i) => ({
+        stationId: s.id,
+        stationGroupId: s.groupId,
+        stopsHere: true,
+        cumulativeMinutes: i,
+        departureCumulativeMinutes: i,
+      })),
+    };
+    mockNextByOrigin = new Map([
+      [801, stops[1]],
+      [802, stops[2]],
+    ]);
+    const store = createStore();
+    store.set(imuShadowEnabledAtom, true);
+    store.set(barometerObservationAtom, scenario !== 'disabled');
+    // Consent to upload pressure can keep the native window open with assistance off.
+    jest.replaceProperty(telemetryConfig, 'isTelemetryEnabledByBuild', true);
+    store.set(tuningState, (prev) => ({
+      ...prev,
+      telemetryEnabled: scenario === 'disabled',
+    }));
+    store.set(stationsAtom, stops);
+    store.set(stationAtom, stops[0]);
+    store.set(selectedDirectionAtom, 'INBOUND');
+    store.set(selectedBoundAtom, stops[2]);
+    const model = jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/stop-forest.json'
+    );
+    const score = jest.replaceProperty(model, 'trees', [[[0.56]]]);
+    const previous = AppState.currentState;
+    AppState.currentState = 'active';
+    const emitted = jest.spyOn(imuTelemetry, 'scheduleImuDecision');
+    const view = render(
+      <Provider store={store}>
+        <EnabledImuArrival />
+      </Provider>
+    );
+    const feed = async (first: number, last: number) => {
+      await act(async () => {
+        for (let i = first; i <= last; i++) {
+          const timestamp = i / 10;
+          if (i % 10 === 0 && (scenario !== 'stale' || i <= 390))
+            mockPressureListener?.({
+              timestamp,
+              pressure: scenario === 'variable' ? 1000 + i / 100 : 1000,
+            });
+          let x = 0;
+          if ((i >= 10 && i < 35) || (i >= 550 && i < 580)) x = 0.6;
+          if (i >= 290 && i < 340 && scenario !== 'no-brake') x = -0.6;
+          if (i >= 400 && i < 425) x = 0.45;
+          if (i >= 425 && i < 475) x = 0.25;
+          mockListener?.({
+            acceleration: { x, y: 0, z: 0, timestamp },
+            accelerationIncludingGravity: { x, y: 0, z: 9.81, timestamp },
+            rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp },
+          } as DeviceMotionMeasurement);
+        }
+      });
+    };
+    try {
+      await act(async () => {});
+      if (scenario === 'disabled') expect(mockPressureListener).toBeDefined();
+      await feed(0, 399);
+      expect(store.get(stationAtom)).toBe(stops[0]);
+      await feed(400, 500);
+      if (scenario !== 'enabled') {
+        expect(store.get(stationAtom)).toBe(stops[0]);
+        return;
+      }
+      expect(store.get(stationAtom)).toBe(stops[1]);
+      const events = emitted.mock.calls.map(([d]) => d);
+      expect(
+        events.filter((d) => d.outcome === 'arrival-applied')
+      ).toHaveLength(1);
+      const assisted = events.find(
+        (d) =>
+          d.outcome === 'classifier-comparison' &&
+          d.observation?.pressureReleaseConfirmed
+      );
+      expect(assisted).toMatchObject({
+        targetId: 802,
+        observation: {
+          guardedRestart: 'running',
+          assistedPhase: 'stop',
+          pressureReleaseConfirmed: true,
+          stopProbability: 0.56,
+        },
+        barometer: { status: 'STABLE', rangeHpa: 0 },
+      });
+      if (assisted?.barometer?.sampleSensorMs == null)
+        throw Error('missing pressure time');
+      expect(
+        assisted.sensorMs - assisted.barometer.sampleSensorMs
+      ).toBeLessThan(1000);
+      await feed(501, 650);
+      expect(store.get(stationAtom)).toBe(stops[1]);
+      expect(store.get(displayArrivedAtom)).toBe(false);
+      await feed(651, 950);
+      score.replaceValue([[[1]]]);
+      await feed(951, 975);
+      expect(store.get(stationAtom)).toBe(stops[2]);
+    } finally {
+      view.unmount();
+      mockRoute = priorRoute;
+      AppState.currentState = previous;
+      score.restore();
+    }
+  }
+);

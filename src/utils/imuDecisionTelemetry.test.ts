@@ -10,6 +10,7 @@ jest.mock('expo-crypto', () => {
   return { randomUUID: () => String(++id) };
 });
 jest.mock('./telemetryEvents', () => ({
+  ...jest.requireActual('./telemetryEvents'),
   getTelemetryEventContext: () => ({
     sessionId: 'ride',
     platform: 'ios',
@@ -453,4 +454,56 @@ it('drops queued barometer evidence with telemetry consent and preserves IMU evi
   expect(first.evidence.barometer).toEqual(decision.barometer);
   const { barometer: _, ...evidence } = first.evidence;
   expect(second).toEqual({ ...first, evidence });
+});
+
+it('sends both classifier phases, the brake-release reason and native observation times for the same stop', async () => {
+  const send = jest.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      data: { sendInteractionEvent: { sessionId: 'ride' } },
+    }),
+  });
+  global.fetch = send;
+  const decision: TimedImuDecision = {
+    ...stop,
+    outcome: 'classifier-comparison',
+    observation: {
+      timeMs: 18600,
+      baseline: 'running',
+      magnetic: 'running',
+      guardedRestart: 'running',
+      assistedPhase: 'stop',
+      pressureAssistEnabled: true,
+      pressureReleaseConfirmed: true,
+      stopProbability: 0.56,
+      magneticSd: null,
+      vetoEvidence: false,
+    },
+    barometer: {
+      status: 'STABLE',
+      sampleSensorMs: 18000,
+      pressureHpa: 1001,
+      rangeHpa: 0.06,
+    },
+  };
+  const context = { id: 'shared-stop' };
+  scheduleImuDecision(decision, context, () => false, 'base', 'test');
+  expect(send).not.toHaveBeenCalled();
+  scheduleImuDecision(decision, context, () => true, 'base', 'test');
+  const body = JSON.parse(send.mock.calls[0][1].body);
+  expect(body.variables.input).toMatchObject({
+    sessionId: 'ride',
+    eventName: 'barometer_stop_comparison',
+    properties: {
+      stopId: 'shared-stop',
+      withoutPressure: 'running',
+      withPressure: 'stop',
+      pressureReleaseConfirmed: true,
+      stopProbability: 0.56,
+      sensorMs: 18600,
+      sampleSensorMs: 18000,
+      status: 'STABLE',
+      rangeHpa: 0.06,
+    },
+  });
 });

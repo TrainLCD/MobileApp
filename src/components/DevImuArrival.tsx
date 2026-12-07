@@ -42,6 +42,7 @@ import {
   imuShadowEnabledAtom,
   recordedGuidanceLegAtom,
   recordedRidePhaseAtom,
+  ridePressureAssistAtom,
 } from '~/store/atoms/imuShadow';
 import {
   backgroundLocationTrackingAtom,
@@ -360,11 +361,19 @@ export const DevImuArrival = () => {
           targetId: target.id ?? null,
           source: recording ? 'recording' : 'sensor',
           sensorMs,
-          phase: ride.phase,
+          phase:
+            outcome === 'classifier-comparison'
+              ? (observation?.assistedPhase ?? ride.phase)
+              : ride.phase,
           outcome,
           ...(barometer &&
-            (ride.phase === 'stop' || decision) && {
-              barometer: barometer.evidence(sensorMs),
+            (ride.phase === 'stop' ||
+              decision ||
+              outcome === 'classifier-comparison') && {
+              barometer:
+                observation?.timeMs === sensorMs && observation.barometer
+                  ? observation.barometer
+                  : barometer.evidence(sensorMs),
             }),
           ...(decision && { fixSpeedMps: decision.fixSpeedMps }),
           ...(decision?.holdReason && { holdReason: decision.holdReason }),
@@ -411,12 +420,11 @@ export const DevImuArrival = () => {
       return applied;
     };
     const applyPhase = (phase: StopTrialPhase | null, timeMs: number) => {
+      if (session.current !== ride) return;
+      if (observation?.comparisonChanged)
+        record('classifier-comparison', timeMs);
       // Retry an eligible stop while waiting for a fresh GPS fix to expire.
-      if (
-        session.current !== ride ||
-        (phase === ride.phase && phase !== 'stop')
-      )
-        return;
+      if (phase === ride.phase && phase !== 'stop') return;
       const previousPhase = ride.phase;
       ride.phase = phase ?? 'waiting';
       // A distance-based arrival can already be held on this run before the classifier stops.
@@ -675,10 +683,15 @@ export const DevImuArrival = () => {
           const decision = ride.trial?.step(
             sample,
             magneticGuidance,
-            recordSensorScore
+            recordSensorScore,
+            store.get(ridePressureAssistAtom)
           );
           observation = decision ?? null;
-          if (decision) applyPhase(decision.guardedRestart, decision.timeMs);
+          if (decision)
+            applyPhase(
+              decision.assistedPhase ?? decision.guardedRestart,
+              decision.timeMs
+            );
           if (
             session.current === ride &&
             ride.distanceEstimator?.step(sample, performance.now())
