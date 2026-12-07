@@ -240,6 +240,8 @@ class ConfirmedStop {
   private detector = departureDetector();
   private brakeRelease: BrakeReleaseEvidence | null = null;
   private runningSince = 0;
+  private highScoreSince: number | null = null;
+  private previousVeto = false;
   private aboveSince: number | null = null;
   aboveThresholdMs: number | null = null;
   private lastScoreAt = Number.NEGATIVE_INFINITY;
@@ -278,7 +280,8 @@ class ConfirmedStop {
     p: number | null,
     veto: boolean | null,
     gapMs: number,
-    up?: number[]
+    up?: number[],
+    quietField = false
   ) {
     const t = sample.timeMs;
     if (gapMs > MAX_GAP_SECONDS * 1000) this.brakeRelease = null;
@@ -297,16 +300,28 @@ class ConfirmedStop {
     }
     this.aboveThresholdMs = null;
     if (p == null) return null;
-    if (t - this.lastScoreAt > 800) this.aboveSince = null;
+    const continuous = t - this.lastScoreAt <= 800;
+    const fieldSettled = continuous && this.previousVeto && quietField;
+    this.previousVeto = veto === true;
+    if (!continuous) {
+      this.highScoreSince = null;
+      this.aboveSince = null;
+    }
     this.lastScoreAt = t;
     if (this.phase !== 'running' || p < STOP_PROBABILITY) {
+      this.highScoreSince = null;
       this.aboveSince = null;
       return null;
     }
+    this.highScoreSince ??= t;
     if (veto && this.runningSince <= t - 2000) {
       this.aboveSince = null;
       return true;
     }
+    // A complete quiet field window after a veto corroborates a sustained
+    // motion score. Missing field or phone rotation cannot supply this evidence.
+    if (fieldSettled && t - this.highScoreSince >= 1000)
+      this.aboveSince = this.highScoreSince;
     this.aboveSince ??= t;
     this.aboveThresholdMs = t - this.aboveSince;
     if (t - this.aboveSince >= 1000) {
@@ -341,6 +356,8 @@ class ConfirmedStop {
 
   private confirmStop(t: number) {
     this.phase = 'stop';
+    this.highScoreSince = null;
+    this.previousVeto = false;
     if (this.guardRestart) this.stoppedAt = t;
     this.aboveSince = null;
     this.detector = departureDetector();
@@ -444,6 +461,7 @@ export class ImuStopTrial {
     let p: number | null = null;
     let magneticSd: number | null = null;
     let veto = false;
+    let quietField = false;
     if (seconds >= this.nextScoreSeconds) {
       this.nextScoreSeconds = seconds + 0.45;
       p = probability(this.frames, seconds);
@@ -459,13 +477,14 @@ export class ImuStopTrial {
       ) {
         magneticSd = sd(field.map((f) => f.magnitude));
         const recent = this.frames.filter((row) => row.seconds >= seconds - 2);
-        veto =
-          magneticSd > FIELD_CUTOFF &&
+        const stableRotation =
           recent.length >= 8 &&
           quantile(
             recent.map((row) => row.signals[2]),
             0.9
-          ) <= 15;
+          ) <= MAX_ROTATION_DEG_PER_SECOND;
+        veto = stableRotation && magneticSd > FIELD_CUTOFF;
+        quietField = stableRotation && magneticSd <= FIELD_CUTOFF;
       }
     }
     const baseline = this.baseline.phase;
@@ -479,7 +498,8 @@ export class ImuStopTrial {
       p,
       fieldVeto,
       gapMs,
-      up
+      up,
+      useMagneticGuidance && quietField
     );
     const brakeReleaseConfirmed = this.guardedRestart.confirmBrakeRelease(
       this.frames,

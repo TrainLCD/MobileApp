@@ -370,7 +370,9 @@ export const useRefreshStation = (): void => {
       departure?.etaDeparture &&
       !departure.etaApproaching &&
       location &&
-      location.timestamp > departure.etaDeparture.observedAtMs &&
+      location.timestamp >
+        (departure.unresolvedRestart?.observedAtMs ??
+          departure.etaDeparture.observedAtMs) &&
       Date.now() - location.timestamp <= LOCATION_TIME_INTERVAL &&
       isApproaching &&
       !isArrived &&

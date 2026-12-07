@@ -77,6 +77,38 @@ test.each([true, false])(
   }
 );
 
+test.each(['quiet', 'rotating', 'missing'] as const)(
+  'retains sustained motion evidence only when a vetoed field settles (%s)',
+  (field) => {
+    const forest = jest.requireActual('../../assets/imu/stop-forest.json');
+    const trees = jest.replaceProperty(forest, 'trees', [[[1]]]);
+    try {
+      const trial = new ImuStopTrial();
+      let observation: ReturnType<ImuStopTrial['step']> = null;
+      for (let i = 0; i <= 270; i++) {
+        const motion = sample(i);
+        if (i < 250 || field !== 'missing')
+          trial.addField(i * 100, i < 250 ? 20 + 12 * (i % 2) : 20);
+        if (field === 'rotating' && i >= 250) motion.rotationDegPerSecond = 30;
+        const current = trial.step(motion, true);
+        if (
+          i >= 250 &&
+          current?.stopProbability != null &&
+          !current.vetoEvidence
+        ) {
+          observation = current;
+          break;
+        }
+      }
+      expect(observation?.guardedRestart).toBe(
+        field === 'quiet' ? 'stop' : 'running'
+      );
+    } finally {
+      trees.restore();
+    }
+  }
+);
+
 test('a sample just beyond the upper edge of a feature window follows the training clock', () => {
   const trial = new ImuStopTrial();
   let last: ReturnType<ImuStopTrial['step']> = null;

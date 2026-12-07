@@ -55,6 +55,7 @@ import {
   clearImuDepartureAtom,
   type ImuLegContext,
   markImuEtaApproachAtom,
+  recordUnresolvedImuRestartAtom,
   resetImuSensorDepartureAtom,
   sameRouteStation,
   sameRouteStops,
@@ -139,6 +140,7 @@ export const DevImuArrival = () => {
     if (
       departure?.etaDeparture == null ||
       departure.etaApproaching ||
+      departure.unresolvedRestart != null ||
       etaSeconds == null
     )
       return;
@@ -441,6 +443,16 @@ export const DevImuArrival = () => {
             distanceEstimator: null,
           };
           return;
+        }
+        if (
+          previousPhase === 'stop' &&
+          !ride.pendingStopArrival &&
+          ride.firstDeparture &&
+          leg.etaSeconds != null
+        ) {
+          const elapsed = (timeMs - ride.firstDeparture.sensorMs) / 1000;
+          if (hasReachedImuArrivalTime(leg.etaSeconds, elapsed))
+            store.set(recordUnresolvedImuRestartAtom, elapsed);
         }
         ride.telemetryStop = {};
         ride.pendingStopArrival = false;
