@@ -2,21 +2,30 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { act, render } from '@testing-library/react-native';
+import type { LocationObject } from 'expo-location';
 import type { DeviceMotionMeasurement } from 'expo-sensors';
 import { createStore, Provider } from 'jotai';
 import { AppState } from 'react-native';
 import { type Station, TransportType } from '~/@types/graphql';
 import { EnabledImuArrival } from '~/components/DevImuArrival';
+import { useTransitionHeaderState } from '~/hooks/useTransitionHeaderState';
 import type { MotionSample, RouteStop } from '~/lib/imuShadow';
 import type { Recording } from '~/lib/imuShadowRecording';
 import * as trackDistances from '~/lib/trackDistances';
+import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import {
   imuMagneticGuidanceAtom,
   imuShadowEnabledAtom,
 } from '~/store/atoms/imuShadow';
 import { locationAtom } from '~/store/atoms/location';
-import { stationForHeaderAtom } from '~/store/atoms/navigation';
 import {
+  headerStateAtom,
+  stationForHeaderAtom,
+} from '~/store/atoms/navigation';
+import {
+  arrivedAtom,
+  displayArrivedAtom,
+  observeStationVisitAtom,
   selectedBoundAtom,
   selectedDirectionAtom,
   stationAtom,
@@ -71,11 +80,17 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+function HeaderCycle() {
+  useTransitionHeaderState();
+  return null;
+}
+
 async function replay(
   stops: Station[],
   samples: { observedAtMs: number; sample: MotionSample }[],
   origin = stops[0],
-  bound = stops[stops.length - 1]
+  bound = stops[stops.length - 1],
+  startMoving = false
 ) {
   const store = createStore();
   store.set(stationsAtom, stops);
@@ -95,19 +110,28 @@ async function replay(
     name: string;
     header: string | null;
   }[] = [];
-  const unsubscribe = store.sub(stationAtom, () => {
-    const s = store.get(stationAtom);
-    if (s?.id == null) throw new Error('Missing display station');
-    updates.push({
-      atMs: now,
-      id: s.id,
-      name: s.name ?? String(s.id),
-      header: store.get(stationForHeaderAtom)?.name ?? null,
+  // Simulate opening guidance in motion, with a recent moving fix from
+  // the observed origin. Neither position nor speed comes from a ride label.
+  const initialFix = startMoving
+    ? ({
+        timestamp: now - 6000,
+        coords: { accuracy: 2000, speed: 8, latitude: 0, longitude: 0 },
+      } as LocationObject)
+    : null;
+  if (initialFix) {
+    store.set(observeStationVisitAtom, origin, now - 15000, 'gps');
+    store.set(arrivedAtom, false);
+    store.set(locationAtom, initialFix);
+    store.set(etaAnchorAtom, {
+      kind: 'DEPARTED',
+      stationId: required(origin.id, 'origin'),
+      observedAtMs: initialFix.timestamp,
     });
-  });
+  }
   const previousDecision = getImuDecisionDiagnostics().recent.at(-1);
   const view = render(
     <Provider store={store}>
+      <HeaderCycle />
       <EnabledImuArrival />
     </Provider>
   );
@@ -133,8 +157,22 @@ async function replay(
           },
         } as DeviceMotionMeasurement)
       );
+      const station = store.get(stationForHeaderAtom);
+      if (
+        station?.id != null &&
+        station.id !== (updates.at(-1)?.id ?? origin.id) &&
+        store.get(displayArrivedAtom) &&
+        store.get(headerStateAtom).startsWith('CURRENT')
+      ) {
+        updates.push({
+          atMs: now,
+          id: station.id,
+          name: station.name ?? String(station.id),
+          header: station.name ?? null,
+        });
+      }
     }
-    expect(store.get(locationAtom)).toBeNull();
+    expect(store.get(locationAtom)).toBe(initialFix);
     const recent = getImuDecisionDiagnostics().recent;
     const decisions = recent.slice(
       previousDecision ? recent.indexOf(previousDecision) + 1 : 0
@@ -163,7 +201,6 @@ async function replay(
       ),
     };
   } finally {
-    unsubscribe();
     view.unmount();
   }
 }
@@ -241,6 +278,34 @@ it.each(routes)('replays $folder with fixed ETA', async ({ folder, names }) => {
       decisions,
     })}\n`
   );
+  if (folder === 'handoff-2026-11-28/shinjuku') {
+    // The first stop after Akebonobashi spans the ETA gate but ends
+    // before the independently marked Ichigaya arrival.
+    const rejected = decisions.find(
+      (d) => d.targetId === stops[2].id && d.outcome === 'before-arrival-window'
+    );
+    const restart = decisions.find(
+      (d) => rejected && d.sensorMs > rejected.sensorMs && d.phase === 'running'
+    );
+    expect(restart).toBeDefined();
+    expect(rows[1].appliedSeconds).toBeGreaterThan(
+      required(restart, 'restart').sensorMs / 1000
+    );
+  }
+  if (folder === 'marked-oedo-replay') {
+    // Use a fixed start offset; arrival labels are read only for scoring.
+    const moving = samples.filter((row) => row.sample.timeMs >= 20000);
+    const resumed = await replay(stops, moving, stops[0], stops[1], true);
+    expect(resumed.updates.map((u) => u.name)).toEqual(names.slice(1));
+    const offset = (resumed.updates[0].atMs - epoch) / 1000 - data.marks[1];
+    process.stdout.write(
+      `${JSON.stringify({ movingStartOffsetSeconds: offset })}\n`
+    );
+    expect(offset).toBeGreaterThanOrEqual(0);
+    expect(resumed.updates[0].atMs).toBeLessThanOrEqual(
+      samples[samples.length - 1].observedAtMs
+    );
+  }
   expect(updates.map((u) => u.name)).toEqual(names.slice(1));
   expect(updates.map((u) => u.header)).toEqual(names.slice(1));
   const terminal = rows[rows.length - 1];

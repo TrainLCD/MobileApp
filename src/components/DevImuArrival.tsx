@@ -34,6 +34,7 @@ import type {
 } from '~/lib/imuStopTrial';
 import { getTrackDistance } from '~/lib/trackDistances';
 import type { LineDirection } from '~/models/Bound';
+import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import {
   applyImuArrivalWithReasonAtom,
   fixConfirmsEarlyStop,
@@ -84,16 +85,21 @@ import {
 } from '~/utils/imuDecisionTelemetry';
 import { getTimetableService } from '~/utils/isPass';
 import { monotonicNow } from '~/utils/monotonicNow';
+import { freshRailSpeed, MAX_STOP_SPEED_MPS } from '~/utils/railStopSpeed';
 import { FxRideBarometer } from './FxRideBarometer';
 
 const recordSensorScore = (entry: Parameters<typeof recordStopScore>[1]) =>
   recordStopScore('sensor', entry);
 
-const observeDeparture = (sensorMs: number) => ({
-  sensorMs,
-  observedAtMs: Date.now(),
-  clockMs: monotonicNow(),
-});
+const observeDeparture = (sensorMs: number, gpsTimeMs?: number) => {
+  const now = Date.now();
+  const leadMs = gpsTimeMs == null ? 0 : Math.max(0, now - gpsTimeMs);
+  return {
+    sensorMs: sensorMs - leadMs,
+    observedAtMs: now - leadMs,
+    clockMs: monotonicNow() - leadMs,
+  };
+};
 
 export const EnabledImuArrival = () => {
   const enabled = useAtomValue(imuShadowEnabledAtom);
@@ -357,6 +363,24 @@ export const DevImuArrival = () => {
     )
       showDeparture();
     ride.target = target;
+    // Reuse only the moving fix that stamped this visit's GPS departure.
+    const movingDeparture = () => {
+      const anchor = store.get(etaAnchorAtom);
+      const fix = store.get(locationAtom);
+      const speed = freshRailSpeed(fix, Date.now());
+      return leg.etaSeconds != null &&
+        anchor?.kind === 'DEPARTED' &&
+        anchor.stationId === origin.id &&
+        originObservedAt != null &&
+        anchor.observedAtMs > originObservedAt &&
+        fix?.timestamp === anchor.observedAtMs &&
+        speed != null &&
+        speed > MAX_STOP_SPEED_MPS &&
+        ride.correction === store.get(manualStationCorrectionAtom) &&
+        ride.correction?.location !== fix
+        ? anchor
+        : null;
+    };
     let observation: StopTrialObservation | null = null;
     const record = (
       outcome: Parameters<typeof recordImuDecision>[0]['outcome'],
@@ -507,7 +531,10 @@ export const DevImuArrival = () => {
         }
         ride.telemetryStop = {};
         ride.pendingStopArrival = false;
-        ride.firstDeparture ??= observeDeparture(timeMs);
+        ride.firstDeparture ??= observeDeparture(
+          timeMs,
+          movingDeparture()?.observedAtMs
+        );
         ride.correction = store.get(manualStationCorrectionAtom);
         showDeparture();
       } else if (phase === 'stop' && previousPhase !== 'waiting') {
@@ -628,8 +655,12 @@ export const DevImuArrival = () => {
     let started = false;
     let fieldSubscription: { remove(): void } | null = null;
     let subscription: { remove(): void } | undefined;
+    const canStart = () =>
+      store.get(arrivedAtom) ||
+      ride.timeMs != null ||
+      movingDeparture() != null;
     const start = async () => {
-      if (started || (!store.get(arrivedAtom) && ride.timeMs == null)) return;
+      if (started || !canStart()) return;
       started = true;
       try {
         const sensor = await loadImuShadowSensor();
@@ -664,10 +695,13 @@ export const DevImuArrival = () => {
             return;
           }
         }
-        if (!store.get(arrivedAtom) && ride.timeMs == null) {
+        if (!canStart()) {
           started = false;
           return;
         }
+        // Mid-leg observations cannot reconstruct distance traveled before subscribing.
+        const midLeg = !store.get(arrivedAtom) && ride.timeMs == null;
+        if (midLeg) ride.distanceInterrupted = true;
         const previousEstimator = ride.distanceEstimator;
         // A refreshed station list can resubscribe mid-leg. Integrate from the
         // same departure while the distance and timetable inputs still agree.
@@ -719,6 +753,18 @@ export const DevImuArrival = () => {
             (ride.timeMs != null && sample.timeMs <= ride.timeMs)
           )
             return;
+          if (midLeg && ride.timeMs == null) {
+            const anchor = movingDeparture();
+            if (anchor) {
+              ride.trial?.startFromMovingFix(sample.timeMs);
+              ride.firstDeparture = observeDeparture(
+                sample.timeMs,
+                anchor.observedAtMs
+              );
+              ride.phase = 'running';
+              showDeparture();
+            }
+          }
           if (
             ride.timeMs != null &&
             sample.timeMs - ride.timeMs > MAX_GAP_SECONDS * 1000
@@ -787,6 +833,7 @@ export const DevImuArrival = () => {
     };
     void start();
     const unsubscribe = store.sub(arrivedAtom, () => void start());
+    const unsubscribeAnchor = store.sub(etaAnchorAtom, () => void start());
     const appStateSubscription = AppState.addEventListener(
       'change',
       (state) => {
@@ -797,6 +844,7 @@ export const DevImuArrival = () => {
       appStateSubscription.remove();
       disposed = true;
       unsubscribe();
+      unsubscribeAnchor();
       fieldSubscription?.remove();
       subscription?.remove();
     };
