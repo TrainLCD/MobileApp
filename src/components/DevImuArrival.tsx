@@ -1,5 +1,6 @@
 import { useIsFocused } from '@react-navigation/native';
 import { requireOptionalNativeModule } from 'expo';
+import type { LocationObject } from 'expo-location';
 import getDistance from 'geolib/es/getDistance';
 import {
   type ExtractAtomResult,
@@ -33,7 +34,10 @@ import type {
 } from '~/lib/imuStopTrial';
 import { getTrackDistance } from '~/lib/trackDistances';
 import type { LineDirection } from '~/models/Bound';
-import { applyImuArrivalWithReasonAtom } from '~/store/atoms/imuArrival';
+import {
+  applyImuArrivalWithReasonAtom,
+  fixConfirmsEarlyStop,
+} from '~/store/atoms/imuArrival';
 import {
   backgroundTrialHandoffAtom,
   barometerWindowAtom,
@@ -412,11 +416,16 @@ export const DevImuArrival = () => {
           () => store.get(telemetryEnabledAtom)
         );
     };
-    const applyArrival = (timeMs: number, distance = false) => {
+    const applyArrival = (
+      timeMs: number,
+      distance = false,
+      earlyFix?: LocationObject
+    ) => {
       const decision = store.set(
         applyImuArrivalWithReasonAtom,
         context,
-        distance ? undefined : ride.stopElapsedSeconds
+        distance ? undefined : ride.stopElapsedSeconds,
+        earlyFix
       );
       const applied = decision.holdReason === null;
       record(
@@ -529,7 +538,24 @@ export const DevImuArrival = () => {
             );
           if (!ride.pendingStopArrival) record('before-arrival-window', timeMs);
         }
-        if (ride.pendingStopArrival && applyArrival(timeMs)) {
+        const fix = store.get(locationAtom);
+        const earlyFix =
+          !ride.pendingStopArrival &&
+          ride.firstDeparture &&
+          leg.etaSeconds != null &&
+          fix &&
+          fixConfirmsEarlyStop(
+            fix,
+            context,
+            ride.firstDeparture.observedAtMs,
+            Date.now()
+          )
+            ? fix
+            : undefined;
+        if (
+          (ride.pendingStopArrival || earlyFix) &&
+          applyArrival(timeMs, false, earlyFix)
+        ) {
           const trial = recording
             ? store.get(recordedRidePhaseAtom)?.trial
             : ride.trial;

@@ -158,6 +158,8 @@ it.each([
   { recording: false, hasRoute: true, toyama: true },
   { recording: false, hasRoute: true, refreshFollowing: true },
   { recording: false, hasRoute: true, repeatedTarget: true },
+  { recording: false, hasRoute: true, earlyFix: true },
+  { recording: true, hasRoute: true, earlyFix: true },
   { recording: false, hasRoute: true, heldStop: true },
   { recording: true, hasRoute: true, heldStop: true },
 ])(
@@ -168,6 +170,7 @@ it.each([
     hasRoute,
     gap,
     heldStop,
+    earlyFix,
     viaPass,
     repeatedTarget,
     outgoingOnly,
@@ -355,6 +358,31 @@ it.each([
       await send('stop', 5000);
       expect(store.get(stationAtom)).toBe(stops[0]);
       expect(view.toJSON()).toBeNull();
+      if (earlyFix) {
+        stops.forEach((station, i) =>
+          Object.assign(station, { latitude: 35 + i / 100, longitude: 139 })
+        );
+        const now = Date.now() + 10;
+        jest.spyOn(Date, 'now').mockReturnValue(now);
+        const precise = {
+          timestamp: now,
+          coords: { latitude: 35.01, longitude: 139, accuracy: 12, speed: 0 },
+        } as LocationObject;
+        store.set(locationAtom, {
+          ...precise,
+          coords: { ...precise.coords, accuracy: 2000 },
+        });
+        await send('stop', 6000);
+        expect(store.get(displayArrivedAtom)).toBe(false);
+        expect(store.get(stationAtom)).toBe(stops[0]);
+        store.set(locationAtom, precise);
+        await send('stop', 7000);
+        expect(store.get(displayArrivedAtom)).toBe(true);
+        expect(store.get(stationForHeaderAtom)).toBe(stops[1]);
+        await send('stop', 8000);
+        expect(store.get(stationAtom)).toBe(stops[1]);
+        return;
+      }
       if (heldStop) {
         // An early signal stop cannot become a station arrival by lasting longer.
         await send('stop', 37000);

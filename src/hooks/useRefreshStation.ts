@@ -173,10 +173,22 @@ export const useRefreshStation = (): void => {
       !getIsPass(nearestStation, location?.timestamp)
     ) {
       const speed = freshRailSpeed(location, Date.now());
+      // A stationary fix just outside the radius can still overlap the
+      // confirmed IMU arrival. Do not carry that visit to a distant fix.
+      const overlapsStoppedVisit =
+        !within &&
+        arrived &&
+        visit?.source === 'imu' &&
+        speed != null &&
+        speed <= MAX_STOP_SPEED_MPS &&
+        accuracy != null &&
+        Number.isFinite(accuracy) &&
+        accuracy > 0 &&
+        getDistance(point, center) <= effectiveArrivedThreshold + accuracy;
       const atSameStop =
         (lastArrivedStationIdRef.current != null &&
           nearestStation.id === lastArrivedStationIdRef.current) ||
-        (within &&
+        ((within || overlapsStoppedVisit) &&
           arrived &&
           visit?.source === 'imu' &&
           sameStop(visit.station, nearestStation));
@@ -212,6 +224,7 @@ export const useRefreshStation = (): void => {
     arrived,
     visit,
     effectiveArrivedThreshold,
+    accuracy,
     latitude,
     longitude,
     nearestStation,
