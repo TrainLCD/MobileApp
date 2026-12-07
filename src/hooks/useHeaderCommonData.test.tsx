@@ -38,6 +38,7 @@ jest.mock('../store/atoms/navigation', () => ({
 jest.mock('../store/atoms/station', () => ({
   __esModule: true,
   default: 'STATION_ATOM',
+  heldImuNextStationAtom: 'HELD_TARGET',
 }));
 
 jest.mock('../store/atoms/tuning', () => ({
@@ -136,6 +137,7 @@ describe('useHeaderCommonData', () => {
       if (atom === 'THEME_ATOM') {
         return theme;
       }
+      if (atom === 'HELD_TARGET') return undefined;
       if (atom === 'STATION_ATOM') {
         return {
           selectedBound: null,

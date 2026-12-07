@@ -59,7 +59,7 @@ const HeaderLED: React.FC<CommonHeaderProps> = (props) => {
   } = props;
 
   // HeaderLEDは現在駅と次駅両方のナンバリングが必要
-  const [nextStationNumber] = useNumbering();
+  const [nextStationNumber] = useNumbering(false, false, nextStation);
   const [currentStationNumber] = useNumbering(true);
   const dim = useLandscapeWindowDimensions();
 

@@ -1,12 +1,14 @@
 import { useAtomValue } from 'jotai';
 import { useMemo } from 'react';
+import type { Station } from '~/@types/graphql';
 import { selectedBoundAtom } from '../store/atoms/station';
 import { useLoopLine } from './useLoopLine';
 import { useNextStation } from './useNextStation';
 
-export const useIsNextLastStop = (): boolean => {
+export const useIsNextLastStop = (displayedNextStation?: Station): boolean => {
   const selectedBound = useAtomValue(selectedBoundAtom);
-  const nextStation = useNextStation();
+  const routeNextStation = useNextStation();
+  const nextStation = displayedNextStation ?? routeNextStation;
   const { isLoopLine } = useLoopLine();
 
   const isNextLastStop = useMemo(() => {

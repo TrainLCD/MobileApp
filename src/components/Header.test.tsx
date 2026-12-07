@@ -1,10 +1,7 @@
 import { render } from '@testing-library/react-native';
 import { useAtomValue } from 'jotai';
 import { createMockHeaderProps } from '~/__fixtures__/headerProps';
-import { LOW_POWER_THEME_COLORS } from '~/constants';
 import { APP_THEME } from '~/models/Theme';
-import { ambiguousImuStopAtom } from '~/store/atoms/station';
-import { translate } from '~/translation';
 import Header from './Header';
 
 // Mock dependencies
@@ -122,9 +119,7 @@ describe('Header', () => {
   });
 
   const setTheme = (theme: string) => {
-    mockUseAtomValue.mockImplementation((a) =>
-      a === ambiguousImuStopAtom ? false : theme
-    );
+    mockUseAtomValue.mockReturnValue(theme);
   };
 
   afterEach(() => {
@@ -146,25 +141,6 @@ describe('Header', () => {
 
       const { toJSON } = render(<Header />);
       expect(toJSON()).toBeNull();
-    });
-  });
-
-  it('保留中は駅名を表示せず、停車駅を確認中と表示する', () => {
-    mockUseAtomValue.mockImplementation((a) =>
-      a === ambiguousImuStopAtom ? true : APP_THEME.TOEI
-    );
-    const { getByText, queryByTestId } = render(<Header />);
-    expect(getByText(translate('pendingStationIdentification'))).toBeTruthy();
-    expect(queryByTestId('HeaderTokyoMetro')).toBeNull();
-  });
-
-  it('低電力テーマでは黒背景に白色で保留を表示する', () => {
-    mockUseAtomValue.mockImplementation((a) =>
-      a === ambiguousImuStopAtom ? true : APP_THEME.LOW_POWER
-    );
-    const { getByText } = render(<Header />);
-    expect(getByText(translate('pendingStationIdentification'))).toHaveStyle({
-      color: LOW_POWER_THEME_COLORS.primary,
     });
   });
 
