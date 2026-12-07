@@ -393,6 +393,11 @@ export class ImuStopTrial {
   private guardedRestart = new ConfirmedStop(true);
   // Both trajectories share state until pressure first changes a decision.
   private assisted: ConfirmedStop | null = null;
+  private arrivalApplied = false;
+
+  markArrivalApplied() {
+    this.arrivalApplied = this.assisted?.phase === 'stop';
+  }
 
   constructor(
     private readonly diagnose?: (entry: StopScoreDiagnostic) => void
@@ -510,6 +515,16 @@ export class ImuStopTrial {
     }
     const baseline = this.baseline.phase;
     const magnetic = this.magnetic.phase;
+    const previousAssisted = this.assisted?.phase ?? this.guardedRestart.phase;
+    const disableAssist = this.assisted != null && pressureWindow === undefined;
+    const resumedUnassisted = disableAssist && !this.arrivalApplied;
+    if (disableAssist && this.assisted) {
+      // A confirmed arrival already started the next leg. Keep its restart
+      // detector so only physical acceleration can start that leg.
+      if (this.arrivalApplied) this.guardedRestart = this.assisted;
+      this.assisted = null;
+      this.arrivalApplied = false;
+    }
     const guardedRestart = this.guardedRestart.phase;
     this.baseline.step(sample, p, false, gapMs);
     this.magnetic.step(sample, p, veto, gapMs);
@@ -530,10 +545,6 @@ export class ImuStopTrial {
       fieldVeto,
       this.guidanceLeg
     );
-    const previousAssisted = this.assisted?.phase ?? guardedRestart;
-    const resumedUnassisted =
-      this.assisted != null && pressureWindow === undefined;
-    if (resumedUnassisted) this.assisted = null;
     const active = this.assisted ?? this.guardedRestart;
     if (this.assisted) {
       active.step(
@@ -563,6 +574,7 @@ export class ImuStopTrial {
       this.assisted.confirmStop(t);
     }
     const effectivePhase = (this.assisted ?? this.guardedRestart).phase;
+    if (effectivePhase !== 'stop') this.arrivalApplied = false;
     const compare = pressureWindow !== undefined;
     const comparisonChanged =
       compare &&

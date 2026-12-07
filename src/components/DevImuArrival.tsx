@@ -530,6 +530,10 @@ export const DevImuArrival = () => {
           if (!ride.pendingStopArrival) record('before-arrival-window', timeMs);
         }
         if (ride.pendingStopArrival && applyArrival(timeMs)) {
+          const trial = recording
+            ? store.get(recordedRidePhaseAtom)?.trial
+            : ride.trial;
+          trial?.markArrivalApplied();
           // Keep the 24-second sensor history and restart guard across the station change.
           session.current = {
             ...ride,

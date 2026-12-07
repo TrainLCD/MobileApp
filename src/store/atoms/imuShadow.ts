@@ -64,5 +64,6 @@ export const recordedGuidanceLegAtom = atom<Leg | undefined>(undefined);
 export const recordedRidePhaseAtom = atom<{
   phase: StopTrialPhase;
   observation?: StopTrialObservation;
+  trial?: ImuStopTrial;
   timeMs: number;
 } | null>(null);

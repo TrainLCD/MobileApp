@@ -773,6 +773,7 @@ export const ImuShadowPanel = () => {
               store.set(recordedRidePhaseAtom, {
                 phase: lastGuidancePhase,
                 observation: decision,
+                trial,
                 timeMs: decision.timeMs,
               });
             }

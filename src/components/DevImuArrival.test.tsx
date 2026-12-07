@@ -1480,6 +1480,7 @@ it.each([
   'variable',
   'no-brake',
   'disable-held',
+  'disable-applied',
 ])(
   'compares pressure-assisted and unassisted decisions through the normal ride (%s)',
   async (scenario) => {
@@ -1589,7 +1590,7 @@ it.each([
         ).toBe(false);
         return;
       }
-      if (scenario !== 'enabled') {
+      if (scenario !== 'enabled' && scenario !== 'disable-applied') {
         expect(store.get(stationAtom)).toBe(stops[0]);
         return;
       }
@@ -1618,19 +1619,26 @@ it.each([
       expect(
         assisted.sensorMs - assisted.barometer.sampleSensorMs
       ).toBeLessThan(1000);
-      score.replaceValue([[[1]]]);
-      await feed(501, 525);
-      const caughtUp = emitted.mock.calls.find(
-        ([d]) =>
-          d.outcome === 'classifier-comparison' &&
-          d.sensorMs > 50000 &&
-          d.observation?.guardedRestart === 'stop'
-      );
-      expect(caughtUp?.[0]).toMatchObject({ originId: 801, targetId: 802 });
-      expect(caughtUp?.[1]).toBe(
-        emitted.mock.calls.find(([d]) => d === assisted)?.[1]
-      );
-      score.replaceValue([[[0.56]]]);
+      if (scenario === 'disable-applied') {
+        act(() => store.set(barometerObservationAtom, false));
+        await feed(501, 525);
+        expect(store.get(displayArrivedAtom)).toBe(true);
+        expect(store.get(activeImuDepartureAtom)).toBeNull();
+      } else {
+        score.replaceValue([[[1]]]);
+        await feed(501, 525);
+        const caughtUp = emitted.mock.calls.find(
+          ([d]) =>
+            d.outcome === 'classifier-comparison' &&
+            d.sensorMs > 50000 &&
+            d.observation?.guardedRestart === 'stop'
+        );
+        expect(caughtUp?.[0]).toMatchObject({ originId: 801, targetId: 802 });
+        expect(caughtUp?.[1]).toBe(
+          emitted.mock.calls.find(([d]) => d === assisted)?.[1]
+        );
+        score.replaceValue([[[0.56]]]);
+      }
       await feed(526, 650);
       expect(store.get(stationAtom)).toBe(stops[1]);
       expect(store.get(displayArrivedAtom)).toBe(false);
