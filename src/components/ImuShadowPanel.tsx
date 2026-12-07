@@ -41,6 +41,7 @@ import {
   imuRecordingActiveAtom,
   recordedGuidanceLegAtom,
   recordedRidePhaseAtom,
+  ridePressureAssistAtom,
   shadowRecordingActiveAtom,
 } from '~/store/atoms/imuShadow';
 import {
@@ -740,7 +741,12 @@ export const ImuShadowPanel = () => {
           // Use the current guidance route even while collecting manual observations.
           trial.guidanceLeg = store.get(recordedGuidanceLegAtom);
           const decision = advances
-            ? trial.step(sample, magneticGuidanceEnabled)
+            ? trial.step(
+                sample,
+                magneticGuidanceEnabled,
+                undefined,
+                store.get(ridePressureAssistAtom)
+              )
             : null;
           if (advances && trial.lastMotionTimeMs === sample.timeMs) {
             if (
@@ -757,14 +763,17 @@ export const ImuShadowPanel = () => {
             clearTrialDisplay();
           }
           if (decision && trialLog) {
+            const phase = decision.assistedPhase ?? decision.guardedRestart;
             if (
-              decision.guardedRestart !== lastGuidancePhase ||
-              decision.guardedRestart === 'stop'
+              phase !== lastGuidancePhase ||
+              phase === 'stop' ||
+              decision.comparisonChanged
             ) {
-              lastGuidancePhase = decision.guardedRestart;
+              lastGuidancePhase = phase;
               store.set(recordedRidePhaseAtom, {
                 phase: lastGuidancePhase,
                 observation: decision,
+                trial,
                 timeMs: decision.timeMs,
               });
             }

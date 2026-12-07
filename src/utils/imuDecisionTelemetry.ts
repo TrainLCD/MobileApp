@@ -5,6 +5,7 @@ import {
 } from 'react-native-dotenv';
 import type { ImuArrivalHoldReason } from '~/store/atoms/imuArrival';
 import type { TimedImuDecision } from './imuDecisionDiagnostics';
+import { sendInteraction } from './interactionTelemetry';
 import { getTelemetryEventContext } from './telemetryEvents';
 
 const outcomes = {
@@ -122,7 +123,29 @@ export const scheduleImuDecision = (
   baseUrl = EXPERIMENTAL_TELEMETRY_ENDPOINT_URL,
   token = EXPERIMENTAL_TELEMETRY_TOKEN
 ) => {
-  if (decision.source !== 'sensor' || !enabled()) return;
+  if (!enabled()) return;
+  if (decision.outcome === 'classifier-comparison') {
+    const obs = decision.observation;
+    if (!baseUrl || !token || !obs?.assistedPhase) return;
+    stop.id ??= randomUUID();
+    void sendInteraction(baseUrl, token, 'barometer_stop_comparison', {
+      stopId: stop.id,
+      source: decision.source,
+      sensorMs: decision.sensorMs,
+      originId: decision.originId,
+      targetId: decision.targetId,
+      withoutPressure: obs.guardedRestart,
+      withPressure: obs.assistedPhase,
+      pressureAssistEnabled: obs.pressureAssistEnabled ?? false,
+      pressureReleaseConfirmed: !!obs.pressureReleaseConfirmed,
+      stopProbability: obs.stopProbability,
+      magneticGuidance: decision.magneticGuidance,
+      magneticVeto: obs.guardedMagneticVeto ?? null,
+      ...decision.barometer,
+    });
+    return;
+  }
+  if (decision.source !== 'sensor') return;
   const outcome =
     decision.outcome === 'phase'
       ? transitions[decision.phase]

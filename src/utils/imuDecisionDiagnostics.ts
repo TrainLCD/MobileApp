@@ -18,6 +18,7 @@ type Decision = {
   sensorMs: number;
   phase: StopTrialPhase;
   outcome:
+    | 'classifier-comparison'
     | 'phase'
     | 'gap-reset'
     | 'before-arrival-window'
@@ -70,6 +71,7 @@ const appendDecision = (
 ) => {
   const last = history.at(-1);
   if (
+    decision.outcome !== 'classifier-comparison' &&
     last &&
     last.originId === decision.originId &&
     last.targetId === decision.targetId &&
