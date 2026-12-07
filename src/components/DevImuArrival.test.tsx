@@ -1481,6 +1481,7 @@ it.each([
   'no-brake',
   'disable-held',
   'disable-applied',
+  'reenable-applied',
 ])(
   'compares pressure-assisted and unassisted decisions through the normal ride (%s)',
   async (scenario) => {
@@ -1590,7 +1591,9 @@ it.each([
         ).toBe(false);
         return;
       }
-      if (scenario !== 'enabled' && scenario !== 'disable-applied') {
+      if (
+        !['enabled', 'disable-applied', 'reenable-applied'].includes(scenario)
+      ) {
         expect(store.get(stationAtom)).toBe(stops[0]);
         return;
       }
@@ -1619,14 +1622,17 @@ it.each([
       expect(
         assisted.sensorMs - assisted.barometer.sampleSensorMs
       ).toBeLessThan(1000);
-      if (scenario === 'disable-applied') {
+      if (scenario === 'disable-applied' || scenario === 'reenable-applied') {
         act(() => store.set(barometerObservationAtom, false));
-        await feed(501, 525);
+        await feed(501, 510);
         expect(store.get(displayArrivedAtom)).toBe(true);
         expect(store.get(activeImuDepartureAtom)).toBeNull();
-      } else {
+      }
+      if (scenario === 'reenable-applied')
+        act(() => store.set(barometerObservationAtom, true));
+      if (scenario !== 'disable-applied') {
         score.replaceValue([[[1]]]);
-        await feed(501, 525);
+        await feed(scenario === 'reenable-applied' ? 511 : 501, 535);
         const caughtUp = emitted.mock.calls.find(
           ([d]) =>
             d.outcome === 'classifier-comparison' &&
@@ -1639,7 +1645,7 @@ it.each([
         );
         score.replaceValue([[[0.56]]]);
       }
-      await feed(526, 650);
+      await feed(scenario === 'disable-applied' ? 511 : 536, 650);
       expect(store.get(stationAtom)).toBe(stops[1]);
       expect(store.get(displayArrivedAtom)).toBe(false);
       await feed(651, 950);

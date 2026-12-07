@@ -390,13 +390,22 @@ export class ImuStopTrial {
   private nextScoreSeconds = Number.NEGATIVE_INFINITY;
   private baseline = new ConfirmedStop();
   private magnetic = new ConfirmedStop();
-  private guardedRestart = new ConfirmedStop(true);
+  private readonly guardedRestart = new ConfirmedStop(true);
   // Both trajectories share state until pressure first changes a decision.
   private assisted: ConfirmedStop | null = null;
-  private arrivalApplied = false;
+  // Guidance may have advanced to a station that the reference never detected.
+  // Retain that accepted trajectory as the fallback for subsequent live legs.
+  private committedGuidance: ConfirmedStop | null = null;
+
+  private get liveDetector() {
+    return this.assisted ?? this.committedGuidance ?? this.guardedRestart;
+  }
 
   markArrivalApplied() {
-    this.arrivalApplied = this.assisted?.phase === 'stop';
+    if (this.assisted?.phase === 'stop') {
+      this.committedGuidance = this.assisted;
+      this.assisted = null;
+    }
   }
 
   constructor(
@@ -515,16 +524,10 @@ export class ImuStopTrial {
     }
     const baseline = this.baseline.phase;
     const magnetic = this.magnetic.phase;
-    const previousAssisted = this.assisted?.phase ?? this.guardedRestart.phase;
-    const disableAssist = this.assisted != null && pressureWindow === undefined;
-    const resumedUnassisted = disableAssist && !this.arrivalApplied;
-    if (disableAssist && this.assisted) {
-      // A confirmed arrival already started the next leg. Keep its restart
-      // detector so only physical acceleration can start that leg.
-      if (this.arrivalApplied) this.guardedRestart = this.assisted;
-      this.assisted = null;
-      this.arrivalApplied = false;
-    }
+    const previousAssisted = this.liveDetector.phase;
+    const resumedUnassisted =
+      this.assisted != null && pressureWindow === undefined;
+    if (resumedUnassisted) this.assisted = null;
     const guardedRestart = this.guardedRestart.phase;
     this.baseline.step(sample, p, false, gapMs);
     this.magnetic.step(sample, p, veto, gapMs);
@@ -545,9 +548,9 @@ export class ImuStopTrial {
       fieldVeto,
       this.guidanceLeg
     );
-    const active = this.assisted ?? this.guardedRestart;
-    if (this.assisted) {
-      active.step(
+    for (const detector of [this.committedGuidance, this.assisted]) {
+      if (!detector) continue;
+      detector.step(
         sample,
         p,
         fieldVeto,
@@ -555,7 +558,7 @@ export class ImuStopTrial {
         up,
         useMagneticGuidance && quietField
       );
-      active.confirmBrakeRelease(
+      detector.confirmBrakeRelease(
         this.frames,
         t,
         p,
@@ -565,7 +568,7 @@ export class ImuStopTrial {
       );
     }
     const candidatePressure =
-      p != null && active.pressureEligible
+      p != null && this.liveDetector.pressureEligible
         ? pressureWindow?.evidence(t)
         : undefined;
     const pressureConfirmed = candidatePressure?.status === 'STABLE';
@@ -573,8 +576,7 @@ export class ImuStopTrial {
       this.assisted ??= new ConfirmedStop(true);
       this.assisted.confirmStop(t);
     }
-    const effectivePhase = (this.assisted ?? this.guardedRestart).phase;
-    if (effectivePhase !== 'stop') this.arrivalApplied = false;
+    const effectivePhase = this.liveDetector.phase;
     const compare = pressureWindow !== undefined;
     const comparisonChanged =
       compare &&
@@ -606,7 +608,9 @@ export class ImuStopTrial {
       baseline: this.baseline.phase,
       magnetic: this.magnetic.phase,
       guardedRestart: this.guardedRestart.phase,
-      ...(compare && { assistedPhase: effectivePhase }),
+      ...((compare || this.committedGuidance) && {
+        assistedPhase: effectivePhase,
+      }),
       ...(resumedUnassisted && { resumedUnassisted: true }),
       ...(comparisonChanged && {
         comparisonChanged: true,
