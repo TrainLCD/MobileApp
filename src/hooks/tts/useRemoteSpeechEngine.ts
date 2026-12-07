@@ -37,8 +37,7 @@ export const useRemoteSpeechEngine = (): SpeechEngine => {
   // 解決の遅れた音声が後から割り込んで再生されるのを防ぐ。
   const store = useStore();
   const runIdRef = useRef(0);
-  const jaHandleRef = useRef<PlayAudioHandle | null>(null);
-  const enHandleRef = useRef<PlayAudioHandle | null>(null);
+  const handleRef = useRef<PlayAudioHandle | null>(null);
 
   // 読み上げ速度は設定変更のたびに speak を作り直す必要が無いので ref で持つ。
   // 発話のたびに最新値を読み、変更直後のアナウンスから新しい速度が反映される。
@@ -53,26 +52,17 @@ export const useRemoteSpeechEngine = (): SpeechEngine => {
 
   // iOS は replace() によるプレイヤー再利用がバックグラウンド再生を壊すため、
   // 発話ごとに生成し、終了時にネイティブごと解放する。
-  const releaseJaPlayer = useCallback(() => {
-    safeRemoveListener(jaHandleRef.current?.listener ?? null);
-    safeRemovePlayer(jaHandleRef.current?.player ?? null);
-    jaHandleRef.current = null;
-  }, []);
-
-  const releaseEnPlayer = useCallback(() => {
-    safeRemoveListener(enHandleRef.current?.listener ?? null);
-    safeRemovePlayer(enHandleRef.current?.player ?? null);
-    enHandleRef.current = null;
+  const releasePlayer = useCallback(() => {
+    safeRemoveListener(handleRef.current?.listener ?? null);
+    safeRemovePlayer(handleRef.current?.player ?? null);
+    handleRef.current = null;
   }, []);
 
   const stop = useCallback(() => {
     runIdRef.current += 1;
-    releaseJaPlayer();
-    releaseEnPlayer();
-  }, [releaseJaPlayer, releaseEnPlayer]);
+    releasePlayer();
+  }, [releasePlayer]);
 
-  // 取得済みの音声を JA → EN の順に再生する。どの経路を通っても
-  // onSettled がちょうど 1 回だけ呼ばれるようにする。
   const playFetched = useCallback(
     (
       pathJa: string | null,
@@ -80,65 +70,53 @@ export const useRemoteSpeechEngine = (): SpeechEngine => {
       callbacks: SpeechEngineCallbacks,
       isStaleRun: () => boolean
     ) => {
-      callbacks.onSpeechStarted?.();
-
-      const settle = () => {
-        if (isStaleRun()) {
+      const paths = [pathJa, pathEn].filter((path) => !!path);
+      let started = false;
+      const playNext = (index: number) => {
+        if (isStaleRun()) return;
+        const uri = paths[index];
+        if (!uri) {
+          callbacks.onSettled();
           return;
         }
-        callbacks.onSettled();
-      };
 
-      const playEnglish = () => {
-        if (!pathEn) {
-          settle();
-          return;
-        }
+        // play() が同期的に失敗した場合も、ハンドルを受け取ってから解放する。
+        let starting = true;
+        let endedDuringStart = false;
         const finish = () => {
-          releaseEnPlayer();
-          settle();
+          if (isStaleRun()) return;
+          if (starting) {
+            endedDuringStart = true;
+            return;
+          }
+          releasePlayer();
+          playNext(index + 1);
         };
-        // playAudio が生成・再生開始に失敗しても必ず完了へ到達させる
         try {
-          enHandleRef.current = playAudio({
-            uri: pathEn,
+          handleRef.current = playAudio({
+            uri,
             onFinish: finish,
             onError: finish,
           });
-        } catch (e) {
+        } catch (error) {
           console.warn(
-            '[useRemoteSpeechEngine] EN playback failed to start:',
-            e
+            '[useRemoteSpeechEngine] playback failed to start:',
+            error
           );
-          finish();
-        }
-      };
-
-      if (!pathJa) {
-        playEnglish();
-        return;
-      }
-
-      const finishJa = () => {
-        releaseJaPlayer();
-        if (isStaleRun()) {
+          playNext(index + 1);
           return;
         }
-        playEnglish();
+        starting = false;
+        if (endedDuringStart) {
+          finish();
+        } else if (!started) {
+          started = true;
+          callbacks.onSpeechStarted?.();
+        }
       };
-
-      try {
-        jaHandleRef.current = playAudio({
-          uri: pathJa,
-          onFinish: finishJa,
-          onError: finishJa,
-        });
-      } catch (e) {
-        console.warn('[useRemoteSpeechEngine] JA playback failed to start:', e);
-        finishJa();
-      }
+      playNext(0);
     },
-    [releaseJaPlayer, releaseEnPlayer]
+    [releasePlayer]
   );
 
   const speak = useCallback(
