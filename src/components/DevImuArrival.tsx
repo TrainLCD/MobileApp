@@ -695,12 +695,13 @@ export const DevImuArrival = () => {
             return;
           }
         }
-        if (!canStart()) {
+        const midLeg = !store.get(arrivedAtom) && ride.timeMs == null;
+        const departureAnchor = midLeg ? movingDeparture() : null;
+        if (midLeg && !departureAnchor) {
           started = false;
           return;
         }
         // Mid-leg observations cannot reconstruct distance traveled before subscribing.
-        const midLeg = !store.get(arrivedAtom) && ride.timeMs == null;
         if (midLeg) ride.distanceInterrupted = true;
         const previousEstimator = ride.distanceEstimator;
         // A refreshed station list can resubscribe mid-leg. Integrate from the
@@ -753,17 +754,26 @@ export const DevImuArrival = () => {
             (ride.timeMs != null && sample.timeMs <= ride.timeMs)
           )
             return;
-          if (midLeg && ride.timeMs == null) {
-            const anchor = movingDeparture();
-            if (anchor) {
-              ride.trial?.startFromMovingFix(sample.timeMs);
-              ride.firstDeparture = observeDeparture(
-                sample.timeMs,
-                anchor.observedAtMs
-              );
-              ride.phase = 'running';
-              showDeparture();
-            }
+          // The validated departure fix may age while the native sensors start.
+          if (
+            departureAnchor &&
+            ride.timeMs == null &&
+            !store.get(arrivedAtom) &&
+            store.get(etaAnchorAtom) === departureAnchor &&
+            store.get(stationAtom) === origin &&
+            store.get(stationObservationTimeAtom) === originObservedAt &&
+            store.get(stationsAtom) === stations &&
+            store.get(selectedDirectionAtom) === direction &&
+            store.get(selectedBoundAtom) === bound &&
+            store.get(manualStationCorrectionAtom) === ride.correction
+          ) {
+            ride.trial?.startFromMovingFix(sample.timeMs);
+            ride.firstDeparture = observeDeparture(
+              sample.timeMs,
+              departureAnchor.observedAtMs
+            );
+            ride.phase = 'running';
+            showDeparture();
           }
           if (
             ride.timeMs != null &&

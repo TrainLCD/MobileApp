@@ -284,7 +284,7 @@ it.each([
         'gps'
       );
       store.set(arrivedAtom, false);
-      const timestamp = departureWallMs - (staleAnchor ? 10001 : 6000);
+      const timestamp = departureWallMs - (staleAnchor ? 10001 : 9900);
       store.set(etaAnchorAtom, {
         stationId: wrongAnchor ? 102 : 101,
         kind: 'DEPARTED',
@@ -314,6 +314,7 @@ it.each([
         magneticSd: null,
         vetoEvidence: false,
       }));
+    const seed = jest.spyOn(ImuStopTrial.prototype, 'startFromMovingFix');
     let lastTimeMs = 800;
     const send = async (next: StopTrialPhase, timeMs: number) => {
       await act(async () => {
@@ -367,7 +368,10 @@ it.each([
       if (recording) expect(mockListener).toBeUndefined();
       else expect(mockListener).toBeDefined();
       if (!recording) {
+        if (anchorSpeed != null)
+          jest.spyOn(Date, 'now').mockReturnValue(departureWallMs + 200);
         await send(anchorSpeed != null ? 'running' : 'stop', 900);
+        if (anchorSpeed != null) expect(seed).toHaveBeenCalledWith(900);
         expect(store.get(stationAtom)).toBe(stops[0]);
         await send('running', 1000);
       }
