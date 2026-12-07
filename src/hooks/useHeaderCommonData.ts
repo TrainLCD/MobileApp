@@ -5,7 +5,11 @@ import { themeAtom } from '~/store/atoms/theme';
 import type { CommonHeaderProps } from '../components/Header.types';
 import { parenthesisRegexp } from '../constants';
 import { headerStateAtom } from '../store/atoms/navigation';
-import { displayArrivedAtom, selectedBoundAtom } from '../store/atoms/station';
+import {
+  displayArrivedAtom,
+  heldImuNextStationAtom,
+  selectedBoundAtom,
+} from '../store/atoms/station';
 import tuningState from '../store/atoms/tuning';
 import { getNumberingColor } from '../utils/numbering';
 import { useBoundText } from './useBoundText';
@@ -37,9 +41,12 @@ export const useHeaderCommonData = (): CommonHeaderProps | null => {
   // 駅・路線データ
   const currentStation = useCurrentStation();
   const currentLine = useCurrentLine();
-  const nextStation = useNextStation();
+  const routeNextStation = useNextStation();
+  const heldNextStation = useAtomValue(heldImuNextStationAtom);
+  const nextStation = heldNextStation ?? routeNextStation;
   // まもなく表示時は現在地基準で実際に接近している駅を「次の駅」として見せる
-  const displayNextStation = useDisplayNextStation();
+  // 停車駅の照合中も、最後に確定した駅からの次駅を案内する。
+  const displayNextStation = useDisplayNextStation() ?? nextStation;
 
   // その他のhooks
   const trainType = useCurrentTrainType();
@@ -49,7 +56,7 @@ export const useHeaderCommonData = (): CommonHeaderProps | null => {
       theme === APP_THEME.JL,
     theme === APP_THEME.JR_315
   );
-  const isLast = useIsNextLastStop();
+  const isLast = useIsNextLastStop(heldNextStation);
   const firstStop = useFirstStop();
   const connectedLines = useConnectedLines();
   const headerLangState = useHeaderLangState();
@@ -57,7 +64,8 @@ export const useHeaderCommonData = (): CommonHeaderProps | null => {
   // ナンバリング
   const [currentStationNumber, threeLetterCode] = useNumbering(
     false,
-    firstStop
+    firstStop,
+    nextStation
   );
 
   // 派生データ

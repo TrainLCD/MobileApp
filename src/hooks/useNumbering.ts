@@ -1,6 +1,10 @@
 import { useAtomValue } from 'jotai';
 import { useEffect, useMemo, useState } from 'react';
-import { type StationNumber, TrainTypeKind } from '~/@types/graphql';
+import {
+  type Station,
+  type StationNumber,
+  TrainTypeKind,
+} from '~/@types/graphql';
 import { JOBAN_LINE_IDS } from '../constants';
 import { displayArrivedAtom, selectedBoundAtom } from '../store/atoms/station';
 import getIsPass from '../utils/isPass';
@@ -13,7 +17,8 @@ import { useStationNumberIndexFunc } from './useStationNumberIndexFunc';
 
 export const useNumbering = (
   priorCurrent = false,
-  firstStop = false
+  firstStop = false,
+  fallbackNextStation?: Station
 ): [StationNumber | undefined, string | undefined] => {
   const arrived = useAtomValue(displayArrivedAtom);
   const selectedBound = useAtomValue(selectedBoundAtom);
@@ -27,7 +32,7 @@ export const useNumbering = (
   const currentStation = useCurrentStation();
   const { isLoopLine } = useLoopLine();
   // まもなく表示時は現在地基準で接近している駅の番号を表示する
-  const nextStation = useDisplayNextStation();
+  const nextStation = useDisplayNextStation() ?? fallbackNextStation;
 
   const getStationNumberIndex = useStationNumberIndexFunc();
 
