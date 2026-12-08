@@ -45,23 +45,30 @@ export function FxRideWaveform() {
     const subscriptions: { remove(): void }[] = [];
     const { DeviceMotion, Magnetometer, Barometer } =
       require('expo-sensors') as typeof import('expo-sensors');
+    let motionStarting = false;
+    let motionSubscription:
+      | ReturnType<typeof DeviceMotion.addListener>
+      | undefined;
     const motion = async () => {
-      if (!(await DeviceMotion.isAvailableAsync()) || !current()) return;
-      if (Platform.OS === 'ios') {
-        let { granted, canAskAgain } = await DeviceMotion.getPermissionsAsync();
-        if (
-          !granted &&
-          canAskAgain &&
-          current() &&
-          AppState.currentState === 'active'
-        ) {
-          ({ granted } = await DeviceMotion.requestPermissionsAsync());
+      if (motionStarting || motionSubscription || !current()) return;
+      motionStarting = true;
+      try {
+        if (!(await DeviceMotion.isAvailableAsync()) || !current()) return;
+        if (Platform.OS === 'ios') {
+          let { granted, canAskAgain } =
+            await DeviceMotion.getPermissionsAsync();
+          if (
+            !granted &&
+            canAskAgain &&
+            current() &&
+            AppState.currentState === 'active'
+          ) {
+            ({ granted } = await DeviceMotion.requestPermissionsAsync());
+          }
+          if (!granted || !current()) return;
         }
-        if (!granted || !current()) return;
-      }
-      DeviceMotion.setUpdateInterval(100);
-      subscriptions.push(
-        DeviceMotion.addListener(
+        DeviceMotion.setUpdateInterval(100);
+        motionSubscription = DeviceMotion.addListener(
           ({
             acceleration,
             accelerationIncludingGravity,
@@ -80,8 +87,12 @@ export function FxRideWaveform() {
                 },
               ]);
           }
-        )
-      );
+        );
+      } catch {
+        // A native motion failure must not interrupt the other streams.
+      } finally {
+        motionStarting = false;
+      }
     };
     const field = async () => {
       if (!(await Magnetometer.isAvailableAsync()) || !current()) return;
@@ -102,12 +113,20 @@ export function FxRideWaveform() {
         })
       );
     };
-    // Missing hardware or permission for one stream must not suppress the others.
+    if (Platform.OS === 'ios') {
+      // Tracking can keep this same capture alive while the permission prompt is deferred.
+      subscriptions.push(
+        AppState.addEventListener('change', (state) => {
+          if (state === 'active') void motion();
+        })
+      );
+    }
     void Promise.allSettled([motion(), field(), pressure()]);
     return () => {
       const flush = !closed && store.get(waveformEnabledAtom);
       closed = true;
       unsubscribe();
+      motionSubscription?.remove();
       for (const subscription of subscriptions) subscription.remove();
       if (flush) record.finish();
     };

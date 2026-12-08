@@ -5,10 +5,16 @@ import type {
   MagnetometerMeasurement,
 } from 'expo-sensors';
 import { createStore, Provider } from 'jotai';
+import {
+  AppState,
+  type AppStateStatus,
+  DeviceEventEmitter,
+} from 'react-native';
 import { TransportType } from '~/@types/graphql';
 import { STORAGE_KEYS } from '~/constants/storage';
 import { recordWaveform, waveformQueue } from '~/lib/rideWaveform';
 import { storage } from '~/lib/storage';
+import { backgroundLocationTrackingAtom } from '~/store/atoms/location';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import { stationAtom } from '~/store/atoms/station';
 import tuningState from '~/store/atoms/tuning';
@@ -23,7 +29,6 @@ jest.mock('~/utils/telemetryConfig', () => ({
   isTelemetryEnabledByBuild: true,
 }));
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
-jest.mock('~/hooks/useIsAppActive', () => ({ useIsAppActive: () => true }));
 jest.mock('expo-crypto', () => ({ randomUUID: () => 'capture' }));
 jest.mock('~/utils/sendRideWaveform', () => ({
   sendRideWaveform: jest.fn(),
@@ -39,6 +44,11 @@ const mockField = jest.fn((_cb: (row: MagnetometerMeasurement) => void) => ({
   remove: jest.fn(),
 }));
 let mockMotionAvailable = false;
+const mockGetPermission = jest.fn(async () => ({
+  granted: true,
+  canAskAgain: true,
+}));
+const mockRequestPermission = jest.fn(async () => ({ granted: true }));
 jest.mock('expo-sensors', () => ({
   Barometer: {
     isAvailableAsync: async () => true,
@@ -47,7 +57,8 @@ jest.mock('expo-sensors', () => ({
   },
   DeviceMotion: {
     isAvailableAsync: async () => mockMotionAvailable,
-    getPermissionsAsync: async () => ({ granted: true }),
+    getPermissionsAsync: () => mockGetPermission(),
+    requestPermissionsAsync: () => mockRequestPermission(),
     setUpdateInterval: jest.fn(),
     addListener: (cb: (row: DeviceMotionMeasurement) => void) => mockMotion(cb),
   },
@@ -65,12 +76,126 @@ const store = (telemetryEnabled = true) => {
   s.set(tuningState, (prev) => ({ ...prev, telemetryEnabled }));
   return s;
 };
+let initialAppState: typeof AppState.currentState;
+beforeEach(() => {
+  initialAppState = AppState.currentState;
+  AppState.currentState = 'active';
+  jest
+    .mocked(AppState.addEventListener)
+    .mockImplementation((event, handler) =>
+      DeviceEventEmitter.addListener(event, handler)
+    );
+  mockGetPermission
+    .mockReset()
+    .mockResolvedValue({ granted: true, canAskAgain: true });
+  mockRequestPermission.mockReset().mockResolvedValue({ granted: true });
+});
 afterEach(() => {
+  AppState.currentState = initialAppState;
   db.clearAll();
   mockMotionAvailable = false;
   storage.remove(STORAGE_KEYS.TELEMETRY_ENABLED);
   jest.useRealTimers();
   jest.clearAllMocks();
+});
+
+describe('iOS motion permission during background tracking', () => {
+  const appState = (state: AppStateStatus) =>
+    act(async () => {
+      AppState.currentState = state;
+      DeviceEventEmitter.emit('change', state);
+    });
+  const mountRide = () => {
+    const s = store();
+    s.set(backgroundLocationTrackingAtom, true);
+    s.set(
+      stationAtom,
+      createStation(1, { line: { transportType: TransportType.Rail } })
+    );
+    mockMotionAvailable = true;
+    return render(
+      <Provider store={s}>
+        <FxRideWaveform />
+      </Provider>
+    );
+  };
+
+  it('starts motion once after returning to the same capture', async () => {
+    const lookup = Promise.withResolvers<{
+      granted: boolean;
+      canAskAgain: boolean;
+    }>();
+    mockGetPermission
+      .mockReturnValueOnce(lookup.promise)
+      .mockResolvedValueOnce({ granted: false, canAskAgain: true });
+    const prompt = Promise.withResolvers<{ granted: boolean }>();
+    mockRequestPermission.mockReturnValueOnce(prompt.promise);
+    const view = mountRide();
+    await act(async () => {});
+    expect(mockGetPermission).toHaveBeenCalledTimes(1);
+    await appState('inactive');
+    await act(async () =>
+      lookup.resolve({ granted: false, canAskAgain: true })
+    );
+    expect(mockRequestPermission).not.toHaveBeenCalled();
+    expect(mockMotion).not.toHaveBeenCalled();
+    mockField.mock.calls[0][0]({ timestamp: 1, x: 0, y: 0, z: 1 });
+    await appState('active');
+    expect(mockRequestPermission).toHaveBeenCalledTimes(1);
+    await appState('inactive');
+    await appState('active');
+    expect(mockMotion).not.toHaveBeenCalled();
+    await act(async () => prompt.resolve({ granted: true }));
+    await appState('inactive');
+    await appState('active');
+    expect(mockGetPermission).toHaveBeenCalledTimes(2);
+    expect(mockRequestPermission).toHaveBeenCalledTimes(1);
+    expect(mockMotion).toHaveBeenCalledTimes(1);
+    expect(mockField).toHaveBeenCalledTimes(1);
+    expect(mockPressure).toHaveBeenCalledTimes(1);
+    const gravity = { timestamp: 2, x: 0, y: 0, z: 9.8 };
+    mockMotion.mock.calls[0][0]({
+      acceleration: null,
+      accelerationIncludingGravity: gravity,
+      rotation: { timestamp: 2, alpha: 0, beta: 0, gamma: 0 },
+      rotationRate: null,
+      interval: 100,
+      orientation: 0,
+    });
+    mockPressure.mock.calls[0][0]({ timestamp: 2, pressure: 1000 });
+    view.unmount();
+    expect(mockMotion.mock.results[0].value.remove).toHaveBeenCalledTimes(1);
+    expect(db.getAllKeys()).toHaveLength(1);
+    const { properties } = JSON.parse(
+      db.getString(db.getAllKeys()[0]) ?? 'null'
+    );
+    expect(JSON.parse(properties.samples)).toEqual([
+      ['field', expect.any(Number), 1, 0, 0, 1],
+      [
+        'motion',
+        expect.any(Number),
+        expect.objectContaining({ accelerationIncludingGravity: gravity }),
+      ],
+      ['pressure', expect.any(Number), 2, 1000],
+    ]);
+  });
+
+  it('ignores a permission result returned after the capture ends', async () => {
+    const prompt = Promise.withResolvers<{ granted: boolean }>();
+    mockGetPermission.mockResolvedValueOnce({
+      granted: false,
+      canAskAgain: true,
+    });
+    mockRequestPermission.mockReturnValueOnce(prompt.promise);
+    const view = mountRide();
+    await act(async () => {});
+    expect(mockRequestPermission).toHaveBeenCalledTimes(1);
+    view.unmount();
+    await act(async () => prompt.resolve({ granted: true }));
+    await appState('active');
+    expect(mockGetPermission).toHaveBeenCalledTimes(1);
+    expect(mockMotion).not.toHaveBeenCalled();
+  });
 });
 
 it('records rail guidance with telemetry enabled, seals the last partial batch, and ignores callbacks after telemetry is disabled', async () => {
