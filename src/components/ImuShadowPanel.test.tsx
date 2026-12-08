@@ -14,6 +14,7 @@ import {
   recordedRidePhaseAtom,
   shadowRecordingActiveAtom,
 } from '~/store/atoms/imuShadow';
+import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
 import { autoModeEnabledAtom, headerStateAtom } from '~/store/atoms/navigation';
 import {
   arrivedAtom,
@@ -975,6 +976,71 @@ test('manual arrival labels do not select or clear the classifier guidance leg',
     store.set(recordedGuidanceLegAtom, undefined);
     sample(1.2);
     expect(step.mock.contexts.at(-1)?.guidanceLeg).toBeUndefined();
+  } finally {
+    view.unmount();
+    step.mockRestore();
+    AppState.currentState = previousState;
+  }
+});
+
+test('publishes a new running observation once for a manually corrected guidance leg', async () => {
+  const previousState = AppState.currentState;
+  AppState.currentState = 'active';
+  const store = createStore();
+  const stations = [1, 2, 3].map(
+    (id) => ({ id, line: { transportType: TransportType.Rail } }) as Station
+  );
+  store.set(stationsAtom, stations);
+  store.set(stationAtom, stations[0]);
+  store.set(selectedBoundAtom, stations[2]);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  const step = jest
+    .spyOn(ImuStopTrial.prototype, 'step')
+    .mockImplementation((sample) => ({
+      timeMs: sample.timeMs,
+      baseline: 'running',
+      magnetic: 'running',
+      guardedRestart: 'running',
+      stopProbability: 0,
+      magneticSd: null,
+      vetoEvidence: false,
+    }));
+  const view = render(
+    <Provider store={store}>
+      <ImuShadowPanel />
+    </Provider>
+  );
+  const sample = (timestamp: number) =>
+    act(() =>
+      mockReceive?.({
+        acceleration: { x: 0, y: 0, z: 0, timestamp },
+        accelerationIncludingGravity: { x: 0, y: 0, z: 9.81, timestamp },
+        rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp },
+      } as DeviceMotionMeasurement)
+    );
+  try {
+    await act(async () => {});
+    sample(1);
+    expect(store.get(recordedRidePhaseAtom)?.timeMs).toBe(1000);
+    act(() => {
+      store.set(manualStationCorrectionAtom, {
+        station: stations[1],
+        stations,
+        location: null,
+      });
+      store.set(stationAtom, stations[1]);
+      store.set(recordedGuidanceLegAtom, {
+        fromId: 2,
+        toId: 3,
+        etaSeconds: 90,
+        distanceM: null,
+        missingPairs: [],
+      });
+    });
+    expect(store.get(recordedRidePhaseAtom)?.timeMs).toBe(1000);
+    sample(1.1);
+    sample(1.2);
+    expect(store.get(recordedRidePhaseAtom)?.timeMs).toBe(1100);
   } finally {
     view.unmount();
     step.mockRestore();
