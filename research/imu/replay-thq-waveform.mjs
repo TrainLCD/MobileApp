@@ -35,18 +35,24 @@ function timeRange(from, to) {
   return { from: new Date(from).toISOString(), to: new Date(to).toISOString() };
 }
 
-export async function listCaptures(endpoint, token, from, to) {
+export async function listCaptures(endpoint, token, from, to, after = null) {
+  const pageLimit = 100;
   const { rideWaveformCaptures } = await request(
     endpoint,
     token,
-    `query Captures($from:DateTime!,$to:DateTime!) {
-      rideWaveformCaptures(from:$from,to:$to,limit:101){sessionId captureId firstTimestamp lastTimestamp batchCount}
+    `query Captures($from:DateTime!,$to:DateTime!,$after:WaveformCaptureCursor,$limit:Int!) {
+      rideWaveformCaptures(from:$from,to:$to,after:$after,limit:$limit){sessionId captureId firstTimestamp lastTimestamp batchCount}
     }`,
-    timeRange(from, to)
+    { ...timeRange(from, to), after, limit: pageLimit + 1 }
   );
+  if (rideWaveformCaptures.length <= pageLimit)
+    return { captures: rideWaveformCaptures, truncated: false };
+  const captures = rideWaveformCaptures.slice(0, pageLimit);
+  const { firstTimestamp, sessionId, captureId } = captures.at(-1);
   return {
-    captures: rideWaveformCaptures.slice(0, 100),
-    truncated: rideWaveformCaptures.length > 100,
+    captures,
+    truncated: true,
+    nextCursor: { firstTimestamp, sessionId, captureId },
   };
 }
 
@@ -205,12 +211,17 @@ if (
   );
   let result;
   if (args[0] === '--list') {
-    const [, from, to] = args;
+    const [, from, to, flag, cursor] = args;
+    assert.ok(
+      args.length === 3 || (args.length === 5 && flag === '--after'),
+      'Supply --list from to [--after cursorJSON].'
+    );
     result = await listCaptures(
       THQ_GRAPHQL_URL,
       token,
       Date.parse(from),
-      Date.parse(to)
+      Date.parse(to),
+      cursor === undefined ? null : JSON.parse(cursor)
     );
   } else {
     const [compiledTrial, session, from, to] = args;

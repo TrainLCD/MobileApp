@@ -151,7 +151,7 @@ iOS・AndroidのCanaryでテレメトリがオンの場合、鉄道の乗車案�
 
 約10秒または256サンプルごとに端末に保存し、THQの波形専用API `sendRideWaveform` に送信します。同じ乗車セッション・収録ID・連番の再送は1件として保存します。乗車終了時は最後の端数も保存します。端末の未送信分は直近360バッチまでです。通信が戻れば収録時のセッションIDで再送します。テレメトリをオフにすると、未送信分を削除します。アプリが強制終了した場合は保存前の端数が失われます。
 
-THQのGraphQL URLを `THQ_GRAPHQL_URL`、閲覧用トークンを `THQ_OBSERVER_AUTH_TOKEN` として環境に設定します。乗車全体を含む開始・終了時刻をタイムゾーン付きで指定してください。次の `--list` で、測位履歴がない乗車も収録時刻から探せます。該当する `sessionId` を `SESSION_ID` に設定してください。結果が100件を超えると `truncated` が真になります。その場合は時間帯を絞ってください。専用の履歴 `rideWaveforms` を収録ID・連番の順に読み出します。検索には各バッチの先頭サンプルの受信時刻を使います。終了時刻は検索範囲に含みません。
+THQのGraphQL URLを `THQ_GRAPHQL_URL`、閲覧用トークンを `THQ_OBSERVER_AUTH_TOKEN` として環境に設定します。乗車全体を含む開始・終了時刻をタイムゾーン付きで指定してください。次の `--list` で、測位履歴がない乗車も収録時刻から探せます。該当する `sessionId` を `SESSION_ID` に設定してください。一覧は1ページ100件です。`truncated` が真なら、出力の `nextCursor` をJSONのまま `--after` に渡し、同じ時間帯で次のページを取得できます。専用の履歴 `rideWaveforms` を収録ID・連番の順に読み出します。検索には各バッチの先頭サンプルの受信時刻を使います。終了時刻は検索範囲に含みません。
 
 ```bash
 node research/imu/replay-thq-waveform.mjs --list "$FROM_ISO" "$TO_ISO"
