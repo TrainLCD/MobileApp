@@ -126,6 +126,17 @@ function setup(
   };
 }
 
+it('retains an IMU arrival on the first stationary fix outside the radius, then shows the next stop on motion', () => {
+  const { b, c, fix, tick, header } = setup('imu');
+  tick(16000);
+  fix(0.04187, 0);
+  tick(3000);
+  header('CURRENT', b);
+  fix(0.048, 10);
+  tick(3000);
+  header('NEXT', c);
+});
+
 it.each(['imu', 'gps'] as const)(
   'keeps the confirmed %s visit through one backward fix and then advances normally',
   (source) => {

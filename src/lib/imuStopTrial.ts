@@ -264,6 +264,11 @@ class ConfirmedStop {
 
   constructor(private readonly guardRestart = false) {}
 
+  startFromMovingFix(t: number) {
+    this.phase = 'running';
+    this.runningSince = t;
+  }
+
   private canCheckDeparture(sample: MotionSample, gapMs: number) {
     if (this.stoppedAt == null) return true;
     const t = sample.timeMs;
@@ -399,6 +404,13 @@ export class ImuStopTrial {
 
   private get liveDetector() {
     return this.assisted ?? this.committedGuidance ?? this.guardedRestart;
+  }
+
+  // Only the live guidance starts from GPS. Reference classifiers observe
+  // motion alone, and braking evidence still requires a calibrated axis.
+  startFromMovingFix(t: number) {
+    if (this.previous == null && this.guardedRestart.phase === 'waiting')
+      this.guardedRestart.startFromMovingFix(t);
   }
 
   markArrivalApplied() {

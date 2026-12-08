@@ -2,27 +2,37 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { act, render } from '@testing-library/react-native';
+import type { LocationObject } from 'expo-location';
 import type { DeviceMotionMeasurement } from 'expo-sensors';
 import { createStore, Provider } from 'jotai';
+import { useEffect } from 'react';
 import { AppState } from 'react-native';
 import { type Station, TransportType } from '~/@types/graphql';
 import { EnabledImuArrival } from '~/components/DevImuArrival';
+import { useFirstStop } from '~/hooks/useFirstStop';
+import { useHeaderCommonData } from '~/hooks/useHeaderCommonData';
+import { useTransitionHeaderState } from '~/hooks/useTransitionHeaderState';
 import type { MotionSample, RouteStop } from '~/lib/imuShadow';
 import type { Recording } from '~/lib/imuShadowRecording';
 import * as trackDistances from '~/lib/trackDistances';
+import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import {
   imuMagneticGuidanceAtom,
   imuShadowEnabledAtom,
 } from '~/store/atoms/imuShadow';
 import { locationAtom } from '~/store/atoms/location';
-import { stationForHeaderAtom } from '~/store/atoms/navigation';
+import { enabledLanguagesAtom } from '~/store/atoms/navigation';
 import {
+  arrivedAtom,
+  observeStationVisitAtom,
   selectedBoundAtom,
   selectedDirectionAtom,
   stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
+import { translate } from '~/translation';
 import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
+import katakanaToHiragana from '~/utils/kanaToHiragana';
 import { createStation } from '~/utils/test/factories';
 
 let mockRoute: { stops: RouteStop[] };
@@ -30,8 +40,13 @@ let mockNext: Map<number, Station>;
 let mockReceive: ((data: DeviceMotionMeasurement) => void) | undefined;
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
 jest.mock('~/hooks/useNextStation', () => ({
-  useNextStation: (_ignorePass: boolean, origin?: Station) =>
-    mockNext.get(origin?.id ?? -1),
+  useNextStation: (_ignorePass: boolean, origin?: Station) => {
+    const { useCurrentStation } = jest.requireActual<
+      typeof import('~/hooks/useCurrentStation')
+    >('~/hooks/useCurrentStation');
+    const current = useCurrentStation();
+    return mockNext.get((origin ?? current)?.id ?? -1);
+  },
 }));
 jest.mock('~/hooks/useEstimateArrivalTimesRoute', () => ({
   useEstimateArrivalTimesRoute: () => ({
@@ -64,20 +79,107 @@ const root = required(process.env.TRAINLCD_REPLAY_ROOT, 'TRAINLCD_REPLAY_ROOT');
 const rail = { transportType: TransportType.Rail };
 const active = AppState.currentState;
 beforeEach(() => {
+  jest.useFakeTimers({
+    doNotFake: [
+      'Date',
+      'performance',
+      'nextTick',
+      'queueMicrotask',
+      'setImmediate',
+    ],
+  });
   AppState.currentState = 'active';
 });
 afterEach(() => {
   AppState.currentState = active;
   jest.restoreAllMocks();
+  jest.useRealTimers();
 });
+
+function HeaderCycle({
+  onCurrent,
+}: {
+  onCurrent: (station: Station | null) => void;
+}) {
+  useFirstStop(true);
+  useTransitionHeaderState();
+  const header = useHeaderCommonData();
+  const expectedText =
+    header?.headerLangState === 'KANA'
+      ? katakanaToHiragana(header.currentStation?.nameKatakana)
+      : header?.currentStation?.name;
+  const station =
+    header?.arrived &&
+    header.headerState.startsWith('CURRENT') &&
+    header.stateText === translate('nowStoppingAt') &&
+    header.stationText &&
+    header.stationText === expectedText
+      ? (header.currentStation ?? null)
+      : null;
+  useEffect(() => onCurrent(station), [onCurrent, station]);
+  return null;
+}
+
+type CurrentChange = { atMs: number; stationId: number | null };
+
+// Score the actual header interval, including leaving CURRENT before a tap or
+// returning to it during a dwell. Labels never enter the guidance replay.
+function scoreDwell(
+  changes: CurrentChange[],
+  stationId: number,
+  departureMs: number,
+  arrivalMs: number,
+  endMs: number,
+  includeLastSample = false
+) {
+  const visible = changes.filter(
+    (change, i) =>
+      change.stationId === stationId &&
+      (change.atMs < endMs || (includeLastSample && change.atMs === endMs)) &&
+      arrivalMs <= endMs &&
+      (changes[i + 1]?.atMs ?? Number.POSITIVE_INFINITY) > arrivalMs
+  );
+  const first = changes.find((change) => change.stationId === stationId);
+  return {
+    firstOffsetMs: first ? first.atMs - arrivalMs : null,
+    atTap: visible.some((change) => change.atMs <= arrivalMs),
+    duringDwell: visible.length > 0,
+    firstDuringDwellMs: visible.length
+      ? Math.max(0, visible[0].atMs - arrivalMs)
+      : null,
+    currentStartedDuringRun: changes.some(
+      (change) =>
+        change.stationId != null &&
+        change.atMs >= departureMs &&
+        change.atMs < arrivalMs
+    ),
+  };
+}
+
+function summarizeDwells(rows: ReturnType<typeof scoreDwell>[]) {
+  return {
+    stops: rows.length,
+    atArrivalTap: rows.filter((row) => row.atTap).length,
+    correctDuringDwell: rows.filter((row) => row.duringDwell).length,
+    missedDuringDwell: rows.filter((row) => !row.duringDwell).length,
+    neverShown: rows.filter((row) => row.firstOffsetMs == null).length,
+    firstShownEarly: rows.filter(
+      (row) => row.firstOffsetMs != null && row.firstOffsetMs < 0
+    ).length,
+    runsWithCurrentOnset: rows.filter((row) => row.currentStartedDuringRun)
+      .length,
+  };
+}
 
 async function replay(
   stops: Station[],
   samples: { observedAtMs: number; sample: MotionSample }[],
   origin = stops[0],
-  bound = stops[stops.length - 1]
+  bound = stops[stops.length - 1],
+  startMoving = false
 ) {
   const store = createStore();
+  store.set(enabledLanguagesAtom, ['JA']);
   store.set(stationsAtom, stops);
   store.set(stationAtom, origin);
   store.set(selectedBoundAtom, bound);
@@ -89,32 +191,48 @@ async function replay(
   jest
     .spyOn(performance, 'now')
     .mockImplementation(() => now - samples[0].observedAtMs);
+  const currentChanges: CurrentChange[] = [];
   const updates: {
     atMs: number;
     id: number;
     name: string;
     header: string | null;
   }[] = [];
-  const unsubscribe = store.sub(stationAtom, () => {
-    const s = store.get(stationAtom);
-    if (s?.id == null) throw new Error('Missing display station');
-    updates.push({
-      atMs: now,
-      id: s.id,
-      name: s.name ?? String(s.id),
-      header: store.get(stationForHeaderAtom)?.name ?? null,
+  // Simulate opening guidance in motion, with a recent moving fix from
+  // the observed origin. Neither position nor speed comes from a ride label.
+  const initialFix = startMoving
+    ? ({
+        timestamp: now - 6000,
+        coords: { accuracy: 2000, speed: 8, latitude: 0, longitude: 0 },
+      } as LocationObject)
+    : null;
+  if (initialFix) {
+    store.set(observeStationVisitAtom, origin, now - 15000, 'gps');
+    store.set(arrivedAtom, false);
+    store.set(locationAtom, initialFix);
+    store.set(etaAnchorAtom, {
+      kind: 'DEPARTED',
+      stationId: required(origin.id, 'origin'),
+      observedAtMs: initialFix.timestamp,
     });
-  });
+  }
   const previousDecision = getImuDecisionDiagnostics().recent.at(-1);
+  const displayed: { station: Station | null } = { station: null };
+  const onCurrent = (station: Station | null) => {
+    displayed.station = station;
+  };
   const view = render(
     <Provider store={store}>
+      <HeaderCycle onCurrent={onCurrent} />
       <EnabledImuArrival />
     </Provider>
   );
   try {
     await act(async () => {});
     for (const { observedAtMs, sample } of samples) {
+      const elapsedMs = Math.floor(observedAtMs) - Math.floor(now);
       now = observedAtMs;
+      act(() => jest.advanceTimersByTime(elapsedMs));
       const timestamp = sample.timeMs / 1000;
       if (sample.rotationDegPerSecond == null || !sample.acceleration)
         throw new Error('Incomplete replay sample');
@@ -133,8 +251,23 @@ async function replay(
           },
         } as DeviceMotionMeasurement)
       );
+      const station = displayed.station;
+      const currentId = station?.id ?? null;
+      if (currentChanges.at(-1)?.stationId !== currentId)
+        currentChanges.push({ atMs: now, stationId: currentId });
+      if (
+        station?.id != null &&
+        station.id !== (updates.at(-1)?.id ?? origin.id)
+      ) {
+        updates.push({
+          atMs: now,
+          id: station.id,
+          name: station.name ?? String(station.id),
+          header: station.name ?? null,
+        });
+      }
     }
-    expect(store.get(locationAtom)).toBeNull();
+    expect(store.get(locationAtom)).toBe(initialFix);
     const recent = getImuDecisionDiagnostics().recent;
     const decisions = recent.slice(
       previousDecision ? recent.indexOf(previousDecision) + 1 : 0
@@ -142,6 +275,7 @@ async function replay(
     expect(decisions.length).toBeGreaterThan(0);
     return {
       updates,
+      currentChanges,
       decisions: decisions.map(
         ({
           sensorMs,
@@ -163,96 +297,202 @@ async function replay(
       ),
     };
   } finally {
-    unsubscribe();
     view.unmount();
   }
 }
 
+it('excludes an early header lost before arrival and a header first shown after departure', () => {
+  const changes = [
+    { atMs: 10, stationId: 1 },
+    { atMs: 20, stationId: null },
+    { atMs: 50, stationId: 1 },
+  ];
+  const result = scoreDwell(changes, 1, 5, 30, 50);
+  expect(summarizeDwells([result])).toMatchObject({
+    neverShown: 0,
+    missedDuringDwell: 1,
+    firstShownEarly: 1,
+  });
+  expect(result).toEqual({
+    firstOffsetMs: -20,
+    atTap: false,
+    duringDwell: false,
+    firstDuringDwellMs: null,
+    currentStartedDuringRun: true,
+  });
+});
+
+// StationAPI cumulative arrival/departure minutes for the matching stop sequence.
 const routes = [
   {
     folder: 'handoff-2026-11-28/shinjuku',
+    minutes: [
+      [0, 0],
+      [2.000122457378013, 2.600122457378013],
+      [4.598516196355085, 5.198516196355085],
+      [6.803205093003421, 7.403205093003421],
+      [8.402675134733936, 9.002675134733936],
+      [10.296416683795107, 10.296416683795107],
+    ],
     names: ['新宿三丁目', '曙橋', '市ヶ谷', '九段下', '神保町', '小川町'],
   },
   {
     folder: 'marked-namboku-replay',
+    minutes: [
+      [0, 0],
+      [1.7854781531225974, 2.3854781531225973],
+      [3.987098676011464, 3.987098676011464],
+    ],
     names: ['麻布十番', '六本木一丁目', '溜池山王'],
   },
-  { folder: 'marked-oedo-replay', names: ['練馬春日町', '豊島園'] },
+  {
+    folder: 'marked-oedo-replay',
+    minutes: [
+      [0, 0],
+      [2.1559437389770717, 2.1559437389770717],
+    ],
+    names: ['練馬春日町', '豊島園'],
+  },
 ];
 
-it.each(routes)('replays $folder with fixed ETA', async ({ folder, names }) => {
-  const bytes = readFileSync(join(root, folder, 'input.json'));
-  const data: {
-    marks: number[];
-    sets: Record<string, { samples: number[][] }>;
-  } = JSON.parse(bytes.toString());
-  const stops = names.map((name, i) =>
-    createStation(90 + i, { name, line: rail })
-  );
-  mockNext = new Map(
-    stops
-      .slice(0, -1)
-      .map((s, i) => [required(s.id, 'station ID'), stops[i + 1]])
-  );
-  mockRoute = {
-    stops: stops.map((s, i) => ({
-      stationId: s.id,
-      stopsHere: true,
-      cumulativeMinutes: (i * 91.29) / 60,
-      departureCumulativeMinutes: (i * 91.29) / 60,
-    })),
-  };
-  jest.spyOn(trackDistances, 'getTrackDistance').mockReturnValue(null);
-  const epoch = 1_700_000_000_000;
-  const samples = (data.sets.full0 ?? data.sets.ride).samples.map(
-    ([seconds, x, y, z, gx, gy, gz, rotationDegPerSecond]) => ({
-      observedAtMs: epoch + seconds * 1000,
-      sample: {
-        timeMs: seconds * 1000,
-        acceleration: { x, y, z },
-        accelerationIncludingGravity: { x: x + gx, y: y + gy, z: z + gz },
-        rotationDegPerSecond,
-      },
-    })
-  );
-  const { updates, decisions } = await replay(stops, samples);
-  expect(data.marks.length).toBe(2 * (stops.length - 1));
-  const rows = stops.slice(1).map((s, i) => {
-    const markedSeconds = data.marks[2 * i + 1];
-    const update = updates.find((u) => u.id === s.id);
-    return {
-      expected: s.name,
-      markedSeconds,
-      atMark:
-        updates.filter((u) => u.atMs <= epoch + markedSeconds * 1000).at(-1)
-          ?.name ?? stops[0].name,
-      applied: update?.name ?? null,
-      header: update?.header ?? null,
-      appliedSeconds: update ? (update.atMs - epoch) / 1000 : null,
+it.each(
+  routes.flatMap((route) =>
+    ['fixed', 'route'].map((schedule) => ({ ...route, schedule }))
+  )
+)(
+  'replays $folder with $schedule ETA',
+  async ({ folder, names, minutes, schedule }) => {
+    const bytes = readFileSync(join(root, folder, 'input.json'));
+    const data: {
+      marks: number[];
+      sets: Record<string, { samples: number[][] }>;
+    } = JSON.parse(bytes.toString());
+    const stops = names.map((name, i) =>
+      createStation(90 + i, { name, line: rail })
+    );
+    mockNext = new Map(
+      stops
+        .slice(0, -1)
+        .map((s, i) => [required(s.id, 'station ID'), stops[i + 1]])
+    );
+    mockRoute = {
+      stops: stops.map((s, i) => ({
+        stationId: s.id,
+        stopsHere: true,
+        cumulativeMinutes:
+          schedule === 'route' ? minutes[i][0] : (i * 91.29) / 60,
+        departureCumulativeMinutes:
+          schedule === 'route' ? minutes[i][1] : (i * 91.29) / 60,
+      })),
     };
-  });
-  const lastSeconds = samples[samples.length - 1].sample.timeMs / 1000;
-  process.stdout.write(
-    `${JSON.stringify({
-      folder,
-      sha256: createHash('sha256').update(bytes).digest('hex'),
-      lastSeconds,
-      rows,
-      decisions,
-    })}\n`
-  );
-  expect(updates.map((u) => u.name)).toEqual(names.slice(1));
-  expect(updates.map((u) => u.header)).toEqual(names.slice(1));
-  const terminal = rows[rows.length - 1];
-  expect(terminal.appliedSeconds).toBeGreaterThanOrEqual(
-    terminal.markedSeconds
-  );
-  expect(terminal.appliedSeconds).toBeLessThanOrEqual(lastSeconds);
-  const early = rows.filter(
-    (r) => r.appliedSeconds != null && r.appliedSeconds < r.markedSeconds
-  );
-  expect(early.length).toBeLessThanOrEqual(rows.length - 1);
-});
+    jest.spyOn(trackDistances, 'getTrackDistance').mockReturnValue(null);
+    const epoch = 1_700_000_000_000;
+    const samples = (data.sets.full0 ?? data.sets.ride).samples.map(
+      ([seconds, x, y, z, gx, gy, gz, rotationDegPerSecond]) => ({
+        observedAtMs: epoch + seconds * 1000,
+        sample: {
+          timeMs: seconds * 1000,
+          acceleration: { x, y, z },
+          accelerationIncludingGravity: { x: x + gx, y: y + gy, z: z + gz },
+          rotationDegPerSecond,
+        },
+      })
+    );
+    const { updates, decisions, currentChanges } = await replay(stops, samples);
+    expect(data.marks.length).toBe(2 * (stops.length - 1));
+    const rows = stops.slice(1).map((s, i) => {
+      const markedSeconds = data.marks[2 * i + 1];
+      const update = updates.find((u) => u.id === s.id);
+      const atTap = currentChanges
+        .filter((change) => change.atMs <= epoch + markedSeconds * 1000)
+        .at(-1);
+
+      return {
+        ...scoreDwell(
+          currentChanges,
+          required(s.id, 'station'),
+          epoch + data.marks[2 * i] * 1000,
+          epoch + markedSeconds * 1000,
+          data.marks[2 * i + 2] == null
+            ? samples[samples.length - 1].observedAtMs
+            : epoch + data.marks[2 * i + 2] * 1000,
+          data.marks[2 * i + 2] == null
+        ),
+        expected: s.name,
+        markedSeconds,
+        atMark:
+          stops.find((station) => station.id === atTap?.stationId)?.name ??
+          null,
+        applied: update?.name ?? null,
+        header: update?.header ?? null,
+        appliedSeconds: update ? (update.atMs - epoch) / 1000 : null,
+      };
+    });
+    const lastSeconds = samples[samples.length - 1].sample.timeMs / 1000;
+    process.stdout.write(
+      `${JSON.stringify({
+        folder,
+        schedule,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        lastSeconds,
+        summary: summarizeDwells(rows),
+        rows,
+        decisions,
+      })}\n`
+    );
+    if (schedule === 'route') {
+      if (folder === 'handoff-2026-11-28/shinjuku') {
+        expect(summarizeDwells(rows).runsWithCurrentOnset).toBeLessThanOrEqual(
+          1
+        );
+      } else {
+        expect(rows.every((row) => row.duringDwell)).toBe(true);
+      }
+      return;
+    }
+    if (folder === 'handoff-2026-11-28/shinjuku') {
+      // The first stop after Akebonobashi spans the ETA gate but ends
+      // before the independently marked Ichigaya arrival.
+      const rejected = decisions.find(
+        (d) =>
+          d.targetId === stops[2].id && d.outcome === 'before-arrival-window'
+      );
+      const restart = decisions.find(
+        (d) =>
+          rejected && d.sensorMs > rejected.sensorMs && d.phase === 'running'
+      );
+      expect(restart).toBeDefined();
+      expect(rows[1].appliedSeconds).toBeGreaterThan(
+        required(restart, 'restart').sensorMs / 1000
+      );
+    }
+    if (folder === 'marked-oedo-replay') {
+      // Use a fixed start offset; arrival labels are read only for scoring.
+      const moving = samples.filter((row) => row.sample.timeMs >= 20000);
+      const resumed = await replay(stops, moving, stops[0], stops[1], true);
+      expect(resumed.updates.map((u) => u.name)).toEqual(names.slice(1));
+      const offset = (resumed.updates[0].atMs - epoch) / 1000 - data.marks[1];
+      process.stdout.write(
+        `${JSON.stringify({ movingStartOffsetSeconds: offset })}\n`
+      );
+      expect(offset).toBeGreaterThanOrEqual(0);
+      expect(resumed.updates[0].atMs).toBeLessThanOrEqual(
+        samples[samples.length - 1].observedAtMs
+      );
+    }
+    expect(updates.map((u) => u.name)).toEqual(names.slice(1));
+    expect(updates.map((u) => u.header)).toEqual(names.slice(1));
+    const terminal = rows[rows.length - 1];
+    expect(terminal.appliedSeconds).toBeGreaterThanOrEqual(
+      terminal.markedSeconds
+    );
+    expect(terminal.appliedSeconds).toBeLessThanOrEqual(lastSeconds);
+    const early = rows.filter(
+      (r) => r.appliedSeconds != null && r.appliedSeconds < r.markedSeconds
+    );
+    expect(early.length).toBeLessThanOrEqual(rows.length - 1);
+  }
+);
 
 it.each([true, false])(
   'replays the four archived timetables with distances enabled=%s',
@@ -288,7 +528,7 @@ it.each([true, false])(
               null)
             : null
         );
-      const { updates } = await replay(
+      const { updates, currentChanges } = await replay(
         stops,
         data.motion,
         required(byId.get(legs[0].fromId), 'origin station'),
@@ -298,11 +538,33 @@ it.each([true, false])(
       expect(updates.map((u) => u.id)).toEqual(
         arrivals.map((e) => legs[e.legIndex].toId)
       );
+      const departures = data.events.filter(
+        (event) => event.kind === 'departure'
+      );
+      const dwellScores = arrivals.map((arrival, i) => {
+        const start = required(
+          departures.find((e) => e.legIndex === arrival.legIndex),
+          'IMU departure'
+        );
+        const next = departures.find((e) => e.atMs > arrival.atMs);
+        return scoreDwell(
+          currentChanges,
+          updates[i].id,
+          start.atMs,
+          arrival.atMs,
+          next?.atMs ?? data.motion[data.motion.length - 1].observedAtMs,
+          next == null
+        );
+      });
+      expect(dwellScores.every((row) => row.duringDwell)).toBe(true);
       total += arrivals.length;
       process.stdout.write(
         `${JSON.stringify({
           file,
           useDistances,
+          dwellEndSource: 'imu-departure-or-record-end',
+          summary: summarizeDwells(dwellScores),
+          dwellScores,
           offsetsMs: arrivals.map((e, i) => updates[i].atMs - e.atMs),
         })}\n`
       );

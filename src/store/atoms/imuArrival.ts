@@ -52,6 +52,50 @@ const fixCoversStation = (fix: LocationObject, station: Station) => {
   );
 };
 
+// For an early physical stop, require the entire reported error circle inside
+// the smallest arrival radius. Nearby platforms must be outside that circle
+// even after allowing for their own arrival radius.
+export const fixConfirmsEarlyStop = (
+  fix: LocationObject | null,
+  ctx: ImuLegContext,
+  departureMs: number,
+  now: number
+) => {
+  const accuracy = fix?.coords?.accuracy;
+  if (
+    !fix ||
+    accuracy == null ||
+    !Number.isFinite(accuracy) ||
+    accuracy <= 0 ||
+    accuracy >= ARRIVED_MIN_THRESHOLD ||
+    !(
+      fix.timestamp > departureMs &&
+      fix.timestamp <= now &&
+      now - fix.timestamp <= LOCATION_TIME_INTERVAL
+    ) ||
+    !Number.isFinite(fix.coords.latitude) ||
+    !Number.isFinite(fix.coords.longitude)
+  )
+    return false;
+  const distance = (station: Station) =>
+    station.latitude == null || station.longitude == null
+      ? Number.NaN
+      : getDistance(fix.coords, {
+          latitude: station.latitude,
+          longitude: station.longitude,
+        });
+  return (
+    !sameStop(ctx.origin, ctx.target) &&
+    distance(ctx.target) + accuracy < ARRIVED_MIN_THRESHOLD &&
+    ctx.stations.every(
+      (station) =>
+        sameStop(station, ctx.target) ||
+        distance(station) >
+          ARRIVED_MAX_THRESHOLD + accuracy + getAccuracyBonus(accuracy)
+    )
+  );
+};
+
 // Fresh underground fixes can cover both ends of the active leg.
 const coversBothStops = (
   fix: LocationObject | null,
@@ -466,7 +510,13 @@ const getImuArrivalHoldReason = (
 
 export const applyImuArrivalWithReasonAtom = atom(
   null,
-  (get, set, ctx: ImuLegContext, elapsedSeconds?: number) => {
+  (
+    get,
+    set,
+    ctx: ImuLegContext,
+    elapsedSeconds?: number,
+    earlyFix?: LocationObject
+  ) => {
     const arrivedAtMs = Date.now();
     const departure = get(activeImuDepartureAtom);
     const matchingDeparture =
@@ -484,6 +534,8 @@ export const applyImuArrivalWithReasonAtom = atom(
       fix,
       fixSpeedMps
     );
+    if (holdReason === 'fresh-location' && earlyFix && fix === earlyFix)
+      holdReason = null;
     if (
       (holdReason == null ||
         (holdReason === 'fresh-location' &&
