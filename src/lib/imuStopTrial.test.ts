@@ -405,6 +405,11 @@ describe('stop detection after sustained running vibration', () => {
       ['running', 'stop', 'running'],
     ],
     [
+      'magnetic veto on restart after a vibration-only departure and stop',
+      { ...ride, field: 'quiet', restartPulse: true, vetoAtRestart: true },
+      ['running', 'stop', 'running'],
+    ],
+    [
       'brief acceleration in a long dwell',
       {
         ...ride,

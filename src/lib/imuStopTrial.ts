@@ -275,7 +275,7 @@ class ConfirmedStop {
   aboveThresholdMs: number | null = null;
   private lastScoreAt = Number.NEGATIVE_INFINITY;
   private stoppedAt: number | null = null;
-  private lastStopFromVibration = false;
+  protected lastStopFromVibration = false;
   private quietSince: number | null = null;
 
   constructor(private readonly guardRestart = false) {}
@@ -395,8 +395,8 @@ class ConfirmedStop {
     return this.phase === 'running' && this.brakeRelease?.pressureEligible;
   }
 
-  confirmStop(t: number, fromVibration = false) {
-    this.lastStopFromVibration = fromVibration;
+  confirmStop(t: number) {
+    this.lastStopFromVibration = false;
     this.phase = 'stop';
     this.highScoreSince = null;
     this.previousVeto = false;
@@ -488,9 +488,10 @@ class GuidedStop extends ConfirmedStop {
     ) {
       // Waiting and stopped detectors are already listening for a departure.
       if (raw === 'running') {
-        this.confirmStop(t, true);
+        this.confirmStop(t);
         this.lastRawPhase = this.phase;
       }
+      this.lastStopFromVibration = true;
       this.guidancePhase = 'stop';
       this.clearEvidence();
       this.observedRun = false;
