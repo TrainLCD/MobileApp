@@ -165,6 +165,8 @@ const departureDetector = () =>
   });
 
 const STOP_PROBABILITY = 0.65;
+const BRAKE_WINDOW_MS = 2000;
+const BRAKE_MEMORY_MS = 24_000;
 
 function meanHorizontal(frames: Frame[]) {
   const sum = [0, 0, 0];
@@ -182,6 +184,13 @@ function meanHorizontal(frames: Frame[]) {
 class BrakeReleaseEvidence {
   pressureEligible = false;
   private brakeMs = Number.NEGATIVE_INFINITY;
+  private vetoedBrakeSince: number | null = null;
+  private vetoedBrakeMs = Number.NEGATIVE_INFINITY;
+  private releaseAfterVeto: {
+    since: number;
+    peak: number;
+    settledSince: number | null;
+  } | null = null;
   private releaseMs: number | null = null;
   private peak = 0;
   private highScoreMs = Number.NEGATIVE_INFINITY;
@@ -191,22 +200,54 @@ class BrakeReleaseEvidence {
     private readonly up: number[]
   ) {}
 
+  private hasSettledRelease(
+    t: number,
+    along: number,
+    releasing: boolean,
+    quietField: boolean
+  ) {
+    if (!releasing || t - this.vetoedBrakeMs > BRAKE_MEMORY_MS) {
+      this.releaseAfterVeto = null;
+      return false;
+    }
+    this.releaseAfterVeto ??= {
+      since: t,
+      peak: along,
+      settledSince: null,
+    };
+    const release = this.releaseAfterVeto;
+    release.peak = Math.max(release.peak, along);
+    release.settledSince =
+      quietField && along < release.peak ? (release.settledSince ?? t) : null;
+    // Separate the two rolling acceleration windows: one pulse can otherwise
+    // appear as braking and release as it moves through the same average.
+    return (
+      release.since - this.vetoedBrakeMs >= BRAKE_WINDOW_MS &&
+      t - release.since >= BRAKE_WINDOW_MS &&
+      release.peak >= DEPARTURE_ACCEL &&
+      release.settledSince != null &&
+      t - release.settledSince >= 1000
+    );
+  }
+
   confirms(
     frames: Frame[],
     t: number,
     probability: number,
     up: number[],
     veto: boolean | null,
-    overdue: boolean
+    overdue: boolean,
+    quietField: boolean
   ) {
     this.pressureEligible = false;
-    const recent = frames.filter((frame) => frame.seconds >= t / 1000 - 2);
+    const recent = frames.filter(
+      (frame) => frame.seconds >= (t - BRAKE_WINDOW_MS) / 1000
+    );
     const sameTilt =
       up.reduce((sum, value, i) => sum + value * this.up[i], 0) >= 0.85;
     if (!sameTilt || veto) this.brakeMs = Number.NEGATIVE_INFINITY;
     const stable =
       sameTilt &&
-      !veto &&
       recent.length >= 8 &&
       quantile(
         recent.map((frame) => frame.signals[2]),
@@ -217,14 +258,24 @@ class BrakeReleaseEvidence {
     const lateral = Math.hypot(
       ...average.map((v, i) => v - along * this.axis[i])
     );
-    if (stable && along < -DEPARTURE_ACCEL && lateral < -along)
-      this.brakeMs = t;
+    const braking = stable && along < -DEPARTURE_ACCEL && lateral < -along;
+    const releasing = stable && along > 0.2 && lateral < along;
+    // A changing field vetoes a stop while the train is braking. Keep a
+    // separate history for sustained braking with uninterrupted magnetic data.
+    if (!stable || veto == null) this.vetoedBrakeMs = Number.NEGATIVE_INFINITY;
+    if (braking && veto) {
+      this.vetoedBrakeSince ??= t;
+      if (t - this.vetoedBrakeSince >= BRAKE_WINDOW_MS) this.vetoedBrakeMs = t;
+    } else {
+      this.vetoedBrakeSince = null;
+      if (braking) this.brakeMs = t;
+    }
     if (
-      !stable ||
-      along <= 0.2 ||
-      lateral >= along ||
-      t - this.brakeMs > 24_000
-    ) {
+      this.hasSettledRelease(t, along, releasing, quietField) &&
+      (probability >= 0.5 || (releaseProbability(frames) ?? 0) >= 0.5)
+    )
+      return true;
+    if (!releasing || veto || t - this.brakeMs > BRAKE_MEMORY_MS) {
       this.releaseMs = null;
       this.peak = 0;
       this.highScoreMs = Number.NEGATIVE_INFINITY;
@@ -233,7 +284,8 @@ class BrakeReleaseEvidence {
     this.releaseMs ??= t;
     this.peak = Math.max(this.peak, along);
     if (probability >= STOP_PROBABILITY) this.highScoreMs = t;
-    if (t - this.releaseMs < 2000 || this.peak < DEPARTURE_ACCEL) return false;
+    if (t - this.releaseMs < BRAKE_WINDOW_MS || this.peak < DEPARTURE_ACCEL)
+      return false;
     // Stable pressure can corroborate a diminishing brake release at the
     // existing majority-vote floor even when there was no recent score peak.
     this.pressureEligible =
@@ -373,7 +425,8 @@ class ConfirmedStop {
     p: number | null,
     up: number[],
     veto: boolean | null,
-    leg?: Pick<Leg, 'distanceM' | 'etaSeconds'>
+    leg?: Pick<Leg, 'distanceM' | 'etaSeconds'>,
+    quietField = false
   ) {
     // Measure from the latest classified departure, including restarts after held stops.
     const overdue =
@@ -384,7 +437,7 @@ class ConfirmedStop {
     if (
       p == null ||
       this.phase !== 'running' ||
-      !this.brakeRelease?.confirms(frames, t, p, up, veto, overdue)
+      !this.brakeRelease?.confirms(frames, t, p, up, veto, overdue, quietField)
     )
       return false;
     this.confirmStop(t);
@@ -670,7 +723,8 @@ export class ImuStopTrial {
       p,
       up,
       fieldVeto,
-      this.guidanceLeg
+      this.guidanceLeg,
+      useMagneticGuidance && quietField
     );
     for (const detector of [this.committedGuidance, this.assisted]) {
       if (!detector) continue;
@@ -688,7 +742,8 @@ export class ImuStopTrial {
         p,
         up,
         fieldVeto,
-        this.guidanceLeg
+        this.guidanceLeg,
+        useMagneticGuidance && quietField
       );
     }
     const candidatePressure =
