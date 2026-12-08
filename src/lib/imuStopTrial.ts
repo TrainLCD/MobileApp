@@ -186,9 +186,12 @@ function meanHorizontal(frames: Frame[]) {
 class BrakeReleaseEvidence {
   pressureEligible = false;
   private brakeMs = Number.NEGATIVE_INFINITY;
-  private brakeAttitude?: MotionSample['rotation'];
+  private vetoedBrake: {
+    timeMs: number;
+    attitude?: MotionSample['rotation'];
+    handlingObserved: boolean;
+  } | null = null;
   private vetoedBrakeSince: number | null = null;
-  private vetoedBrakeMs = Number.NEGATIVE_INFINITY;
   private releaseAfterVeto: {
     since: number;
     peak: number;
@@ -204,18 +207,18 @@ class BrakeReleaseEvidence {
   ) {}
 
   private keptBrakeAttitude(attitude: MotionSample['rotation']) {
-    const reference = this.brakeAttitude;
+    const reference = this.vetoedBrake?.attitude;
     if (!reference || !attitude) return false;
     let change = 0;
     for (const axis of ['alpha', 'beta', 'gamma'] as const) {
-      const delta = attitude[axis] - reference[axis];
-      change += Math.abs(Math.atan2(Math.sin(delta), Math.cos(delta)));
+      const arc = Math.abs(attitude[axis] - reference[axis]) % (2 * Math.PI);
+      change += Math.min(arc, 2 * Math.PI - arc);
     }
     return change <= (MAX_HANDLING_ROTATION_DEG * Math.PI) / 180;
   }
 
   private keptBrakeAxes(recent: Frame[]) {
-    if (!this.brakeAttitude || recent.length < 8) return false;
+    if (!this.vetoedBrake?.attitude || recent.length < 8) return false;
     let rotation = 0;
     return recent.every((frame, index) => {
       if (index > 0 && frame.signals[2] > MAX_ROTATION_DEG_PER_SECOND) {
@@ -235,7 +238,7 @@ class BrakeReleaseEvidence {
     releasing: boolean,
     quietField: boolean
   ) {
-    if (!releasing || t - this.vetoedBrakeMs > BRAKE_MEMORY_MS) {
+    if (!releasing || !this.vetoedBrake) {
       this.releaseAfterVeto = null;
       return false;
     }
@@ -251,7 +254,7 @@ class BrakeReleaseEvidence {
     // Separate the two rolling acceleration windows: one pulse can otherwise
     // appear as braking and release as it moves through the same average.
     return (
-      release.since - this.vetoedBrakeMs >= BRAKE_WINDOW_MS &&
+      release.since - this.vetoedBrake.timeMs >= BRAKE_WINDOW_MS &&
       t - release.since >= BRAKE_WINDOW_MS &&
       release.peak >= DEPARTURE_ACCEL &&
       release.settledSince != null &&
@@ -293,24 +296,42 @@ class BrakeReleaseEvidence {
     // separate history for sustained braking with uninterrupted magnetic data.
     // A short rate spike can occur without changing the calibrated phone axes.
     // Bound the total change of the three Euler angles throughout the window.
-    const attitude = recent.at(-1)?.attitude;
+    if (this.vetoedBrake && t - this.vetoedBrake.timeMs > BRAKE_MEMORY_MS) {
+      this.vetoedBrake = null;
+    }
     const rotationSpike = recent.some(
       (frame) => frame.signals[2] > MAX_ROTATION_DEG_PER_SECOND
     );
+    if (rotationSpike && this.vetoedBrake) {
+      this.vetoedBrake.handlingObserved = true;
+    }
     const keepBrake =
       sameTilt &&
       veto != null &&
       recent.length >= 8 &&
-      (!rotationSpike || this.keptBrakeAxes(recent));
+      ((!rotationSpike && !this.vetoedBrake?.handlingObserved) ||
+        this.keptBrakeAxes(recent));
     if (!keepBrake) {
-      this.vetoedBrakeMs = Number.NEGATIVE_INFINITY;
-      this.brakeAttitude = undefined;
+      this.vetoedBrake = null;
     }
     if (braking && veto && keepBrake) {
       this.vetoedBrakeSince ??= t;
       if (t - this.vetoedBrakeSince >= BRAKE_WINDOW_MS) {
-        this.vetoedBrakeMs = t;
-        this.brakeAttitude = attitude;
+        // Fix the reference at the last verified braking sample before handling.
+        // Later braking can extend the time but cannot absorb another rotation.
+        if (
+          !this.vetoedBrake ||
+          (!rotationSpike &&
+            this.vetoedBrakeSince - this.vetoedBrake.timeMs >= BRAKE_WINDOW_MS)
+        ) {
+          // A later sustained brake with a non-overlapping acceleration window
+          // supplies its own independent reference.
+          this.vetoedBrake = { timeMs: t, handlingObserved: false };
+        }
+        if (!this.vetoedBrake.handlingObserved) {
+          this.vetoedBrake.attitude = recent.at(-1)?.attitude;
+        }
+        this.vetoedBrake.timeMs = t;
       }
     } else {
       this.vetoedBrakeSince = null;

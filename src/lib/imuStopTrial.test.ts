@@ -295,6 +295,7 @@ test.each([
     false,
     { end: 364, excursion: 0, age: 0 },
   ],
+  ['two separate twelve-degree turns', false, { end: 0, excursion: 0, age: 0 }],
   ['lateral release', false],
   ['acceleration still rising', false],
   ['overlapping braking and release windows', false],
@@ -348,30 +349,27 @@ test.each([
       }
       const isolatedRotation =
         scenario === 'isolated rotation after the brief rotation';
+      let alpha: number = i === 363 ? (attitude?.excursion ?? 0) : 0;
+      let rotationRate = i >= 361 && i <= rotationEnd ? 30 : 0;
+      if (isolatedRotation && i >= 391) {
+        alpha = 0.35;
+        if (i === 391) rotationRate = 200;
+      }
+      if (scenario === 'two separate twelve-degree turns') {
+        const turn = (12 * Math.PI) / 180;
+        if (i >= 326) alpha += turn;
+        if (i >= 356) alpha += turn;
+        if (i === 326 || i === 356) rotationRate = 120;
+      }
       const sample = trial.step(
         {
           timeMs: i * 100,
           acceleration: { x, y, z: 0 },
           accelerationIncludingGravity: { x, y, z: 9.81 },
           rotation: attitude
-            ? {
-                alpha:
-                  isolatedRotation && i >= 391
-                    ? 0.35
-                    : i === 363
-                      ? attitude.excursion
-                      : 0,
-                beta: 0,
-                gamma: 0,
-                timestamp: i / 10 - attitude.age,
-              }
+            ? { alpha, beta: 0, gamma: 0, timestamp: i / 10 - attitude.age }
             : undefined,
-          rotationDegPerSecond:
-            isolatedRotation && i === 391
-              ? 200
-              : i >= 361 && i <= rotationEnd
-                ? 30
-                : 0,
+          rotationDegPerSecond: rotationRate,
         },
         scenario !== 'magnetic guidance disabled'
       );
