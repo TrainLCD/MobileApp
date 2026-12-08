@@ -1,5 +1,6 @@
 import { resolveRunningStateText } from '~/utils/resolveRunningStateText';
 import { accentColorFor } from '~/utils/stopListAccentColor';
+import { RideDisplayObservation } from './RideDisplayObservation';
 
 export { accentColorFor } from '~/utils/stopListAccentColor';
 
@@ -1699,6 +1700,7 @@ const PortraitMain: React.FC<Props> = ({ onPress, onTransferPress }) => {
         { backgroundColor: colors.background, paddingTop: topInset },
       ]}
     >
+      <RideDisplayObservation data={commonData} layout="portrait" />
       <AccentWash
         color={accentColor}
         opacity={colors.isDark ? WASH_OPACITY_DARK : WASH_OPACITY_LIGHT}

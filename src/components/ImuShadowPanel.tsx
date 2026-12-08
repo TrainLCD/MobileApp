@@ -67,6 +67,7 @@ import { getEtaPhaseNow } from '~/utils/etaPhaseNow';
 import { exportImuShadow } from '~/utils/exportImuShadow';
 import { recordStopScore } from '~/utils/imuDecisionDiagnostics';
 import { getTimetableService } from '~/utils/isPass';
+import { observeRide } from '~/utils/rideObservation';
 
 type Subscription = { remove(): void };
 const MAX_DURATION_MS = 30 * 60 * 1000;
@@ -849,6 +850,10 @@ export const ImuShadowPanel = () => {
     const value = readEstimate(recording, atMs);
     recordDeparture(recording, atMs, value);
     recordEvent(recording, 'arrival', leg.toId, atMs, value);
+    observeRide(store, 'actual_arrival', atMs, {
+      stationId: leg.toId,
+      source: 'recorder_tap',
+    });
     if (recording.mode === 'imu') store.set(resetImuSensorDepartureAtom, leg);
     arrivalMarkedAtRef.current = atMs;
     setArrivalMarked(true);
@@ -960,6 +965,10 @@ export const ImuShadowPanel = () => {
               )
                 return;
               leg.actualDepartureAtMs = Date.now();
+              observeRide(store, 'actual_departure', leg.actualDepartureAtMs, {
+                stationId: leg.leg.fromId,
+                source: 'recorder_tap',
+              });
               setDepartureMarked(true);
             }}
           />
