@@ -250,7 +250,7 @@ export type MotionSample = {
   acceleration: Vector | null;
   accelerationIncludingGravity: Vector;
   rotationDegPerSecond: number | null;
-  rotation?: { alpha: number; beta: number; gamma: number };
+  rotation?: { alpha: number; beta: number; gamma: number; timestamp?: number };
 };
 export type Phase =
   | 'waiting'
@@ -320,7 +320,7 @@ export const MAX_HORIZONTAL_ACCEL = 2.5;
 export const DEPARTURE_ACCEL = 0.3;
 export const DEPARTURE_SECONDS = 1;
 const MAX_HANDLING_MS = 500;
-const MAX_HANDLING_ROTATION_DEG = 15;
+export const MAX_HANDLING_ROTATION_DEG = 15;
 const STOP_SECONDS = 2;
 const ETA_UPDATE_SECONDS = 10;
 

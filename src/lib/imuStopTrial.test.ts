@@ -274,11 +274,30 @@ test.each([
   ['magnetic guidance disabled', false],
   ['missing field between braking and release', false],
   ['rotation after braking', false],
+  [
+    'brief rotation with observed attitude',
+    true,
+    { end: 364, excursion: 0, age: 0 },
+  ],
+  [
+    'changed attitude during rotation',
+    false,
+    { end: 364, excursion: 0.5, age: 0 },
+  ],
+  [
+    'sustained rotation with observed attitude',
+    false,
+    { end: 380, excursion: 0, age: 0 },
+  ],
+  ['stale attitude during rotation', false, { end: 364, excursion: 0, age: 1 }],
   ['lateral release', false],
   ['acceleration still rising', false],
   ['overlapping braking and release windows', false],
   ['brief braking', false],
-] as const)('braking during a magnetic veto with %s', (scenario, expected) => {
+] as const)('braking during a magnetic veto with %s', (...args) => {
+  const [scenario, expected, attitude] = args;
+  const rotationEnd =
+    attitude?.end ?? (scenario === 'rotation after braking' ? 380 : 0);
   const primary = jest.replaceProperty(
     jest.requireActual<{ trees: number[][][] }>(
       '../../assets/imu/stop-forest.json'
@@ -327,10 +346,15 @@ test.each([
           timeMs: i * 100,
           acceleration: { x, y, z: 0 },
           accelerationIncludingGravity: { x, y, z: 9.81 },
-          rotationDegPerSecond:
-            scenario === 'rotation after braking' && i >= 361 && i <= 380
-              ? 30
-              : 0,
+          rotation: attitude
+            ? {
+                alpha: i === 363 ? attitude.excursion : 0,
+                beta: 0,
+                gamma: 0,
+                timestamp: i / 10 - attitude.age,
+              }
+            : undefined,
+          rotationDegPerSecond: i >= 361 && i <= rotationEnd ? 30 : 0,
         },
         scenario !== 'magnetic guidance disabled'
       );
