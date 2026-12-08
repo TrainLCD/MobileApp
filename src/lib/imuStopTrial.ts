@@ -7,6 +7,7 @@ import {
   ImuShadowEstimator,
   type Leg,
   MAX_GAP_SECONDS,
+  MAX_HANDLING_ROTATION_DEG,
   MAX_HORIZONTAL_ACCEL,
   MAX_ROTATION_DEG_PER_SECOND,
   type MotionSample,
@@ -23,6 +24,7 @@ const featureWindowsSeconds = [
 ] as const;
 const floors = [0.04, 0.04, 1, 0.04, 0.04, 0.04, 1, 0.04, 0.04];
 type Frame = {
+  attitude?: MotionSample['rotation'];
   seconds: number;
   signals: number[];
   horizontal: number[];
@@ -184,8 +186,12 @@ function meanHorizontal(frames: Frame[]) {
 class BrakeReleaseEvidence {
   pressureEligible = false;
   private brakeMs = Number.NEGATIVE_INFINITY;
+  private vetoedBrake: {
+    timeMs: number;
+    attitude?: MotionSample['rotation'];
+    handlingObserved: boolean;
+  } | null = null;
   private vetoedBrakeSince: number | null = null;
-  private vetoedBrakeMs = Number.NEGATIVE_INFINITY;
   private releaseAfterVeto: {
     since: number;
     peak: number;
@@ -200,13 +206,39 @@ class BrakeReleaseEvidence {
     private readonly up: number[]
   ) {}
 
+  private keptBrakeAttitude(attitude: MotionSample['rotation']) {
+    const reference = this.vetoedBrake?.attitude;
+    if (!reference || !attitude) return false;
+    let change = 0;
+    for (const axis of ['alpha', 'beta', 'gamma'] as const) {
+      const arc = Math.abs(attitude[axis] - reference[axis]) % (2 * Math.PI);
+      change += Math.min(arc, 2 * Math.PI - arc);
+    }
+    return change <= (MAX_HANDLING_ROTATION_DEG * Math.PI) / 180;
+  }
+
+  private keptBrakeAxes(recent: Frame[]) {
+    if (!this.vetoedBrake?.attitude || recent.length < 8) return false;
+    let rotation = 0;
+    return recent.every((frame, index) => {
+      if (index > 0 && frame.signals[2] > MAX_ROTATION_DEG_PER_SECOND) {
+        rotation +=
+          frame.signals[2] * (frame.seconds - recent[index - 1].seconds);
+      }
+      return (
+        rotation < MAX_HANDLING_ROTATION_DEG &&
+        this.keptBrakeAttitude(frame.attitude)
+      );
+    });
+  }
+
   private hasSettledRelease(
     t: number,
     along: number,
     releasing: boolean,
     quietField: boolean
   ) {
-    if (!releasing || t - this.vetoedBrakeMs > BRAKE_MEMORY_MS) {
+    if (!releasing || !this.vetoedBrake) {
       this.releaseAfterVeto = null;
       return false;
     }
@@ -222,7 +254,7 @@ class BrakeReleaseEvidence {
     // Separate the two rolling acceleration windows: one pulse can otherwise
     // appear as braking and release as it moves through the same average.
     return (
-      release.since - this.vetoedBrakeMs >= BRAKE_WINDOW_MS &&
+      release.since - this.vetoedBrake.timeMs >= BRAKE_WINDOW_MS &&
       t - release.since >= BRAKE_WINDOW_MS &&
       release.peak >= DEPARTURE_ACCEL &&
       release.settledSince != null &&
@@ -262,13 +294,48 @@ class BrakeReleaseEvidence {
     const releasing = stable && along > 0.2 && lateral < along;
     // A changing field vetoes a stop while the train is braking. Keep a
     // separate history for sustained braking with uninterrupted magnetic data.
-    if (!stable || veto == null) this.vetoedBrakeMs = Number.NEGATIVE_INFINITY;
-    if (braking && veto) {
+    // A short rate spike can occur without changing the calibrated phone axes.
+    // Bound the total change of the three Euler angles throughout the window.
+    if (this.vetoedBrake && t - this.vetoedBrake.timeMs > BRAKE_MEMORY_MS) {
+      this.vetoedBrake = null;
+    }
+    const rotationSpike = recent.some(
+      (frame) => frame.signals[2] > MAX_ROTATION_DEG_PER_SECOND
+    );
+    if (rotationSpike && this.vetoedBrake) {
+      this.vetoedBrake.handlingObserved = true;
+    }
+    const keepBrake =
+      sameTilt &&
+      veto != null &&
+      recent.length >= 8 &&
+      ((!rotationSpike && !this.vetoedBrake?.handlingObserved) ||
+        this.keptBrakeAxes(recent));
+    if (!keepBrake) {
+      this.vetoedBrake = null;
+    }
+    if (braking && veto && keepBrake) {
       this.vetoedBrakeSince ??= t;
-      if (t - this.vetoedBrakeSince >= BRAKE_WINDOW_MS) this.vetoedBrakeMs = t;
+      if (t - this.vetoedBrakeSince >= BRAKE_WINDOW_MS) {
+        // Fix the reference at the last verified braking sample before handling.
+        // Later braking can extend the time but cannot absorb another rotation.
+        if (
+          !this.vetoedBrake ||
+          (!rotationSpike &&
+            this.vetoedBrakeSince - this.vetoedBrake.timeMs >= BRAKE_WINDOW_MS)
+        ) {
+          // A later sustained brake with a non-overlapping acceleration window
+          // supplies its own independent reference.
+          this.vetoedBrake = { timeMs: t, handlingObserved: false };
+        }
+        if (!this.vetoedBrake.handlingObserved) {
+          this.vetoedBrake.attitude = recent.at(-1)?.attitude;
+        }
+        this.vetoedBrake.timeMs = t;
+      }
     } else {
       this.vetoedBrakeSince = null;
-      if (braking) this.brakeMs = t;
+      if (braking && !veto) this.brakeMs = t;
     }
     if (
       this.hasSettledRelease(t, along, releasing, quietField) &&
@@ -656,6 +723,12 @@ export class ImuStopTrial {
     const last = (this.frames.length && this.previous?.acceleration) || a;
     const change = Math.hypot(a.x - last.x, a.y - last.y, a.z - last.z);
     this.frames.push({
+      // Android reports the latest independent orientation and motion events.
+      attitude:
+        sample.rotation?.timestamp != null &&
+        Math.abs(sample.rotation.timestamp - seconds) <= MAX_GAP_SECONDS
+          ? sample.rotation
+          : undefined,
       seconds,
       horizontal,
       vertical,
