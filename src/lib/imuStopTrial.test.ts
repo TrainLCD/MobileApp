@@ -266,6 +266,87 @@ test.each([
   }
 );
 
+test.each([
+  ['motion vote', true],
+  ['release vote', true],
+  ['no vote', false],
+  ['field still changing', false],
+  ['magnetic guidance disabled', false],
+  ['missing field between braking and release', false],
+  ['rotation after braking', false],
+  ['lateral release', false],
+  ['acceleration still rising', false],
+  ['overlapping braking and release windows', false],
+  ['brief braking', false],
+] as const)('braking during a magnetic veto with %s', (scenario, expected) => {
+  const primary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/stop-forest.json'
+    ),
+    'trees',
+    [[[scenario === 'motion vote' ? 0.56 : 0.4]]]
+  );
+  const auxiliary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/brake-release-forest.json'
+    ),
+    'trees',
+    [[[scenario === 'no vote' || scenario === 'motion vote' ? 0.49 : 0.51]]]
+  );
+  const trial = new ImuStopTrial();
+  const release =
+    scenario === 'overlapping braking and release windows' ? 340 : 400;
+  let confirmed = false;
+  try {
+    for (let i = 0; i <= 485; i++) {
+      const braking =
+        i >= (scenario === 'brief braking' ? 330 : 290) && i < 340;
+      let x = 0;
+      if (i >= 10 && i < 35) x = 0.6;
+      if (braking) x = -0.6;
+      if (i >= release) {
+        x =
+          scenario === 'acceleration still rising'
+            ? 0.3 + (i - release) * 0.005
+            : i < release + 25
+              ? 0.45
+              : 0.25;
+      }
+      const y = scenario === 'lateral release' && i >= release ? 0.7 : 0;
+      if (
+        scenario !== 'missing field between braking and release' ||
+        i < 361 ||
+        i > 380
+      ) {
+        const changing =
+          (i >= 260 && i <= 360) || scenario === 'field still changing';
+        trial.addField(i * 100, 50 + (changing ? (i % 2) * 10 : 0));
+      }
+      const sample = trial.step(
+        {
+          timeMs: i * 100,
+          acceleration: { x, y, z: 0 },
+          accelerationIncludingGravity: { x, y, z: 9.81 },
+          rotationDegPerSecond:
+            scenario === 'rotation after braking' && i >= 361 && i <= 380
+              ? 30
+              : 0,
+        },
+        scenario !== 'magnetic guidance disabled'
+      );
+      if (sample?.brakeReleaseConfirmed) {
+        expect(sample.guardedRestart).toBe('stop');
+        expect(i).toBeGreaterThanOrEqual(release);
+        confirmed = true;
+      }
+    }
+    expect(confirmed).toBe(expected);
+  } finally {
+    auxiliary.restore();
+    primary.restore();
+  }
+});
+
 test('an intermediate stop restarts the overdue clock even when the route ETA is unchanged', () => {
   const primary = jest.replaceProperty(
     jest.requireActual<{ trees: number[][][] }>(
