@@ -274,11 +274,36 @@ test.each([
   ['magnetic guidance disabled', false],
   ['missing field between braking and release', false],
   ['rotation after braking', false],
+  [
+    'brief rotation with observed attitude',
+    true,
+    { end: 364, excursion: 0, age: 0 },
+  ],
+  [
+    'changed attitude during rotation',
+    false,
+    { end: 364, excursion: 0.5, age: 0 },
+  ],
+  [
+    'sustained rotation with observed attitude',
+    false,
+    { end: 380, excursion: 0, age: 0 },
+  ],
+  ['stale attitude during rotation', false, { end: 364, excursion: 0, age: 1 }],
+  [
+    'isolated rotation after the brief rotation',
+    false,
+    { end: 364, excursion: 0, age: 0 },
+  ],
+  ['two separate twelve-degree turns', false, { end: 0, excursion: 0, age: 0 }],
   ['lateral release', false],
   ['acceleration still rising', false],
   ['overlapping braking and release windows', false],
   ['brief braking', false],
-] as const)('braking during a magnetic veto with %s', (scenario, expected) => {
+] as const)('braking during a magnetic veto with %s', (...args) => {
+  const [scenario, expected, attitude] = args;
+  const rotationEnd =
+    attitude?.end ?? (scenario === 'rotation after braking' ? 380 : 0);
   const primary = jest.replaceProperty(
     jest.requireActual<{ trees: number[][][] }>(
       '../../assets/imu/stop-forest.json'
@@ -322,15 +347,29 @@ test.each([
           (i >= 260 && i <= 360) || scenario === 'field still changing';
         trial.addField(i * 100, 50 + (changing ? (i % 2) * 10 : 0));
       }
+      const isolatedRotation =
+        scenario === 'isolated rotation after the brief rotation';
+      let alpha: number = i === 363 ? (attitude?.excursion ?? 0) : 0;
+      let rotationRate = i >= 361 && i <= rotationEnd ? 30 : 0;
+      if (isolatedRotation && i >= 391) {
+        alpha = 0.35;
+        if (i === 391) rotationRate = 200;
+      }
+      if (scenario === 'two separate twelve-degree turns') {
+        const turn = (12 * Math.PI) / 180;
+        if (i >= 326) alpha += turn;
+        if (i >= 356) alpha += turn;
+        if (i === 326 || i === 356) rotationRate = 120;
+      }
       const sample = trial.step(
         {
           timeMs: i * 100,
           acceleration: { x, y, z: 0 },
           accelerationIncludingGravity: { x, y, z: 9.81 },
-          rotationDegPerSecond:
-            scenario === 'rotation after braking' && i >= 361 && i <= 380
-              ? 30
-              : 0,
+          rotation: attitude
+            ? { alpha, beta: 0, gamma: 0, timestamp: i / 10 - attitude.age }
+            : undefined,
+          rotationDegPerSecond: rotationRate,
         },
         scenario !== 'magnetic guidance disabled'
       );
