@@ -275,6 +275,7 @@ class ConfirmedStop {
   aboveThresholdMs: number | null = null;
   private lastScoreAt = Number.NEGATIVE_INFINITY;
   private stoppedAt: number | null = null;
+  private lastStopFromVibration = false;
   private quietSince: number | null = null;
 
   constructor(private readonly guardRestart = false) {}
@@ -348,7 +349,9 @@ class ConfirmedStop {
       return null;
     }
     this.highScoreSince ??= t;
-    if (veto && this.runningSince <= t - 2000) {
+    // After a vibration-confirmed stop, a lingering stop score can overlap
+    // the next acceleration. Honor the magnetic veto from that departure.
+    if (veto && (this.lastStopFromVibration || this.runningSince <= t - 2000)) {
       this.aboveSince = null;
       return true;
     }
@@ -392,7 +395,8 @@ class ConfirmedStop {
     return this.phase === 'running' && this.brakeRelease?.pressureEligible;
   }
 
-  confirmStop(t: number) {
+  confirmStop(t: number, fromVibration = false) {
+    this.lastStopFromVibration = fromVibration;
     this.phase = 'stop';
     this.highScoreSince = null;
     this.previousVeto = false;
@@ -482,6 +486,11 @@ class GuidedStop extends ConfirmedStop {
       (raw !== 'running' || quietField) &&
       (raw !== 'stop' || veto == null || (quietField && motion >= 0.5))
     ) {
+      // Waiting and stopped detectors are already listening for a departure.
+      if (raw === 'running') {
+        this.confirmStop(t, true);
+        this.lastRawPhase = this.phase;
+      }
       this.guidancePhase = 'stop';
       this.clearEvidence();
       this.observedRun = false;

@@ -352,6 +352,8 @@ describe('stop detection after sustained running vibration', () => {
 
   const ride = {
     directionalDeparture: false,
+    restartPulse: false,
+    vetoAtRestart: false,
     vibrationTicks: 175,
     gap: false,
     field: 'missing',
@@ -380,6 +382,27 @@ describe('stop detection after sustained running vibration', () => {
       'coasting followed by a quiet field',
       { ...ride, directionalDeparture: true, field: 'quiet' },
       stop,
+    ],
+    [
+      'directional departure after a stop confirmed by a quiet field',
+      {
+        ...ride,
+        directionalDeparture: true,
+        field: 'quiet',
+        restartPulse: true,
+      },
+      ['running', 'stop', 'running'],
+    ],
+    [
+      'magnetic veto while the old stop score overlaps a directional restart',
+      {
+        ...ride,
+        directionalDeparture: true,
+        field: 'quiet',
+        restartPulse: true,
+        vetoAtRestart: true,
+      },
+      ['running', 'stop', 'running'],
     ],
     [
       'brief acceleration in a long dwell',
@@ -419,8 +442,13 @@ describe('stop detection after sustained running vibration', () => {
       // also start the reference detector, which provides an independent check.
       let x = vibrating ? 0.3 * (-1) ** tick : 0;
       if (config.directionalDeparture && tick >= 10 && tick < 35) x = 0.6;
+      // No running vibration after this stop: only the directional pulse can restart guidance.
+      if (config.restartPulse && tick >= 600 && tick < 625) x = 0.6;
+      if (config.vetoAtRestart && tick === 600) primary.replaceValue([[[0.8]]]);
+      if (config.vetoAtRestart && tick === 625) primary.replaceValue([[[0.3]]]);
       if (config.field !== 'missing') {
         const variable =
+          (config.vetoAtRestart && tick >= 600 && tick < 625) ||
           config.field === 'variable' ||
           (config.field === 'moving' && vibrating);
         trial.addField(tick * 100, 40 + (variable ? 10 * (tick % 2) : 0));
@@ -435,9 +463,15 @@ describe('stop detection after sustained running vibration', () => {
         true
       );
       if (!result) continue;
-      reference = result.baseline;
-      if (previous !== result.guardedRestart)
+      // Compare the reference up to the added restart stimulus.
+      if (!config.restartPulse || tick < 600) reference = result.baseline;
+      if (previous !== result.guardedRestart) {
+        if (config.restartPulse && phases.at(-1) === 'stop') {
+          expect(tick).toBeGreaterThanOrEqual(600);
+          expect(tick).toBeLessThan(625);
+        }
         phases.push(result.guardedRestart);
+      }
       previous = result.guardedRestart;
     }
     expect(reference).toBe(config.directionalDeparture ? 'running' : 'waiting');
