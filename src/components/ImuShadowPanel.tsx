@@ -604,6 +604,7 @@ export const ImuShadowPanel = () => {
         setTrialOutput(null);
       };
       let lastGuidancePhase: StopTrialPhase = 'waiting';
+      let lastCorrection = store.get(manualStationCorrectionAtom);
       const magneticGuidanceEnabled = store.get(imuMagneticGuidanceAtom);
       const recording: Recording = {
         schemaVersion: 1,
@@ -765,11 +766,22 @@ export const ImuShadowPanel = () => {
           }
           if (decision && trialLog) {
             const phase = decision.assistedPhase ?? decision.guardedRestart;
+            // A manual selection retires the old leg's departure. Send the next
+            // live running observation so the new leg can start its own clock.
+            const correction = store.get(manualStationCorrectionAtom);
+            const correctedLeg =
+              correction !== lastCorrection &&
+              correction != null &&
+              correction.stations === store.get(stationsAtom) &&
+              correction.station === store.get(stationAtom) &&
+              trial.guidanceLeg != null;
             if (
+              (correctedLeg && phase === 'running') ||
               phase !== lastGuidancePhase ||
               phase === 'stop' ||
               decision.comparisonChanged
             ) {
+              lastCorrection = correction;
               lastGuidancePhase = phase;
               store.set(recordedRidePhaseAtom, {
                 phase: lastGuidancePhase,

@@ -91,6 +91,7 @@ const stationVisitAtom = atom<{
   station: Station;
   timestamp: number;
   source: 'gps' | 'imu';
+  referenceFix: ExtractAtomValue<typeof locationAtom>;
   origin: Station | null;
   correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
 } | null>(null);
@@ -134,6 +135,7 @@ export const observeStationVisitAtom = atom(
       timestamp,
       correction,
       source: source === 'gps-correction' ? 'gps' : source,
+      referenceFix: source === 'imu' ? get(locationAtom) : null,
       origin:
         previous &&
         previous.correction === correction &&

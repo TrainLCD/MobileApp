@@ -43,6 +43,11 @@ export const useManualCurrentStation = () => {
       });
       store.set(manualStationCorrectionAtom, {
         station,
+        guidance: {
+          timestamp,
+          bound,
+          direction: store.get(selectedDirectionAtom),
+        },
         location: store.get(locationAtom),
         stations: store.get(stationsAtom),
       });
