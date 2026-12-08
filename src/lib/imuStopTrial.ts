@@ -120,8 +120,8 @@ function forestVote(trees: number[][][], features: number[]) {
 
 // The release model was trained on 10 Hz motion in four trailing windows.
 // Reject a window if its span differs by more than one accepted sensor gap.
-function hasReleaseVote(frames: Frame[]) {
-  if (frames.length < 160) return false;
+function releaseProbability(frames: Frame[]): number | null {
+  if (frames.length < 160) return null;
   const features: number[] = [];
   for (const [far, near] of [
     [10, 0],
@@ -131,7 +131,7 @@ function hasReleaseVote(frames: Frame[]) {
   ]) {
     const rows = frames.slice(-far, near ? -near : undefined);
     const span = rows[rows.length - 1].seconds - rows[0].seconds;
-    if (Math.abs(span - (rows.length - 1) / 10) > MAX_GAP_SECONDS) return false;
+    if (Math.abs(span - (rows.length - 1) / 10) > MAX_GAP_SECONDS) return null;
     const columns = [
       rows.map((r) => r.vertical),
       rows.map((r) => r.signals[0]),
@@ -147,11 +147,10 @@ function hasReleaseVote(frames: Frame[]) {
       )
     );
   }
-  // Load the auxiliary forest only when a distance-free leg is already overdue.
   const { trees } = require('../../assets/imu/brake-release-forest.json') as {
     trees: number[][][];
   };
-  return forestVote(trees, features.map(Math.fround)) >= 0.5;
+  return forestVote(trees, features.map(Math.fround));
 }
 
 // Only the accelerating phase is used. The distance is a placeholder required
@@ -245,8 +244,24 @@ class BrakeReleaseEvidence {
       probability >= 0.5
     )
       return true;
-    return overdue && along < this.peak && hasReleaseVote(frames);
+    return (
+      overdue && along < this.peak && (releaseProbability(frames) ?? 0) >= 0.5
+    );
   }
+}
+
+// The low-vibration branch uses the last three seconds of 10 Hz motion. Reject
+// other sample rates, just as the auxiliary forest rejects mismatched windows.
+function restScore(frames: Frame[]) {
+  const recent = frames.slice(-30);
+  if (
+    recent.length === 30 &&
+    Math.abs(recent[29].seconds - recent[0].seconds - 2.9) <= MAX_GAP_SECONDS &&
+    mean(recent.map((frame) => frame.signals[0])) < 0.0865 &&
+    sd(recent.map((frame) => frame.vertical)) < 0.0865
+  )
+    return 1;
+  return releaseProbability(frames);
 }
 
 class ConfirmedStop {
@@ -387,6 +402,93 @@ class ConfirmedStop {
   }
 }
 
+// The departure detector needs a sustained acceleration along one axis. When
+// that impulse is missing, sustained running vibration can arm the next stop.
+class GuidedStop extends ConfirmedStop {
+  guidancePhase: StopTrialPhase = 'waiting';
+  private lastRawPhase: StopTrialPhase = 'waiting';
+  private runningVibrationSince: number | null = null;
+  private restSince: number | null = null;
+  private recentPeak = Number.NEGATIVE_INFINITY;
+  private lastScore = Number.NEGATIVE_INFINITY;
+  private observedRun = false;
+
+  constructor() {
+    super(true);
+  }
+
+  private clearEvidence() {
+    this.runningVibrationSince = null;
+    this.restSince = null;
+    this.recentPeak = Number.NEGATIVE_INFINITY;
+  }
+
+  updateGuidance(
+    t: number,
+    gapMs: number,
+    motion: number | null,
+    rest: number | null,
+    veto: boolean | null,
+    quietField: boolean
+  ) {
+    if (gapMs > MAX_GAP_SECONDS * 1000) {
+      this.clearEvidence();
+      this.observedRun = false;
+    }
+    if (motion != null) {
+      if (t - this.lastScore > 800) this.clearEvidence();
+      this.lastScore = t;
+      if (motion >= 0.5 && !veto) this.recentPeak = t;
+      const vibrating =
+        rest != null &&
+        (rest <= 0.2 || (veto === true && motion < 0.5 && rest < 0.5));
+      this.runningVibrationSince = vibrating
+        ? (this.runningVibrationSince ?? t)
+        : null;
+      this.restSince =
+        rest != null && rest >= 0.7 ? (this.restSince ?? t) : null;
+    }
+
+    const raw = this.phase;
+    if (raw !== this.lastRawPhase) {
+      this.guidancePhase = raw;
+      this.lastRawPhase = raw;
+      // A brief directional acceleration during a dwell must not reuse the
+      // previous leg's vibration or stop-score peak.
+      this.observedRun = false;
+      this.clearEvidence();
+      return;
+    }
+    if (
+      motion != null &&
+      this.runningVibrationSince != null &&
+      t - this.runningVibrationSince >= 12_000
+    ) {
+      this.observedRun = true;
+      this.guidancePhase = 'running';
+    }
+    // A smooth section can resemble a stop. If the ordinary detector still
+    // reports running, require a full quiet magnetic window as corroboration.
+    // After a previously confirmed stop, an observed field must also settle
+    // while the primary model still favors a stop before emitting another.
+    if (
+      motion != null &&
+      this.guidancePhase === 'running' &&
+      this.observedRun &&
+      this.restSince != null &&
+      t - this.restSince >= 2000 &&
+      t - this.recentPeak <= 10_000 &&
+      !veto &&
+      (raw !== 'running' || quietField) &&
+      (raw !== 'stop' || veto == null || (quietField && motion >= 0.5))
+    ) {
+      this.guidancePhase = 'stop';
+      this.clearEvidence();
+      this.observedRun = false;
+    }
+  }
+}
+
 export class ImuStopTrial {
   guidanceLeg?: Pick<Leg, 'distanceM' | 'etaSeconds'>;
   private frames: Frame[] = [];
@@ -395,12 +497,12 @@ export class ImuStopTrial {
   private nextScoreSeconds = Number.NEGATIVE_INFINITY;
   private baseline = new ConfirmedStop();
   private magnetic = new ConfirmedStop();
-  private readonly guardedRestart = new ConfirmedStop(true);
+  private readonly guardedRestart = new GuidedStop();
   // Both trajectories share state until pressure first changes a decision.
-  private assisted: ConfirmedStop | null = null;
+  private assisted: GuidedStop | null = null;
   // Guidance may have advanced to a station that the reference never detected.
   // Retain that accepted trajectory as the fallback for subsequent live legs.
-  private committedGuidance: ConfirmedStop | null = null;
+  private committedGuidance: GuidedStop | null = null;
 
   private get liveDetector() {
     return this.assisted ?? this.committedGuidance ?? this.guardedRestart;
@@ -414,7 +516,7 @@ export class ImuStopTrial {
   }
 
   markArrivalApplied() {
-    if (this.assisted?.phase === 'stop') {
+    if (this.assisted?.guidancePhase === 'stop') {
       this.committedGuidance = this.assisted;
       this.assisted = null;
     }
@@ -536,11 +638,11 @@ export class ImuStopTrial {
     }
     const baseline = this.baseline.phase;
     const magnetic = this.magnetic.phase;
-    const previousAssisted = this.liveDetector.phase;
+    const previousAssisted = this.liveDetector.guidancePhase;
     const resumedUnassisted =
       this.assisted != null && pressureWindow === undefined;
     if (resumedUnassisted) this.assisted = null;
-    const guardedRestart = this.guardedRestart.phase;
+    const guardedRestart = this.guardedRestart.guidancePhase;
     this.baseline.step(sample, p, false, gapMs);
     this.magnetic.step(sample, p, veto, gapMs);
     const fieldVeto = useMagneticGuidance && magneticSd != null ? veto : null;
@@ -585,29 +687,44 @@ export class ImuStopTrial {
         : undefined;
     const pressureConfirmed = candidatePressure?.status === 'STABLE';
     if (pressureConfirmed) {
-      this.assisted ??= new ConfirmedStop(true);
+      this.assisted ??= new GuidedStop();
       this.assisted.confirmStop(t);
     }
-    const effectivePhase = this.liveDetector.phase;
+    const rest = p == null ? null : restScore(this.frames);
+    for (const detector of [
+      this.guardedRestart,
+      this.committedGuidance,
+      this.assisted,
+    ]) {
+      detector?.updateGuidance(
+        t,
+        gapMs,
+        p,
+        rest,
+        fieldVeto,
+        useMagneticGuidance && quietField
+      );
+    }
+    const effectivePhase = this.liveDetector.guidancePhase;
+    const guardedPhase = this.guardedRestart.guidancePhase;
     const compare = pressureWindow !== undefined;
     const comparisonChanged =
       compare &&
-      (previousAssisted !== effectivePhase ||
-        guardedRestart !== this.guardedRestart.phase);
+      (previousAssisted !== effectivePhase || guardedRestart !== guardedPhase);
     if (
       p == null &&
       !resumedUnassisted &&
       previousAssisted === effectivePhase &&
       baseline === this.baseline.phase &&
       magnetic === this.magnetic.phase &&
-      guardedRestart === this.guardedRestart.phase
+      guardedRestart === guardedPhase
     )
       return null;
-    if (p != null || guardedRestart !== this.guardedRestart.phase) {
+    if (p != null || guardedRestart !== guardedPhase) {
       diagnose?.({
         kind: p != null ? 'score' : 'transition',
         sensorMs: t,
-        phase: this.guardedRestart.phase,
+        phase: guardedPhase,
         probability: p,
         magneticGuidance: useMagneticGuidance,
         magneticObserved: magneticSd != null,
@@ -619,7 +736,7 @@ export class ImuStopTrial {
       timeMs: t,
       baseline: this.baseline.phase,
       magnetic: this.magnetic.phase,
-      guardedRestart: this.guardedRestart.phase,
+      guardedRestart: guardedPhase,
       ...((compare || this.committedGuidance) && {
         assistedPhase: effectivePhase,
       }),
