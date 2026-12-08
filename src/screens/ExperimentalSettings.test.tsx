@@ -10,7 +10,11 @@ import {
 import { storage } from '~/lib/storage';
 import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
-import { consoleLogOptInAtom } from '~/store/atoms/telemetry';
+import {
+  consoleLogOptInAtom,
+  waveformEnabledAtom,
+  waveformOptInAtom,
+} from '~/store/atoms/telemetry';
 import tuningState from '~/store/atoms/tuning';
 import { translate } from '~/translation';
 import {
@@ -84,6 +88,29 @@ describe('ExperimentalSettingsScreen', () => {
     jest.restoreAllMocks();
     resetDialogPresentationForTests();
     resetRemoteTTSOverrideForTests();
+  });
+
+  it('requires a separate persisted waveform opt-in on the native Canary app', () => {
+    jest.replaceProperty(appVariant, 'isCanaryApp', true);
+    jest.replaceProperty(appVariant, 'isDevApp', true);
+    storage.remove(STORAGE_KEYS.RIDE_WAVEFORM_ENABLED);
+    const screen = renderWithStore(true);
+    expect(screen.store.get(waveformEnabledAtom)).toBe(false);
+    fireEvent.press(screen.getByLabelText('waveformTelemetryTitle'));
+    expect(screen.store.get(waveformEnabledAtom)).toBe(true);
+    expect(createStore().get(waveformOptInAtom)).toBe(true);
+    fireEvent.press(screen.getByLabelText('waveformTelemetryTitle'));
+    expect(createStore().get(waveformOptInAtom)).toBe(false);
+    fireEvent.press(screen.getByLabelText('optInTelemetryTitle'));
+    expect(screen.queryByLabelText('waveformTelemetryTitle')).toBeNull();
+  });
+
+  it('excludes local development builds even when other telemetry is available', () => {
+    jest.replaceProperty(appVariant, 'isDevApp', true);
+    jest.replaceProperty(appVariant, 'isCanaryApp', false);
+    const screen = renderWithStore(true);
+    expect(screen.queryByLabelText('waveformTelemetryTitle')).toBeNull();
+    expect(screen.getByLabelText('consoleLogTelemetryTitle')).toBeTruthy();
   });
 
   it('本番で注意を表示し、テレメトリ関連以外の設定を開放する', () => {

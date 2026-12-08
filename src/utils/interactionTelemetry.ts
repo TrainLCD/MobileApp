@@ -54,10 +54,11 @@ export async function sendInteraction(
   eventName: string,
   properties?: InteractionEventProperties,
   signal?: AbortSignal,
-  timestamp = Date.now()
+  timestamp = Date.now(),
+  context = getTelemetryEventContext()
 ): Promise<boolean> {
   const payload = InteractionEventInput.safeParse({
-    ...getTelemetryEventContext(),
+    ...context,
     timestamp,
     eventName,
     properties: properties ?? null,

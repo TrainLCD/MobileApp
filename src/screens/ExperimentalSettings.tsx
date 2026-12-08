@@ -28,7 +28,11 @@ import {
   imuShadowEnabledAtom,
 } from '~/store/atoms/imuShadow';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
-import { consoleLogOptInAtom } from '~/store/atoms/telemetry';
+import {
+  consoleLogOptInAtom,
+  supportsRideWaveforms,
+  waveformOptInAtom,
+} from '~/store/atoms/telemetry';
 import { isLEDThemeAtom } from '~/store/atoms/theme';
 import tuningState from '~/store/atoms/tuning';
 import { translate } from '~/translation';
@@ -177,6 +181,7 @@ const ExperimentalSettingsScreen: React.FC = () => {
   const colors = useAppColors();
   const [tuning, setTuning] = useAtom(tuningState);
   const telemetryEnabled = useTelemetryEnabled();
+  const [waveformOptIn, setWaveformOptIn] = useAtom(waveformOptInAtom);
   const [consoleLogOptIn, setConsoleLogOptIn] = useAtom(consoleLogOptInAtom);
   const [servicePatternDetectionEnabled, setServicePatternDetectionEnabled] =
     useAtom(servicePatternDetectionEnabledAtom);
@@ -250,6 +255,16 @@ const ExperimentalSettingsScreen: React.FC = () => {
       setConsoleLogOptIn(enabled);
     } catch (error) {
       console.error('Failed to save console log setting', error);
+      showDialog(translate('errorTitle'), translate('failedToSavePreference'));
+    }
+  };
+
+  const handleToggleWaveforms = () => {
+    try {
+      storage.set(STORAGE_KEYS.RIDE_WAVEFORM_ENABLED, String(!waveformOptIn));
+      setWaveformOptIn(!waveformOptIn);
+    } catch (error) {
+      console.error('Failed to save waveform setting', error);
       showDialog(translate('errorTitle'), translate('failedToSavePreference'));
     }
   };
@@ -354,6 +369,23 @@ const ExperimentalSettingsScreen: React.FC = () => {
                     ]}
                   >
                     {translate('consoleLogTelemetryDescription')}
+                  </Typography>
+                </View>
+              )}
+              {telemetryEnabled && supportsRideWaveforms() && (
+                <View style={styles.toggleSpacer}>
+                  <ToggleItem
+                    title={translate('waveformTelemetryTitle')}
+                    state={waveformOptIn}
+                    onToggle={handleToggleWaveforms}
+                  />
+                  <Typography
+                    style={[
+                      styles.description,
+                      { color: colors.secondaryText },
+                    ]}
+                  >
+                    {translate('waveformTelemetryDescription')}
                   </Typography>
                 </View>
               )}

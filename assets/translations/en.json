@@ -386,6 +386,8 @@
   "portraitPromoSpotlightDescription": "While you hold your device upright, the running screen switches to a portrait layout. Tap here to turn it on.",
   "portraitPromoSpotlightDismiss": "Later",
   "telemetryDescription": "Send location, ride status, device, battery and app information, app logs, and interaction events to the analytics server. We also send the standard deviation of magnetic field strength (µT) at stop decisions to evaluate the threshold for accepting or rejecting a possible stop. On supported devices, we also collect and send air pressure (hPa) and its range during rides. Ride observations include the train type, station guidance shown, manual corrections and any actual arrival or departure you mark, with the time of each event. This information is used only for analytics.",
+  "waveformTelemetryTitle": "Send ride sensor waveforms",
+  "waveformTelemetryDescription": "Record timestamped acceleration, rotation, magnetic field and air pressure during rail guidance to evaluate stop detection. The analytics server can link the samples to guidance events in the same session. Unsent samples are stored temporarily on your device and are deleted when you turn this off.",
   "consoleLogTelemetryTitle": "Send console logs",
   "consoleLogTelemetryDescription": "When enabled, the analytics server receives and stores console messages, including warnings and errors. The same session ID links these messages to location and interaction events.",
   "batterySettings": "Battery",

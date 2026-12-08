@@ -1,0 +1,229 @@
+import { act, render } from '@testing-library/react-native';
+import type {
+  BarometerMeasurement,
+  DeviceMotionMeasurement,
+  MagnetometerMeasurement,
+} from 'expo-sensors';
+import { createStore, Provider } from 'jotai';
+import { TransportType } from '~/@types/graphql';
+import { STORAGE_KEYS } from '~/constants/storage';
+import { recordWaveform, waveformQueue } from '~/lib/rideWaveform';
+import { storage } from '~/lib/storage';
+import { autoModeEnabledAtom } from '~/store/atoms/navigation';
+import { stationAtom } from '~/store/atoms/station';
+import { waveformOptInAtom } from '~/store/atoms/telemetry';
+import tuningState from '~/store/atoms/tuning';
+import { sendInteraction } from '~/utils/interactionTelemetry';
+import { getTelemetryEventContext } from '~/utils/telemetryEvents';
+import { createStation } from '~/utils/test/factories';
+import { FxRideWaveform } from './FxRideWaveform';
+import { FxWaveformUpload } from './FxWaveformUpload';
+
+jest.mock('~/utils/isDevApp', () => ({ isDevApp: true, isCanaryApp: true }));
+jest.mock('~/utils/telemetryConfig', () => ({
+  isTelemetryEnabledByBuild: true,
+}));
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
+jest.mock('~/hooks/useIsAppActive', () => ({ useIsAppActive: () => true }));
+jest.mock('expo-crypto', () => ({ randomUUID: () => 'capture' }));
+jest.mock('~/utils/interactionTelemetry', () => ({
+  sendInteraction: jest.fn(),
+}));
+const mockRemove = jest.fn();
+const mockPressure = jest.fn((_cb: (row: BarometerMeasurement) => void) => ({
+  remove: mockRemove,
+}));
+const mockMotion = jest.fn((_cb: (row: DeviceMotionMeasurement) => void) => ({
+  remove: jest.fn(),
+}));
+const mockField = jest.fn((_cb: (row: MagnetometerMeasurement) => void) => ({
+  remove: jest.fn(),
+}));
+let mockMotionAvailable = false;
+jest.mock('expo-sensors', () => ({
+  Barometer: {
+    isAvailableAsync: async () => true,
+    setUpdateInterval: jest.fn(),
+    addListener: (cb: (row: BarometerMeasurement) => void) => mockPressure(cb),
+  },
+  DeviceMotion: {
+    isAvailableAsync: async () => mockMotionAvailable,
+    getPermissionsAsync: async () => ({ granted: true }),
+    setUpdateInterval: jest.fn(),
+    addListener: (cb: (row: DeviceMotionMeasurement) => void) => mockMotion(cb),
+  },
+  Magnetometer: {
+    isAvailableAsync: async () => mockMotionAvailable,
+    setUpdateInterval: jest.fn(),
+    addListener: (cb: (row: MagnetometerMeasurement) => void) => mockField(cb),
+  },
+}));
+
+const send = jest.mocked(sendInteraction);
+const db = waveformQueue();
+const store = () => {
+  const s = createStore();
+  s.set(tuningState, (prev) => ({ ...prev, telemetryEnabled: true }));
+  return s;
+};
+afterEach(() => {
+  db.clearAll();
+  mockMotionAvailable = false;
+  storage.remove(STORAGE_KEYS.RIDE_WAVEFORM_ENABLED);
+  storage.remove(STORAGE_KEYS.TELEMETRY_ENABLED);
+  jest.useRealTimers();
+  jest.clearAllMocks();
+});
+
+it('records only opted-in rail guidance, seals the last partial batch, and ignores callbacks after withdrawal', async () => {
+  const s = store();
+  const rail = createStation(1, {
+    line: { transportType: TransportType.Rail },
+  });
+  s.set(stationAtom, rail);
+  const screen = render(
+    <Provider store={s}>
+      <FxRideWaveform />
+    </Provider>
+  );
+  await act(async () => {});
+  expect(mockPressure).not.toHaveBeenCalled();
+  await act(async () => {
+    s.set(autoModeEnabledAtom, true);
+    s.set(waveformOptInAtom, true);
+  });
+  expect(mockPressure).not.toHaveBeenCalled();
+  await act(async () => {
+    s.set(
+      stationAtom,
+      createStation(2, { line: { transportType: TransportType.Bus } })
+    );
+    s.set(autoModeEnabledAtom, false);
+  });
+  expect(mockPressure).not.toHaveBeenCalled();
+  await act(async () => s.set(stationAtom, rail));
+  const first = mockPressure.mock.calls[0][0];
+  first({ timestamp: 1.5, pressure: 1002.5 });
+  await act(async () => s.set(stationAtom, null));
+  expect(mockRemove).toHaveBeenCalledTimes(1);
+  const chunk = JSON.parse(db.getString(db.getAllKeys()[0]) ?? 'null');
+  expect(chunk.properties).toMatchObject({
+    captureId: 'capture',
+    sequence: 0,
+    final: true,
+  });
+  expect(JSON.parse(chunk.properties.samples)).toEqual([
+    ['pressure', expect.any(Number), 1.5, 1002.5],
+  ]);
+  db.clearAll();
+  await act(async () => s.set(stationAtom, rail));
+  const last = mockPressure.mock.calls[1][0];
+  last({ timestamp: 2, pressure: 1000 });
+  await act(async () => s.set(waveformOptInAtom, false));
+  last({ timestamp: 10, pressure: 1010 });
+  screen.unmount();
+  expect(db.getAllKeys()).toHaveLength(0);
+});
+
+it('preserves native timestamps and callback order for all available sensors', async () => {
+  mockMotionAvailable = true;
+  const s = store();
+  s.set(waveformOptInAtom, true);
+  s.set(
+    stationAtom,
+    createStation(1, { line: { transportType: TransportType.Rail } })
+  );
+  const view = render(
+    <Provider store={s}>
+      <FxRideWaveform />
+    </Provider>
+  );
+  await act(async () => {});
+  const acceleration = { x: 0.2, y: 0, z: 0, timestamp: 10 };
+  const accelerationIncludingGravity = {
+    x: 0.2,
+    y: 0,
+    z: 9.8,
+    timestamp: 10.01,
+  };
+  const rotation = { alpha: 1, beta: 2, gamma: 3, timestamp: 9.99 };
+  const motion = {
+    acceleration,
+    accelerationIncludingGravity,
+    rotation,
+    rotationRate: null,
+  };
+  mockField.mock.calls[0][0]({ timestamp: 9.9, x: 1, y: 2, z: 3 });
+  mockMotion.mock.calls[0][0]({ ...motion, interval: 100, orientation: 0 });
+  mockPressure.mock.calls[0][0]({ timestamp: 10.1, pressure: 1001 });
+  view.unmount();
+  const chunk = JSON.parse(db.getString(db.getAllKeys()[0]) ?? 'null');
+  expect(JSON.parse(chunk.properties.samples)).toEqual([
+    ['field', expect.any(Number), 9.9, 1, 2, 3],
+    ['motion', expect.any(Number), motion],
+    ['pressure', expect.any(Number), 10.1, 1001],
+  ]);
+});
+
+it('retains offline chunks through startup, retries with the original session, and aborts and purges on opt-out', async () => {
+  jest.useFakeTimers();
+  storage.set(STORAGE_KEYS.RIDE_WAVEFORM_ENABLED, 'true');
+  storage.set(STORAGE_KEYS.TELEMETRY_ENABLED, 'true');
+  const oldContext = { ...getTelemetryEventContext(), sessionId: 'original' };
+  const capture = recordWaveform('ride', oldContext);
+  capture.add(['field', 1000, 1, 1, 2, 3]);
+  capture.finish();
+  const s = createStore(); // persisted main telemetry has not been hydrated yet.
+  send.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const screen = render(
+    <Provider store={s}>
+      <FxWaveformUpload baseUrl="test" token="test" />
+    </Provider>
+  );
+  expect(db.getAllKeys()).toHaveLength(1);
+  expect(send).not.toHaveBeenCalled();
+  await act(async () =>
+    s.set(tuningState, (prev) => ({ ...prev, telemetryEnabled: true }))
+  );
+  expect(db.getAllKeys()).toHaveLength(1);
+  await act(async () => jest.advanceTimersByTime(10_000));
+  expect(db.getAllKeys()).toHaveLength(0);
+  expect(send.mock.calls[1].slice(5)).toEqual([1000, oldContext]);
+  expect(send.mock.calls[0][3]).toEqual(send.mock.calls[1][3]);
+  let finish: ((value: boolean) => void) | undefined;
+  send.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+  );
+  const second = recordWaveform('second', oldContext);
+  second.add(['pressure', 3100, 3, 995]);
+  second.finish();
+  await act(async () => jest.advanceTimersByTime(10_000));
+  const signal = send.mock.calls[2][4];
+  await act(async () => {
+    storage.set(STORAGE_KEYS.TELEMETRY_ENABLED, 'false');
+    s.set(tuningState, (prev) => ({ ...prev, telemetryEnabled: false }));
+  });
+  expect(signal?.aborted).toBe(true);
+  expect(db.getAllKeys()).toHaveLength(0);
+  await act(async () => finish?.(true));
+  screen.unmount();
+});
+
+it('bounds offline storage to 360 batches and preserves gaps through sequence numbers', () => {
+  const r = recordWaveform('ride', getTelemetryEventContext());
+  for (let i = 0; i < 362; i++) {
+    r.add(['pressure', i * 12_000, i * 12, 1000]);
+    r.add(['pressure', i * 12_000 + 10_000, i * 12 + 10, 1001]);
+  }
+  r.finish();
+  const sequences = db
+    .getAllKeys()
+    .map((k) => JSON.parse(db.getString(k) ?? 'null').properties.sequence)
+    .sort((a, b) => a - b);
+  expect(sequences).toHaveLength(360);
+  expect(sequences[0]).toBe(3);
+  expect(sequences.at(-1)).toBe(362);
+});

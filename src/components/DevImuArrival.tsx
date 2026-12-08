@@ -1,5 +1,4 @@
 import { useIsFocused } from '@react-navigation/native';
-import { requireOptionalNativeModule } from 'expo';
 import type { LocationObject } from 'expo-location';
 import getDistance from 'geolib/es/getDistance';
 import {
@@ -14,6 +13,10 @@ import { type Station, TransportType } from '~/@types/graphql';
 import { useEstimateArrivalTimesRoute } from '~/hooks/useEstimateArrivalTimesRoute';
 import { useIsAppActive } from '~/hooks/useIsAppActive';
 import { useNextStation } from '~/hooks/useNextStation';
+import {
+  acquireBackgroundMotion,
+  getAndroidRideMotion,
+} from '~/lib/androidRideMotion';
 import {
   buildLeg,
   hasReachedImuArrivalTime,
@@ -112,15 +115,7 @@ export const EnabledImuArrival = () => {
 };
 
 export const DevImuArrival = () => {
-  const nativeMotion = useMemo(
-    () =>
-      Platform.OS === 'android'
-        ? requireOptionalNativeModule<{
-            setRideBackgroundEnabled?: (enabled: boolean) => void;
-          }>('ExponentDeviceMotion')
-        : null,
-    []
-  );
+  const nativeMotion = useMemo(getAndroidRideMotion, []);
   const supportsBackground =
     Platform.OS === 'ios' || !!nativeMotion?.setRideBackgroundEnabled;
   const store = useStore();
@@ -224,15 +219,8 @@ export const DevImuArrival = () => {
   });
 
   useEffect(() => {
-    if (
-      !enabled ||
-      recording ||
-      !tracking ||
-      !nativeMotion?.setRideBackgroundEnabled
-    )
-      return;
-    nativeMotion.setRideBackgroundEnabled(true);
-    return () => nativeMotion.setRideBackgroundEnabled?.(false);
+    if (enabled && !recording && tracking)
+      return acquireBackgroundMotion(nativeMotion);
   }, [enabled, recording, tracking, nativeMotion]);
 
   useEffect(() => {
