@@ -68,7 +68,12 @@ function setup(
     { wrapper: ({ children }) => <Provider store={store}>{children}</Provider> }
   );
   const tick = (ms: number) => act(() => jest.advanceTimersByTime(ms));
-  const fix = (latitude: number, speed: number, timestamp = Date.now()) =>
+  const fix = (
+    latitude: number,
+    speed: number,
+    timestamp = Date.now(),
+    accuracy = 8
+  ) =>
     act(() =>
       store.set(locationAtom, {
         timestamp,
@@ -76,7 +81,7 @@ function setup(
           latitude,
           longitude: 0,
           speed,
-          accuracy: 8,
+          accuracy,
           altitude: null,
           altitudeAccuracy: null,
           heading: null,
@@ -272,3 +277,78 @@ it.each(['INBOUND', 'OUTBOUND'] as const)(
     expect(store.get(stationForHeaderAtom)).toBe(c);
   }
 );
+
+it('does not undo an IMU arrival while newer fixes remain at the prior platform', () => {
+  const { store, b, c, stations, direction, tick, fix, header } = setup('gps');
+  tick(17000);
+  act(() => {
+    expect(
+      store.set(applyImuArrivalAtom, {
+        origin: b,
+        target: c,
+        stations,
+        direction,
+        bound: c,
+      })
+    ).toBe(true);
+  });
+  tick(2000);
+  fix(0.04001, 0);
+  tick(2000);
+  fix(0.04002, 0);
+  header('CURRENT', c);
+
+  // Once GPS catches up, a real return can again be confirmed by two fixes.
+  tick(2000);
+  fix(0.06, 0);
+  tick(17000);
+  fix(0.04, 0);
+  tick(2000);
+  fix(0.04001, 0);
+  header('CURRENT', b);
+});
+
+it('keeps a manual selection through repeated old-platform fixes and coarse fixes at another earlier stop', () => {
+  const { store, a, b, c, fix, tick, header, result } = setup('gps');
+  act(() => result.current.selectStation(c));
+  for (const latitude of [0.04, 0.04001]) {
+    tick(2000);
+    fix(latitude, 0);
+    header('CURRENT', c);
+  }
+  for (const latitude of [0.02, 0.02001]) {
+    tick(2000);
+    fix(latitude, 0, Date.now(), 730);
+    header('CURRENT', c);
+  }
+  // An intentional reversal changes which platform is ahead.
+  act(() => {
+    store.set(selectedDirectionAtom, 'OUTBOUND');
+    store.set(selectedBoundAtom, a);
+    fix(0.04, 0);
+  });
+  header('CURRENT', b);
+});
+
+it('advances from a manually selected stop to the next station after a backward fix', () => {
+  const { b, c, fix, tick, header, result } = setup('gps');
+  act(() => result.current.selectStation(b));
+  tick(2000);
+  fix(0.02, 0);
+  header('CURRENT', b);
+  tick(2000);
+  fix(0.06, 0);
+  header('CURRENT', c);
+});
+
+it('starts GPS guidance on a connecting route after a manual correction', () => {
+  const { store, a, b, c, fix, tick, header, result } = setup('gps');
+  act(() => result.current.selectStation(c));
+  tick(2000);
+  act(() => {
+    store.set(stationsAtom, [a, b]);
+    store.set(selectedBoundAtom, b);
+    fix(0.02, 0);
+  });
+  header('CURRENT', a);
+});

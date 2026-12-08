@@ -3,12 +3,42 @@ import { atom, type ExtractAtomValue } from 'jotai';
 import { type Station, TransportType } from '~/@types/graphql';
 import getIsPass from '~/utils/isPass';
 import { locationAtom } from './gpsProgress';
+import { manualStationCorrectionAtom } from './manualStationCorrection';
 import { autoModeEnabledAtom } from './navigation';
-import { currentStationVisitAtom } from './station';
+import {
+  currentStationVisitAtom,
+  selectedBoundAtom,
+  selectedDirectionAtom,
+  stationAtom,
+  stationsAtom,
+} from './station';
+
+// Manual selection establishes position on this route without reporting an arrival.
+export const positionVisitAtom = atom((get) => {
+  const visit = get(currentStationVisitAtom);
+  if (visit) return visit;
+  const correction = get(manualStationCorrectionAtom);
+  const scope = correction?.guidance;
+  if (
+    !scope ||
+    correction.station !== get(stationAtom) ||
+    correction.stations !== get(stationsAtom) ||
+    scope.bound !== get(selectedBoundAtom) ||
+    scope.direction !== get(selectedDirectionAtom)
+  )
+    return undefined;
+  return {
+    source: 'manual' as const,
+    referenceFix: correction.location,
+    station: correction.station,
+    origin: null,
+    timestamp: scope.timestamp,
+  };
+});
 
 export const lastStationVisitFixAtom = atom<{
   fix: LocationObject;
-  visit: ExtractAtomValue<typeof currentStationVisitAtom>;
+  visit: ExtractAtomValue<typeof positionVisitAtom>;
   candidate: Station | undefined;
   held: boolean;
   usable: LocationObject | null;
@@ -21,7 +51,7 @@ export const stationVisitFixTimeAtom = atom((get) => {
   if (
     fix &&
     previous?.visit &&
-    previous.visit === get(currentStationVisitAtom) &&
+    previous.visit === get(positionVisitAtom) &&
     !get(autoModeEnabledAtom) &&
     (previous.visit.station.line?.transportType ??
       previous.visit.station.transportType) === TransportType.Rail &&

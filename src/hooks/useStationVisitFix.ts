@@ -10,11 +10,13 @@ import { locationAtom } from '~/store/atoms/location';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import {
   confirmedGpsRecoveryAtom,
-  currentStationVisitAtom,
   selectedDirectionAtom,
   stationsAtom,
 } from '~/store/atoms/station';
-import { lastStationVisitFixAtom } from '~/store/atoms/stationVisitFix';
+import {
+  lastStationVisitFixAtom,
+  positionVisitAtom,
+} from '~/store/atoms/stationVisitFix';
 import { getEffectiveArrivalThreshold } from '~/utils/accuracyBonus';
 import getIsPass from '~/utils/isPass';
 import { memoizeLastCalls } from '~/utils/memoizeLastCalls';
@@ -57,7 +59,7 @@ const identifiesStop = (
   );
 };
 
-type Visit = ExtractAtomValue<typeof currentStationVisitAtom>;
+type Visit = ExtractAtomValue<typeof positionVisitAtom>;
 // On a loop, only the arc travelled from the origin of this visit is known to
 // be behind the train. The rest of the circle can legitimately be ahead.
 const isBehindVisit = memoizeLastCalls(
@@ -97,7 +99,7 @@ const isBehindVisit = memoizeLastCalls(
 export const useStationVisitFix = (record = false) => {
   const store = useStore();
   const fix = useAtomValue(locationAtom);
-  const visit = useAtomValue(currentStationVisitAtom);
+  const visit = useAtomValue(positionVisitAtom);
   const stations = useAtomValue(stationsAtom);
   const direction = useAtomValue(selectedDirectionAtom);
   const simulation = useAtomValue(autoModeEnabledAtom);
@@ -136,6 +138,7 @@ export const useStationVisitFix = (record = false) => {
     // A coarse fix near a later station can still cover the next scheduled
     // stop. Keep the visit until a fix distinguishes them.
     if (
+      visit.source !== 'manual' &&
       !recovery &&
       !recovered &&
       next &&
@@ -165,15 +168,38 @@ export const useStationVisitFix = (record = false) => {
       isBehindVisit(visit, nearest, stations, direction, isLoopLine)
     ) {
       const age = now - fix.timestamp;
+      const accuracy = fix.coords.accuracy;
       const radius = getEffectiveArrivalThreshold(
         arrivedThreshold,
-        fix.coords.accuracy,
+        accuracy,
         null
       );
+      // A position still clustered around the old platform is not evidence
+      // of a return after an independent IMU arrival or manual correction.
+      const reference =
+        previous?.visit === visit &&
+        previous.usable &&
+        previous.usable.timestamp > visit.timestamp
+          ? previous.usable
+          : visit.referenceFix;
+      const independent = visit.source !== 'gps';
+      const repeatsOldPosition =
+        independent &&
+        reference &&
+        reference !== fix &&
+        identifiesStop(reference, nearest, visit.station, radius) &&
+        getDistance(reference.coords, fix.coords) <=
+          (reference.coords.accuracy ?? 0) + (fix.coords.accuracy ?? 0);
       if (
+        !repeatsOldPosition &&
         age >= 0 &&
         age <= LOCATION_TIME_INTERVAL &&
-        identifiesStop(fix, nearest, visit.station, radius)
+        identifiesStop(
+          fix,
+          nearest,
+          visit.station,
+          independent ? arrivedThreshold - (accuracy ?? 0) : radius
+        )
       )
         candidate = nearest;
 
@@ -193,7 +219,7 @@ export const useStationVisitFix = (record = false) => {
       record &&
       !superseded &&
       store.get(locationAtom) === fix &&
-      store.get(currentStationVisitAtom) === visit &&
+      store.get(positionVisitAtom) === visit &&
       fix &&
       (previous?.fix !== fix ||
         previous.visit !== visit ||
