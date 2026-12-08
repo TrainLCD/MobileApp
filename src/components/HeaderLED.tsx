@@ -4,6 +4,7 @@ import { useLandscapeWindowDimensions, useNumbering } from '~/hooks';
 import { LED_THEME_BG_COLOR, STATION_NAME_FONT_SIZE } from '../constants';
 import { translate } from '../translation';
 import type { CommonHeaderProps } from './Header.types';
+import { RideDisplayObservation } from './RideDisplayObservation';
 import Typography from './Typography';
 
 const styles = StyleSheet.create({
@@ -63,6 +64,10 @@ const HeaderLED: React.FC<CommonHeaderProps> = (props) => {
   const [currentStationNumber] = useNumbering(true);
   const dim = useLandscapeWindowDimensions();
 
+  const [display, setDisplay] = useState<{
+    phase: string;
+    stationId: number | null;
+  } | null>(null);
   const [stateText, setStateText] = useState('');
   const [stationText, setStationText] = useState(station?.name ?? '');
 
@@ -72,6 +77,12 @@ const HeaderLED: React.FC<CommonHeaderProps> = (props) => {
       setStationText(station.name ?? '');
     }
 
+    // Only these language variants replace the LED's text below.
+    if (!headerState.endsWith('_ZH') && !headerState.endsWith('_KO')) {
+      const phase = headerState.split('_')[0];
+      const shown = phase === 'CURRENT' ? station : nextStation;
+      if (shown) setDisplay({ phase, stationId: shown.id ?? null });
+    }
     switch (headerState) {
       case 'ARRIVING':
         if (nextStation) {
@@ -161,6 +172,9 @@ const HeaderLED: React.FC<CommonHeaderProps> = (props) => {
 
   return (
     <View style={[styles.root, { height: rootHeight }]}>
+      {display && (
+        <RideDisplayObservation data={props} layout="led" {...display} />
+      )}
       {stateText.length ? (
         <Typography style={styles.state}>{stateText}</Typography>
       ) : null}

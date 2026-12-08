@@ -21,6 +21,10 @@ const mockUseAtomValue = useAtomValue as jest.MockedFunction<
   typeof useAtomValue
 >;
 
+jest.mock('./RideDisplayObservation', () => ({
+  RideDisplayObservation: () => null,
+}));
+
 // Mock all Header components
 jest.mock('./HeaderTokyoMetro', () => {
   const { View, Text } = require('react-native');

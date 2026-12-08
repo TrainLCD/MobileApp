@@ -3,6 +3,10 @@ import type React from 'react';
 import { createMockHeaderProps } from '~/__fixtures__/headerProps';
 import HeaderLED from './HeaderLED';
 
+jest.mock('./RideDisplayObservation', () => ({
+  RideDisplayObservation: () => null,
+}));
+
 // Mock dependencies
 jest.mock('jotai', () => ({
   useAtomValue: jest.fn((atom) => {

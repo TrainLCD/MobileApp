@@ -1,8 +1,10 @@
 import { useAtomValue } from 'jotai';
 import React from 'react';
 import { useHeaderCommonData } from '~/hooks';
+import type { AppTheme } from '~/models/Theme';
 import { APP_THEME } from '~/models/Theme';
 import { themeAtom } from '~/store/atoms/theme';
+import type { CommonHeaderProps } from './Header.types';
 import HeaderE231 from './HeaderE231';
 import HeaderE235 from './HeaderE235';
 import HeaderJL from './HeaderJL';
@@ -15,6 +17,7 @@ import HeaderSaikyo from './HeaderSaikyo';
 import HeaderSanyo from './HeaderSanyo';
 import HeaderTokyoMetro from './HeaderTokyoMetro';
 import HeaderTY from './HeaderTY';
+import { RideDisplayObservation } from './RideDisplayObservation';
 
 const Header = () => {
   const theme = useAtomValue(themeAtom);
@@ -24,6 +27,25 @@ const Header = () => {
     return null;
   }
 
+  const content = renderHeader(theme, commonData);
+  if (!content || theme === APP_THEME.LED) return content;
+  return (
+    <>
+      {content}
+      <RideDisplayObservation
+        data={commonData}
+        layout="landscape"
+        phase={
+          theme === APP_THEME.SANYO
+            ? commonData.headerState.split('_')[0]
+            : undefined
+        }
+      />
+    </>
+  );
+};
+
+function renderHeader(theme: AppTheme, commonData: CommonHeaderProps) {
   switch (theme) {
     case APP_THEME.TOKYO_METRO:
     case APP_THEME.TOEI:
@@ -57,6 +79,6 @@ const Header = () => {
     default:
       return null;
   }
-};
+}
 
 export default React.memo(Header);

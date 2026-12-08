@@ -1,4 +1,7 @@
 {
+  "chooseObservedStation": "Choose station for an arrival or departure mark",
+  "markObservedArrival": "Mark arrival",
+  "markObservedDeparture": "Mark departure",
   "specifyStation": "Set current station",
   "errorTitle": "Error",
   "failedToFetchStation": "Failed to get station information.",
@@ -382,7 +385,7 @@
   "portraitPromoBannerSubtitle": "A layout made for holding your phone upright",
   "portraitPromoSpotlightDescription": "While you hold your device upright, the running screen switches to a portrait layout. Tap here to turn it on.",
   "portraitPromoSpotlightDismiss": "Later",
-  "telemetryDescription": "Send location, ride status, device, battery and app information, app logs, and interaction events to the analytics server. We also send the standard deviation of magnetic field strength (µT) at stop decisions to evaluate the threshold for accepting or rejecting a possible stop. On supported devices, we also collect and send air pressure (hPa) and its range during rides. This information is used only for analytics.",
+  "telemetryDescription": "Send location, ride status, device, battery and app information, app logs, and interaction events to the analytics server. We also send the standard deviation of magnetic field strength (µT) at stop decisions to evaluate the threshold for accepting or rejecting a possible stop. On supported devices, we also collect and send air pressure (hPa) and its range during rides. Ride observations include the train type, station guidance shown, manual corrections and any actual arrival or departure you mark, with the time of each event. This information is used only for analytics.",
   "consoleLogTelemetryTitle": "Send console logs",
   "consoleLogTelemetryDescription": "When enabled, the analytics server receives and stores console messages, including warnings and errors. The same session ID links these messages to location and interaction events.",
   "batterySettings": "Battery",

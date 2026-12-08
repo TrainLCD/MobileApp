@@ -34,6 +34,7 @@ import {
   normalizeTrainTypeColor,
 } from '~/utils/trainTypeTextColor';
 import NumberingIcon from './NumberingIcon';
+import { RideDisplayObservation } from './RideDisplayObservation';
 import { SquareMainView } from './SquareMainView';
 import TransferLineDot from './TransferLineDot';
 import TransferLineMark from './TransferLineMark';
@@ -228,7 +229,7 @@ const SquareMain = ({
       : '';
   const numbering = data.currentStationNumber;
 
-  return (
+  const view = (
     <SquareMainView
       showStops={showStops}
       scrollPhase={stoppingState}
@@ -345,6 +346,23 @@ const SquareMain = ({
         };
       })}
     />
+  );
+  return (
+    <>
+      {view}
+      <RideDisplayObservation
+        data={data}
+        layout={showStops ? 'square_stops' : 'square'}
+        phase={
+          showStops
+            ? getIsPass(focusStation)
+              ? 'PASSING'
+              : stoppingState
+            : undefined
+        }
+        stationId={showStops ? (focusStation?.id ?? null) : undefined}
+      />
+    </>
   );
 };
 export default memo(SquareMain);
