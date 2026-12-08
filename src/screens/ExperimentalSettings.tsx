@@ -28,7 +28,10 @@ import {
   imuShadowEnabledAtom,
 } from '~/store/atoms/imuShadow';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
-import { consoleLogOptInAtom } from '~/store/atoms/telemetry';
+import {
+  consoleLogOptInAtom,
+  supportsRideWaveforms,
+} from '~/store/atoms/telemetry';
 import { isLEDThemeAtom } from '~/store/atoms/theme';
 import tuningState from '~/store/atoms/tuning';
 import { translate } from '~/translation';
@@ -340,6 +343,13 @@ const ExperimentalSettingsScreen: React.FC = () => {
               >
                 {translate('telemetryDescription')}
               </Typography>
+              {supportsRideWaveforms() && (
+                <Typography
+                  style={[styles.description, { color: colors.secondaryText }]}
+                >
+                  {translate('waveformTelemetryDescription')}
+                </Typography>
+              )}
               {telemetryEnabled && (
                 <View style={styles.toggleSpacer}>
                   <ToggleItem

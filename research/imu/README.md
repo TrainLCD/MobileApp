@@ -46,12 +46,13 @@ out=$(mktemp -d)
 ./node_modules/.bin/tsc --ignoreConfig src/lib/imuStopTrial.ts --module node16 \
   --target es2022 --skipLibCheck --types node --resolveJsonModule \
   --esModuleInterop --rootDir . --outDir "$out"
+cp assets/imu/brake-release-forest.json "$out/assets/imu/"
 node research/imu/check-ride-stop-trial.mjs "$out/src/lib/imuStopTrial.js" "$data" restart-validation
 ```
 
 ## 停車直後の誤発車を抑える方式
 
-「再発車確認」には基準方式と同じ発車検出器と停車スコアを使います。停車を確定したあと、水平加速度が0.3 m/s²未満で角速度が15度/秒以下の状態が1秒続くと、発車検出を再開します。端末を動かし続けた場合にも発車を拾えるよう、待ち時間の上限は2秒としました。初回の発車は基準方式と同じ条件です。
+「再発車確認」には基準方式と同じ発車検出器と停車スコアを使います。停車を確定したあと、水平加速度が0.3 m/s²未満で角速度が15度/秒以下の状態が1秒続くと、発車検出を再開します。端末を動かし続けた場合にも発車を拾えるよう、待ち時間の上限は2秒としました。下表では初回の発車に基準方式と同じ条件を使いました。
 
 | 乗車記録（基準 → 再発車確認） | 停車中の誤発車 | 到着前後5秒で切替・次発まで維持 | 実走行中に走行と判定した時間 | 停車中に走行と判定した時間 |
 | --- | ---: | ---: | ---: | ---: |
@@ -88,6 +89,33 @@ holdouts=$(mktemp -d)
 python research/imu/train_brake_release.py "$TRAINLCD_REPLAY_ROOT" "$holdouts/full.json" --holdout-dir "$holdouts"
 cp assets/imu/brake-release-forest.json "$out/assets/imu/"
 node research/imu/check-brake-release-holdouts.mjs "$out/src/lib/imuStopTrial.js" "$TRAINLCD_REPLAY_ROOT" "$holdouts"
+```
+
+### 走行中の振動から停車を検出する
+
+通常案内と乗車記録の「再発車確認」では、一定方向の発車加速を捉えられなくても、加速度・角速度が走行を示す状態が12秒続くと走行中に移ります。補助モデルの停車確率が0.2以下なら走行の根拠とします。磁気で停車を棄却している間は、両モデルの停車確率が0.5未満でも走行の根拠とします。
+
+走行を確認した後は、直近3秒の水平加速度の大きさの平均と鉛直加速度の標準偏差がともに0.0865 m/s²未満になったとき、または補助モデルの停車確率が0.7以上になったときに停車を検討します。この状態が2秒続き、直近10秒に磁気で棄却されずに通常の停車確率が0.5以上に達している必要があります。発車加速で走行中と判定した区間では、端末の回転と磁場がともに落ち着いた時点で採用します。前回の停車後に発車加速を逃し、磁場を観測できている場合も、磁場の安定とその時点の停車確率0.5以上を求めます。発車・停車の確定や欠測をまたいで、直前の振動を次の走行の根拠に使いません。
+
+公開されているTrainTrackの発着注釈と、変更前後の停車への切り替わりを比較しました。発車から実着の5秒前までに出た停車を早すぎる検出として数えます。実着の5秒前から次発の直前までに一度も検出しなければ取りこぼしです。各記録の終点では実着後15秒または記録終了までを採点します。
+
+| 入力 | 採点した停車 | 取りこぼし | 早すぎる検出 | 同じ停車の重複検出 |
+| --- | ---: | ---: | ---: | ---: |
+| モーションと磁気（最初の6記録） | 38 | 4 → 0 | 1 → 1 | 0 → 0 |
+| モーションと磁気（上記を含む収録分） | 98 | 39 → 26 | 4 → 4 | 0 → 0 |
+| モーションのみ（25記録） | 86 | 48 → 29 | 16 → 16 | 3 → 3 |
+
+磁気を含む収録分では、実着の前後0.5秒にモーションがない3停車を集計から外しました。最初の38停車のうち、実着以後に検出した停車は33件から36件に増えました。各行に共通の旅程があります。補助モデルの学習に含まれる旅程は、該当旅程を除いて学習した重みで採点しました。振動の閾値は最初の6記録と別の13記録から求めました。路線別の正解駅表示はアプリの乗車リプレイで別に確認します。[TrainTrack Dataset](https://doi.org/10.5281/zenodo.22206115)
+
+前節の手順で作成したコンパイル先と旅程ごとの重みを使います。比較するリビジョンごとに同じ入力を採点してください。次の例では準備済みデータの全磁気記録を読み込みます。
+
+```bash
+data="$TRAINLCD_REPLAY_ROOT"
+python research/imu/prepare-motion-replay.py "$out/magnetic.json" --recordings "$data"
+python research/imu/prepare-motion-replay.py "$out/motion.json" --motion-cohorts "$data" "$holdouts"
+for input in "$out/magnetic.json" "$out/motion.json"; do
+  node research/imu/score-motion-stops.mjs "$out/src/lib/imuStopTrial.js" "$input" "$holdouts"
+done
 ```
 
 ### 磁気が安定したときの停車判定

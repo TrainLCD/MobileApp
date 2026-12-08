@@ -21,6 +21,7 @@ import CustomErrorBoundary from './components/CustomErrorBoundary';
 import { FxImuSettingsTelemetry } from './components/FxImuSettingsTelemetry';
 import FxSystemColorScheme from './components/FxSystemColorScheme';
 import FxTrimMemoryOnBackground from './components/FxTrimMemoryOnBackground';
+import { FxWaveformUpload } from './components/FxWaveformUpload';
 import { GlobalToast } from './components/GlobalToast';
 import { queryClient } from './lib/gql';
 import { migrateFromAsyncStorage } from './lib/storage';
@@ -32,6 +33,7 @@ import MainStack from './stacks/MainStack';
 import { navigationRef } from './stacks/rootNavigation';
 import { store } from './store';
 import { appColorsAtom } from './store/atoms/colorScheme';
+import { supportsRideWaveforms } from './store/atoms/telemetry';
 import { setI18nConfig } from './translation';
 import { showDialogWhilePresenting } from './utils/dialogPresentation';
 
@@ -157,6 +159,7 @@ const App: React.FC = () => {
               {/* 端末のダークモード設定を購読して atom へ反映する */}
               <FxSystemColorScheme />
               <FxImuSettingsTelemetry />
+              {supportsRideWaveforms() && <FxWaveformUpload />}
               {/* バックグラウンド遷移時に画像のメモリキャッシュを破棄する */}
               <FxTrimMemoryOnBackground />
               {/* 画面をまたいで呼ばれる showDialog を一つの共通モーダルとして描画する。 */}

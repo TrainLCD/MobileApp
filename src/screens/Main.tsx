@@ -27,6 +27,7 @@ import {
 import AndroidPictureInPictureView from '~/components/AndroidPictureInPictureView';
 import { EnabledImuArrival } from '~/components/DevImuArrival';
 import DevOverlay from '~/components/DevOverlay';
+import { FxRideWaveform } from '~/components/FxRideWaveform';
 import { FxTTS } from '~/components/FxTTS';
 import Header from '~/components/Header';
 import { RideMarkControls } from '~/components/RideMarkControls';
@@ -82,6 +83,7 @@ import lineState from '~/store/atoms/line';
 import { rideLogEnabledAtom } from '~/store/atoms/rideLog';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
 import { expireBusSearchTargetAtom } from '~/store/atoms/stationSearchPrompt';
+import { supportsRideWaveforms } from '~/store/atoms/telemetry';
 import { isLEDThemeAtom, themeAtom } from '~/store/atoms/theme';
 import tuningState from '~/store/atoms/tuning';
 import { isJapanese, translate } from '~/translation';
@@ -242,6 +244,7 @@ const MainScreenEffects: React.FC = () => {
       <FxSimulationMode />
       <FxFirstStop />
       <FxTelemetrySender />
+      {supportsRideWaveforms() && <FxRideWaveform />}
       <FxConsoleTelemetry />
       <FxTransitionHeaderState />
       <FxRefreshLeftStations />
