@@ -294,11 +294,19 @@ class BrakeReleaseEvidence {
     // A short rate spike can occur without changing the calibrated phone axes.
     // Bound the total change of the three Euler angles throughout the window.
     const attitude = recent.at(-1)?.attitude;
-    if (!sameTilt || veto == null || (!stable && !this.keptBrakeAxes(recent))) {
+    const rotationSpike = recent.some(
+      (frame) => frame.signals[2] > MAX_ROTATION_DEG_PER_SECOND
+    );
+    const keepBrake =
+      sameTilt &&
+      veto != null &&
+      recent.length >= 8 &&
+      (!rotationSpike || this.keptBrakeAxes(recent));
+    if (!keepBrake) {
       this.vetoedBrakeMs = Number.NEGATIVE_INFINITY;
       this.brakeAttitude = undefined;
     }
-    if (braking && veto) {
+    if (braking && veto && keepBrake) {
       this.vetoedBrakeSince ??= t;
       if (t - this.vetoedBrakeSince >= BRAKE_WINDOW_MS) {
         this.vetoedBrakeMs = t;
@@ -306,7 +314,7 @@ class BrakeReleaseEvidence {
       }
     } else {
       this.vetoedBrakeSince = null;
-      if (braking) this.brakeMs = t;
+      if (braking && !veto) this.brakeMs = t;
     }
     if (
       this.hasSettledRelease(t, along, releasing, quietField) &&

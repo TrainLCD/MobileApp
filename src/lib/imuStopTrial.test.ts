@@ -290,6 +290,11 @@ test.each([
     { end: 380, excursion: 0, age: 0 },
   ],
   ['stale attitude during rotation', false, { end: 364, excursion: 0, age: 1 }],
+  [
+    'isolated rotation after the brief rotation',
+    false,
+    { end: 364, excursion: 0, age: 0 },
+  ],
   ['lateral release', false],
   ['acceleration still rising', false],
   ['overlapping braking and release windows', false],
@@ -341,6 +346,8 @@ test.each([
           (i >= 260 && i <= 360) || scenario === 'field still changing';
         trial.addField(i * 100, 50 + (changing ? (i % 2) * 10 : 0));
       }
+      const isolatedRotation =
+        scenario === 'isolated rotation after the brief rotation';
       const sample = trial.step(
         {
           timeMs: i * 100,
@@ -348,13 +355,23 @@ test.each([
           accelerationIncludingGravity: { x, y, z: 9.81 },
           rotation: attitude
             ? {
-                alpha: i === 363 ? attitude.excursion : 0,
+                alpha:
+                  isolatedRotation && i >= 391
+                    ? 0.35
+                    : i === 363
+                      ? attitude.excursion
+                      : 0,
                 beta: 0,
                 gamma: 0,
                 timestamp: i / 10 - attitude.age,
               }
             : undefined,
-          rotationDegPerSecond: i >= 361 && i <= rotationEnd ? 30 : 0,
+          rotationDegPerSecond:
+            isolatedRotation && i === 391
+              ? 200
+              : i >= 361 && i <= rotationEnd
+                ? 30
+                : 0,
         },
         scenario !== 'magnetic guidance disabled'
       );
