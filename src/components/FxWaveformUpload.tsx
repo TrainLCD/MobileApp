@@ -5,14 +5,10 @@ import {
   EXPERIMENTAL_TELEMETRY_TOKEN,
 } from 'react-native-dotenv';
 import { STORAGE_KEYS } from '~/constants/storage';
-import {
-  WAVEFORM_EVENT,
-  type WaveformChunk,
-  waveformQueue,
-} from '~/lib/rideWaveform';
+import { type WaveformChunk, waveformQueue } from '~/lib/rideWaveform';
 import { storage } from '~/lib/storage';
 import { waveformEnabledAtom } from '~/store/atoms/telemetry';
-import { sendInteraction } from '~/utils/interactionTelemetry';
+import { sendRideWaveform } from '~/utils/sendRideWaveform';
 
 export function FxWaveformUpload({
   baseUrl = EXPERIMENTAL_TELEMETRY_ENDPOINT_URL,
@@ -26,6 +22,7 @@ export function FxWaveformUpload({
     const db = waveformQueue();
     let disposed = false;
     let retryMs = 10_000;
+    let failedKey: string | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let sending: AbortController | undefined;
     const stop = () => {
@@ -57,7 +54,12 @@ export function FxWaveformUpload({
       sending = controller;
       let delay = 0;
       try {
-        for (const key of db.getAllKeys().sort()) {
+        const keys = db.getAllKeys().sort();
+        // An unacknowledged chunk stays on disk. On retry, let later chunks
+        // through even if the server keeps rejecting that particular sequence.
+        if (failedKey)
+          keys.push(...keys.splice(0, keys.indexOf(failedKey) + 1));
+        for (const key of keys) {
           if (controller.signal.aborted || !store.get(waveformEnabledAtom))
             return;
           const value = db.getString(key);
@@ -76,16 +78,14 @@ export function FxWaveformUpload({
           }
           const timeout = setTimeout(() => controller.abort(), 30_000);
           try {
-            const ok = await sendInteraction(
+            const ok = await sendRideWaveform(
               baseUrl,
               token,
-              WAVEFORM_EVENT,
-              chunk.properties,
-              controller.signal,
-              chunk.timestamp,
-              chunk.context
+              chunk,
+              controller.signal
             );
             if (!ok || controller.signal.aborted) {
+              failedKey = key;
               delay = retryMs;
               retryMs = Math.min(120_000, retryMs * 2);
               return;

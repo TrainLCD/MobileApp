@@ -149,11 +149,13 @@ Canaryの実験設定でテレメトリを有効にし、「乗車中のセン�
 
 加速度・重力込み加速度・端末の姿勢・角速度と3軸磁場は100ミリ秒、気圧は1秒の間隔で購読します。センサーの有無、権限、バックグラウンドでの配信状況によって記録できる項目は異なります。OSから届いた各測定値の時刻と、アプリが受け取った時刻を保存します。
 
-約10秒または256サンプルごとに端末に保存し、THQの操作イベント `ride_waveform_v1` で送信します。乗車終了時は最後の端数も保存します。端末の未送信分は直近360バッチまでです。通信が戻れば収録時のセッションIDで再送します。波形送信かテレメトリをオフにすると、未送信分を削除します。アプリが強制終了した場合は保存前の端数が失われます。
+約10秒または256サンプルごとに端末に保存し、THQの波形専用API `sendRideWaveform` に送信します。同じ乗車セッション・収録ID・連番の再送は1件として保存します。乗車終了時は最後の端数も保存します。端末の未送信分は直近360バッチまでです。通信が戻れば収録時のセッションIDで再送します。波形送信かテレメトリをオフにすると、未送信分を削除します。アプリが強制終了した場合は保存前の端数が失われます。
 
-THQのGraphQL URLを `THQ_GRAPHQL_URL`、閲覧用トークンを `THQ_OBSERVER_TOKEN` として環境に設定します。乗車全体を含む開始・終了時刻とセッションIDを指定してください。検索には各バッチの先頭サンプルの受信時刻を使います。終了時刻は検索範囲に含みません。
+THQのGraphQL URLを `THQ_GRAPHQL_URL`、閲覧用トークンを `THQ_OBSERVER_AUTH_TOKEN` として環境に設定します。乗車全体を含む開始・終了時刻をタイムゾーン付きで指定してください。次の `--list` で、測位履歴がない乗車も収録時刻から探せます。該当する `sessionId` を `SESSION_ID` に設定してください。結果が100件を超えると `truncated` が真になります。その場合は時間帯を絞ってください。専用の履歴 `rideWaveforms` を収録ID・連番の順に読み出します。検索には各バッチの先頭サンプルの受信時刻を使います。終了時刻は検索範囲に含みません。
 
 ```bash
+node research/imu/replay-thq-waveform.mjs --list "$FROM_ISO" "$TO_ISO"
+
 out=$(mktemp -d)
 ./node_modules/.bin/tsc --ignoreConfig src/lib/{imuStopTrial,imuShadowSensor,barometerWindow}.ts \
   --module node16 --target es2023 --skipLibCheck --types node --resolveJsonModule \

@@ -28,7 +28,6 @@ export const waveformQueue = () => {
   queue ??= createMMKV({ id: 'ride-waveforms-v1' });
   return queue;
 };
-export const WAVEFORM_EVENT = 'ride_waveform_v1';
 const MAX_CHUNKS = 360;
 
 export function saveWaveformChunk(chunk: WaveformChunk) {

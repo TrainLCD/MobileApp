@@ -13,7 +13,7 @@ import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import { stationAtom } from '~/store/atoms/station';
 import { waveformOptInAtom } from '~/store/atoms/telemetry';
 import tuningState from '~/store/atoms/tuning';
-import { sendInteraction } from '~/utils/interactionTelemetry';
+import { sendRideWaveform } from '~/utils/sendRideWaveform';
 import { getTelemetryEventContext } from '~/utils/telemetryEvents';
 import { createStation } from '~/utils/test/factories';
 import { FxRideWaveform } from './FxRideWaveform';
@@ -26,8 +26,8 @@ jest.mock('~/utils/telemetryConfig', () => ({
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
 jest.mock('~/hooks/useIsAppActive', () => ({ useIsAppActive: () => true }));
 jest.mock('expo-crypto', () => ({ randomUUID: () => 'capture' }));
-jest.mock('~/utils/interactionTelemetry', () => ({
-  sendInteraction: jest.fn(),
+jest.mock('~/utils/sendRideWaveform', () => ({
+  sendRideWaveform: jest.fn(),
 }));
 const mockRemove = jest.fn();
 const mockPressure = jest.fn((_cb: (row: BarometerMeasurement) => void) => ({
@@ -59,7 +59,7 @@ jest.mock('expo-sensors', () => ({
   },
 }));
 
-const send = jest.mocked(sendInteraction);
+const send = jest.mocked(sendRideWaveform);
 const db = waveformQueue();
 const store = () => {
   const s = createStore();
@@ -188,8 +188,11 @@ it('retains offline chunks through startup, retries with the original session, a
   expect(db.getAllKeys()).toHaveLength(1);
   await act(async () => jest.advanceTimersByTime(10_000));
   expect(db.getAllKeys()).toHaveLength(0);
-  expect(send.mock.calls[1].slice(5)).toEqual([1000, oldContext]);
-  expect(send.mock.calls[0][3]).toEqual(send.mock.calls[1][3]);
+  expect(send.mock.calls[1][2]).toMatchObject({
+    timestamp: 1000,
+    context: oldContext,
+  });
+  expect(send.mock.calls[0][2]).toEqual(send.mock.calls[1][2]);
   let finish: ((value: boolean) => void) | undefined;
   send.mockImplementationOnce(
     () =>
@@ -201,7 +204,7 @@ it('retains offline chunks through startup, retries with the original session, a
   second.add(['pressure', 3100, 3, 995]);
   second.finish();
   await act(async () => jest.advanceTimersByTime(10_000));
-  const signal = send.mock.calls[2][4];
+  const signal = send.mock.calls[2][3];
   await act(async () => {
     storage.set(STORAGE_KEYS.TELEMETRY_ENABLED, 'false');
     s.set(tuningState, (prev) => ({ ...prev, telemetryEnabled: false }));
@@ -210,6 +213,32 @@ it('retains offline chunks through startup, retries with the original session, a
   expect(db.getAllKeys()).toHaveLength(0);
   await act(async () => finish?.(true));
   screen.unmount();
+});
+
+it('delivers later batches even if the server refuses to acknowledge the first one', async () => {
+  jest.useFakeTimers();
+  const s = store();
+  s.set(waveformOptInAtom, true);
+  const recording = recordWaveform('ride', getTelemetryEventContext());
+  recording.add(['pressure', 0, 0, 1000]);
+  recording.add(['pressure', 10000, 10, 1001]);
+  recording.add(['pressure', 11000, 11, 1002]);
+  recording.finish();
+  send.mockImplementation(
+    async (_url, _token, chunk) => chunk.properties.sequence === 1
+  );
+  const view = render(
+    <Provider store={s}>
+      <FxWaveformUpload baseUrl="test" token="test" />
+    </Provider>
+  );
+  await act(async () => {});
+  await act(async () => jest.advanceTimersByTime(10_000));
+  expect(send.mock.calls.map((call) => call[2].properties.sequence)).toEqual([
+    0, 1, 0,
+  ]);
+  expect(db.getAllKeys()).toHaveLength(1);
+  view.unmount();
 });
 
 it('bounds offline storage to 360 batches and preserves gaps through sequence numbers', () => {

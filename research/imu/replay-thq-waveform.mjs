@@ -4,53 +4,73 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const eventName = 'ride_waveform_v1';
-const pageSize = 16; // Waveform rows can be tens of kilobytes each.
-const query = `query RideWaveform($session: String!, $from: DateTime!, $to: DateTime!, $limit: Int!) {
-  interactionEvents(sessionId: $session, eventName: "ride_waveform_v1", from: $from, to: $to, limit: $limit) {
-    sessionId eventName properties timestamp
+const pageSize = 8;
+const query = `query RecordedWaveforms($session: String!, $from: DateTime!, $to: DateTime!, $after: WaveformCursor, $limit: Int!) {
+  rideWaveforms(sessionId: $session, from: $from, to: $to, after: $after, limit: $limit) {
+    sessionId captureId sequence final samples version
   }
 }`;
 
-export async function fetchWaveforms(endpoint, token, session, from, to) {
+async function request(endpoint, token, query, variables) {
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ query, variables }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) throw new Error(`THQ returned HTTP ${response.status}`);
+  const { data, errors } = await response.json();
+  if (errors?.length) throw new Error(errors.map((e) => e.message).join('\n'));
+  return data;
+}
+
+function timeRange(from, to) {
   assert.ok(
-    session &&
-      Number.isSafeInteger(from) &&
-      Number.isSafeInteger(to) &&
-      from < to,
-    'Specify a session and an ascending time range with a time zone.'
+    Number.isSafeInteger(from) && Number.isSafeInteger(to) && from < to,
+    'Specify an ascending time range with a time zone.'
   );
-  const request = async (start, end) => {
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        query,
-        variables: {
-          session,
-          from: new Date(start).toISOString(),
-          to: new Date(end).toISOString(),
-          limit: pageSize,
-        },
-      }),
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!response.ok) throw new Error(`THQ returned HTTP ${response.status}`);
-    const { data, errors } = await response.json();
-    if (errors?.length)
-      throw new Error(errors.map((e) => e.message).join('\n'));
-    const rows = data.interactionEvents;
-    if (rows.length < pageSize) return rows;
-    // Do not skip a retry or a second capture sharing the page boundary's timestamp.
-    if (end - start <= 1)
-      throw new Error('Too many batches at one timestamp to read them all.');
-    const middle = start + Math.floor((end - start) / 2);
-    return (await request(start, middle)).concat(await request(middle, end));
+  return { from: new Date(from).toISOString(), to: new Date(to).toISOString() };
+}
+
+export async function listCaptures(endpoint, token, from, to) {
+  const { rideWaveformCaptures } = await request(
+    endpoint,
+    token,
+    `query Captures($from:DateTime!,$to:DateTime!) {
+      rideWaveformCaptures(from:$from,to:$to,limit:101){sessionId captureId firstTimestamp lastTimestamp batchCount}
+    }`,
+    timeRange(from, to)
+  );
+  return {
+    captures: rideWaveformCaptures.slice(0, 100),
+    truncated: rideWaveformCaptures.length > 100,
   };
-  return request(from, to);
+}
+
+export async function fetchWaveforms(endpoint, token, session, from, to) {
+  assert.ok(session, 'Specify a session ID.');
+  const range = timeRange(from, to);
+  const result = [];
+  let after = null;
+  for (;;) {
+    const { rideWaveforms: rows } = await request(endpoint, token, query, {
+      ...range,
+      session,
+      limit: pageSize,
+      after,
+    });
+    result.push(...rows);
+    if (rows.length < pageSize) return result;
+    const { captureId, sequence } = rows.at(-1);
+    assert.ok(
+      !after || captureId !== after.captureId || sequence !== after.sequence,
+      'Waveform cursor did not advance'
+    );
+    after = { captureId, sequence };
+  }
 }
 
 export function replayWaveforms(rows, session, compiledTrial) {
@@ -63,17 +83,17 @@ export function replayWaveforms(rows, session, compiledTrial) {
   const captures = new Map();
   for (const row of rows) {
     assert.ok(
-      row.sessionId === session && row.eventName === eventName,
-      'Unexpected event'
+      row.sessionId === session && row.version === 1,
+      'Unexpected waveform session or version'
     );
-    const { captureId, sequence, samples, final } = row.properties;
+    const { captureId, sequence, samples, final } = row;
     assert.ok(
       typeof captureId === 'string' &&
         captureId &&
         Number.isSafeInteger(sequence) &&
         sequence >= 0 &&
         typeof final === 'boolean' &&
-        typeof samples === 'string',
+        Array.isArray(samples),
       'Invalid waveform batch'
     );
     let chunks = captures.get(captureId);
@@ -113,7 +133,7 @@ export function replayWaveforms(rows, session, compiledTrial) {
       }
       expected = seq + 1;
       final = chunk.final;
-      for (const [kind, wallMs, ...data] of JSON.parse(chunk.samples)) {
+      for (const [kind, wallMs, ...data] of chunk.samples) {
         switch (kind) {
           case 'field': {
             const [seconds, x, y, z] = data;
@@ -175,25 +195,37 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
 ) {
-  const [compiledTrial, session, from, to] = process.argv.slice(2);
-  const { THQ_GRAPHQL_URL, THQ_OBSERVER_TOKEN } = process.env;
+  const args = process.argv.slice(2);
+  const { THQ_GRAPHQL_URL } = process.env;
+  const token =
+    process.env.THQ_OBSERVER_AUTH_TOKEN ?? process.env.THQ_OBSERVER_TOKEN;
   assert.ok(
-    THQ_GRAPHQL_URL &&
-      THQ_OBSERVER_TOKEN &&
-      compiledTrial &&
-      session &&
-      from &&
-      to,
-    'Set THQ_GRAPHQL_URL and THQ_OBSERVER_TOKEN, then supply compiledTrial session from to.'
+    THQ_GRAPHQL_URL && token,
+    'Set THQ_GRAPHQL_URL and THQ_OBSERVER_AUTH_TOKEN.'
   );
-  const rows = await fetchWaveforms(
-    THQ_GRAPHQL_URL,
-    THQ_OBSERVER_TOKEN,
-    session,
-    Date.parse(from),
-    Date.parse(to)
-  );
-  console.log(
-    JSON.stringify(replayWaveforms(rows, session, compiledTrial), null, 2)
-  );
+  let result;
+  if (args[0] === '--list') {
+    const [, from, to] = args;
+    result = await listCaptures(
+      THQ_GRAPHQL_URL,
+      token,
+      Date.parse(from),
+      Date.parse(to)
+    );
+  } else {
+    const [compiledTrial, session, from, to] = args;
+    assert.ok(
+      compiledTrial && session && from && to,
+      'Supply compiledTrial session from to, or --list from to.'
+    );
+    const rows = await fetchWaveforms(
+      THQ_GRAPHQL_URL,
+      token,
+      session,
+      Date.parse(from),
+      Date.parse(to)
+    );
+    result = replayWaveforms(rows, session, compiledTrial);
+  }
+  console.log(JSON.stringify(result, null, 2));
 }
