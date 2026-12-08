@@ -163,6 +163,12 @@ it.each([
   { recording: false, hasRoute: true, earlyFix: true },
   { recording: true, hasRoute: true, earlyFix: true },
   { recording: false, hasRoute: true, anchorSpeed: 8 },
+  {
+    recording: false,
+    hasRoute: true,
+    anchorSpeed: 8,
+    refreshBeforeSample: true,
+  },
   { recording: false, hasRoute: true, anchorSpeed: 8, wrongAnchor: true },
   { recording: false, hasRoute: true, anchorSpeed: 8, staleAnchor: true },
   { recording: false, hasRoute: true, anchorSpeed: -1 },
@@ -179,6 +185,7 @@ it.each([
     heldStop,
     earlyFix,
     anchorSpeed,
+    refreshBeforeSample,
     wrongAnchor,
     staleAnchor,
     viaPass,
@@ -370,8 +377,19 @@ it.each([
       if (!recording) {
         if (anchorSpeed != null)
           jest.spyOn(Date, 'now').mockReturnValue(departureWallMs + 200);
-        await send(anchorSpeed != null ? 'running' : 'stop', 900);
-        if (anchorSpeed != null) expect(seed).toHaveBeenCalledWith(900);
+        if (refreshBeforeSample) {
+          await act(async () => {
+            store.set(stationsAtom, [...store.get(stationsAtom)]);
+            // The old subscription delivers before React commits the route refresh.
+            await send('waiting', 900);
+          });
+          expect(step).not.toHaveBeenCalled();
+          await send('running', 1000);
+        } else {
+          await send(anchorSpeed != null ? 'running' : 'stop', 900);
+        }
+        if (anchorSpeed != null)
+          expect(seed).toHaveBeenCalledWith(refreshBeforeSample ? 1000 : 900);
         expect(store.get(stationAtom)).toBe(stops[0]);
         await send('running', 1000);
       }

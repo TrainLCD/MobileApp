@@ -186,6 +186,7 @@ export const DevImuArrival = () => {
     direction: LineDirection;
     correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
     timeMs: number | null;
+    pendingMovingAnchor: ExtractAtomValue<typeof etaAnchorAtom>;
     phase: StopTrialPhase;
     firstDeparture: ReturnType<typeof observeDeparture> | null;
     telemetryStop: ImuTelemetryStop;
@@ -320,6 +321,7 @@ export const DevImuArrival = () => {
             direction,
             correction,
             timeMs: null,
+            pendingMovingAnchor: null,
             phase: 'waiting' as StopTrialPhase,
             firstDeparture: null,
             heldAtTarget: false,
@@ -368,15 +370,19 @@ export const DevImuArrival = () => {
       const anchor = store.get(etaAnchorAtom);
       const fix = store.get(locationAtom);
       const speed = freshRailSpeed(fix, Date.now());
-      return leg.etaSeconds != null &&
-        anchor?.kind === 'DEPARTED' &&
-        anchor.stationId === origin.id &&
-        originObservedAt != null &&
-        anchor.observedAtMs > originObservedAt &&
-        fix?.timestamp === anchor.observedAtMs &&
+      if (
+        leg.etaSeconds == null ||
+        anchor?.kind !== 'DEPARTED' ||
+        anchor.stationId !== origin.id ||
+        originObservedAt == null ||
+        anchor.observedAtMs <= originObservedAt ||
+        ride.correction !== store.get(manualStationCorrectionAtom)
+      )
+        return null;
+      if (anchor === ride.pendingMovingAnchor) return anchor;
+      return fix?.timestamp === anchor.observedAtMs &&
         speed != null &&
         speed > MAX_STOP_SPEED_MPS &&
-        ride.correction === store.get(manualStationCorrectionAtom) &&
         ride.correction?.location !== fix
         ? anchor
         : null;
@@ -702,7 +708,10 @@ export const DevImuArrival = () => {
           return;
         }
         // Mid-leg observations cannot reconstruct distance traveled before subscribing.
-        if (midLeg) ride.distanceInterrupted = true;
+        if (midLeg) {
+          ride.distanceInterrupted = true;
+          ride.pendingMovingAnchor = departureAnchor;
+        }
         const previousEstimator = ride.distanceEstimator;
         // A refreshed station list can resubscribe mid-leg. Integrate from the
         // same departure while the distance and timetable inputs still agree.
@@ -755,26 +764,29 @@ export const DevImuArrival = () => {
           )
             return;
           // The validated departure fix may age while the native sensors start.
-          if (
-            departureAnchor &&
-            ride.timeMs == null &&
-            !store.get(arrivedAtom) &&
-            store.get(etaAnchorAtom) === departureAnchor &&
-            store.get(stationAtom) === origin &&
-            store.get(stationObservationTimeAtom) === originObservedAt &&
-            store.get(stationsAtom) === stations &&
-            store.get(selectedDirectionAtom) === direction &&
-            store.get(selectedBoundAtom) === bound &&
-            store.get(manualStationCorrectionAtom) === ride.correction
-          ) {
+          if (midLeg && ride.timeMs == null && !store.get(arrivedAtom)) {
+            // A refreshed route can reach the store before React replaces its
+            // listener. Leave the first sample to the matching subscription.
+            if (
+              store.get(stationAtom) !== origin ||
+              store.get(stationObservationTimeAtom) !== originObservedAt ||
+              store.get(stationsAtom) !== stations ||
+              store.get(selectedDirectionAtom) !== direction ||
+              store.get(selectedBoundAtom) !== bound ||
+              store.get(manualStationCorrectionAtom) !== ride.correction
+            )
+              return;
+            const anchor = movingDeparture();
+            if (!anchor) return;
             ride.trial?.startFromMovingFix(sample.timeMs);
             ride.firstDeparture = observeDeparture(
               sample.timeMs,
-              departureAnchor.observedAtMs
+              anchor.observedAtMs
             );
             ride.phase = 'running';
             showDeparture();
           }
+          if (ride.timeMs == null) ride.pendingMovingAnchor = null;
           if (
             ride.timeMs != null &&
             sample.timeMs - ride.timeMs > MAX_GAP_SECONDS * 1000
