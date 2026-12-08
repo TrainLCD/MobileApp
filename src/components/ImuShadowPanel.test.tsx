@@ -54,6 +54,8 @@ jest.mock('~/lib/imuShadowSensor', () => ({
     };
   },
 }));
+jest.mock('~/utils/rideObservation', () => ({ observeRide: jest.fn() }));
+
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
 jest.mock('expo-application', () => ({
   nativeApplicationVersion: '1.0.0',
@@ -429,8 +431,24 @@ test('retains ten seconds after a manually labelled arrival and resets the depar
     fireEvent.press(screen.getByText('Mark departure for replay'));
     const recording = getLastImuShadowRecording();
     expect(recording?.legs[0].actualDepartureAtMs).toBe(Date.now());
+    expect(
+      jest.requireMock('~/utils/rideObservation').observeRide
+    ).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'actual_departure',
+      Date.now(),
+      { stationId: recording?.legs[0].leg.fromId, source: 'recorder_tap' }
+    );
     act(() => jest.advanceTimersByTime(1000));
     fireEvent.press(screen.getByText('Actual next arrival'));
+    expect(
+      jest.requireMock('~/utils/rideObservation').observeRide
+    ).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'actual_arrival',
+      Date.now(),
+      { stationId: recording?.legs[0].leg.toId, source: 'recorder_tap' }
+    );
     act(() => jest.advanceTimersByTime(9000));
     expect(recording?.legs).toHaveLength(1);
     act(() => jest.advanceTimersByTime(1000));

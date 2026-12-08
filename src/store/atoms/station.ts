@@ -16,7 +16,11 @@ import {
   wouldUndoGpsRecovery,
 } from './gpsProgress';
 import { manualStationCorrectionAtom } from './manualStationCorrection';
-import { autoModeEnabledAtom, headerStateAtom } from './navigation';
+import {
+  autoModeEnabledAtom,
+  firstStopAtom,
+  headerStateAtom,
+} from './navigation';
 
 export interface StationState {
   arrived: boolean;
@@ -395,6 +399,8 @@ export const showImuDepartureAtom = atom(
       direction,
       correction: get(manualStationCorrectionAtom),
     });
+    // When guidance starts in motion the header never observed the first departure edge.
+    set(firstStopAtom, false);
     // Switch the station name immediately, even midway through a language cycle.
     set(
       headerStateAtom,

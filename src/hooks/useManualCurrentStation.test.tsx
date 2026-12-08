@@ -20,6 +20,7 @@ import { createLine, createStation } from '~/utils/test/factories';
 import { useManualCurrentStation } from './useManualCurrentStation';
 import { usePresetStops } from './usePresetStops';
 
+jest.mock('~/utils/rideObservation', () => ({ observeRide: jest.fn() }));
 jest.mock('~/lib/gql', () => ({ gqlRequest: jest.fn() }));
 const a = createStation(1);
 const b = createStation(2, { stopCondition: StopCondition.Not });
@@ -73,6 +74,13 @@ it('現在駅とヘッダーを補正し、種別・方向・行き先・走行�
   expect(store.get(selectedBoundAtom)).toBe(b);
   expect(store.get(trainTypeAtom)).toBe(trainType);
   expect(store.get(resetFirstSpeechAtom)).toBe(1);
+  expect(
+    jest.requireMock('~/utils/rideObservation').observeRide
+  ).toHaveBeenCalledWith(store, 'manual_correction', expect.any(Number), {
+    previousStationId: a.id,
+    stationId: b.id,
+    lineId: b.line?.id ?? null,
+  });
 });
 
 it('経路が変更されて一覧の駅がなくなった場合は補正しない', () => {
@@ -90,6 +98,9 @@ it('経路外の駅では補正しない', () => {
   expect(store.get(stationAtom)).toBe(a);
   expect(store.get(stationsAtom)).toBe(route);
   expect(store.get(manualStationCorrectionAtom)).toBeNull();
+  expect(
+    jest.requireMock('~/utils/rideObservation').observeRide
+  ).not.toHaveBeenCalled();
 });
 
 it('別路線にある経路上の駅も選べる', () => {

@@ -5,6 +5,7 @@ import { getTimetableService } from '~/utils/isPass';
 import {
   applyImuArrivalAtom,
   applyImuArrivalWithReasonAtom,
+  fixConfirmsEarlyStop,
   holdingImuArrivalAtom,
   holdingImuProgressAtom,
 } from './imuArrival';
@@ -42,6 +43,31 @@ const setup = () => {
   store.set(arrivedAtom, false);
   return { store, ctx };
 };
+
+it.each<[number, number, number, boolean]>([
+  [12, 0, 0.01, true],
+  [2000, 0, 0.01, false],
+  [12, 10001, 0.01, false],
+  [12, -1, 0.01, false],
+  [12, 0, 0.001, false],
+])(
+  'checks accuracy %s, age %s and adjacent platform offset %s before accepting an early stop',
+  (accuracy, age, adjacentOffset, expected) => {
+    const { ctx } = setup();
+    const now = Date.now();
+    Object.assign(ctx.target, { latitude: 35, longitude: 139 });
+    Object.assign(ctx.origin, {
+      latitude: 35 + adjacentOffset,
+      longitude: 139,
+    });
+    const fix = {
+      timestamp: now - age,
+      coords: { latitude: 35, longitude: 139, accuracy },
+    } as LocationObject;
+    expect(fixConfirmsEarlyStop(fix, ctx, now - 20000, now)).toBe(expected);
+    expect(fixConfirmsEarlyStop(fix, ctx, fix.timestamp, now)).toBe(false);
+  }
+);
 
 it('advances to the stop once and releases the stale-fix guard on the next fix', () => {
   const { store, ctx } = setup();

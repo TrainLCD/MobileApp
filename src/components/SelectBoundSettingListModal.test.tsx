@@ -194,6 +194,24 @@ describe('現在駅の手動指定', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('arms the chosen station without correcting guidance', () => {
+    const station = createStation(1, { name: 'A', nameRoman: 'A' });
+    const onChooseObservedStation = jest.fn();
+    const onStationSelect = jest.fn();
+    const ui = render(
+      <SelectBoundSettingListModal
+        {...defaultProps}
+        stations={[station]}
+        onChooseObservedStation={onChooseObservedStation}
+        onStationSelect={onStationSelect}
+      />
+    );
+    fireEvent.press(ui.getByText('chooseObservedStation'));
+    fireEvent.press(ui.getByText('A'));
+    expect(onChooseObservedStation).toHaveBeenCalledWith(station);
+    expect(onStationSelect).not.toHaveBeenCalled();
+  });
+
   it('一覧を閉じて開き直すと設定に戻る', () => {
     const props = {
       ...defaultProps,

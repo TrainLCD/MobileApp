@@ -15,6 +15,7 @@ import * as recordingStore from '~/lib/imuShadowRecording';
 
 import { ImuStopTrial, type StopTrialPhase } from '~/lib/imuStopTrial';
 import * as trackDistances from '~/lib/trackDistances';
+import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import {
   holdingImuArrivalAtom,
   holdingImuProgressAtom,
@@ -41,6 +42,7 @@ import stationState, {
   displayApproachingAtom,
   displayArrivedAtom,
   imuEtaTargetAtom,
+  observeStationVisitAtom,
   selectedBoundAtom,
   selectedDirectionAtom,
   stationAtom,
@@ -158,6 +160,26 @@ it.each([
   { recording: false, hasRoute: true, toyama: true },
   { recording: false, hasRoute: true, refreshFollowing: true },
   { recording: false, hasRoute: true, repeatedTarget: true },
+  { recording: false, hasRoute: true, earlyFix: true },
+  { recording: true, hasRoute: true, earlyFix: true },
+  { recording: false, hasRoute: true, anchorSpeed: 8 },
+  { recording: false, hasRoute: true, anchorSpeed: 8, slowPermission: true },
+  {
+    recording: false,
+    hasRoute: true,
+    anchorSpeed: 8,
+    stoppedBeforeSample: true,
+  },
+  {
+    recording: false,
+    hasRoute: true,
+    anchorSpeed: 8,
+    refreshBeforeSample: true,
+  },
+  { recording: false, hasRoute: true, anchorSpeed: 8, wrongAnchor: true },
+  { recording: false, hasRoute: true, anchorSpeed: 8, staleAnchor: true },
+  { recording: false, hasRoute: true, anchorSpeed: -1 },
+  { recording: false, hasRoute: true, anchorSpeed: 0 },
   { recording: false, hasRoute: true, heldStop: true },
   { recording: true, hasRoute: true, heldStop: true },
 ])(
@@ -168,6 +190,13 @@ it.each([
     hasRoute,
     gap,
     heldStop,
+    earlyFix,
+    anchorSpeed,
+    slowPermission,
+    stoppedBeforeSample,
+    refreshBeforeSample,
+    wrongAnchor,
+    staleAnchor,
     viaPass,
     repeatedTarget,
     outgoingOnly,
@@ -261,6 +290,37 @@ it.each([
     store.set(selectedDirectionAtom, repeatedTarget ? 'OUTBOUND' : 'INBOUND');
     if (recording)
       store.set(recordedRidePhaseAtom, { phase: 'running', timeMs: 1000 });
+    const departureWallMs = Date.now();
+    if (anchorSpeed != null) {
+      jest.spyOn(Date, 'now').mockReturnValue(departureWallMs);
+      store.set(
+        observeStationVisitAtom,
+        stops[0],
+        departureWallMs - 15000,
+        'gps'
+      );
+      store.set(arrivedAtom, false);
+      const timestamp = departureWallMs - (staleAnchor ? 10001 : 9900);
+      store.set(etaAnchorAtom, {
+        stationId: wrongAnchor ? 102 : 101,
+        kind: 'DEPARTED',
+        observedAtMs: timestamp,
+      });
+      store.set(locationAtom, {
+        timestamp,
+        coords: {
+          accuracy: 2000,
+          speed: anchorSpeed,
+          latitude: 35,
+          longitude: 139,
+        },
+      } as LocationObject);
+    }
+    if (slowPermission)
+      mockGetMotionPermission.mockImplementationOnce(async () => {
+        jest.spyOn(Date, 'now').mockReturnValue(departureWallMs + 200);
+        return { granted: true };
+      });
     const previous = AppState.currentState;
     AppState.currentState = 'active';
     let phase: StopTrialPhase = 'waiting';
@@ -275,6 +335,7 @@ it.each([
         magneticSd: null,
         vetoEvidence: false,
       }));
+    const seed = jest.spyOn(ImuStopTrial.prototype, 'startFromMovingFix');
     let lastTimeMs = 800;
     const send = async (next: StopTrialPhase, timeMs: number) => {
       await act(async () => {
@@ -317,14 +378,73 @@ it.each([
     );
     try {
       await act(async () => {});
+      if (
+        anchorSpeed != null &&
+        (anchorSpeed <= 0 || wrongAnchor || staleAnchor)
+      ) {
+        expect(mockListener).toBeUndefined();
+        expect(store.get(displayArrivedAtom)).toBe(false);
+        return;
+      }
       if (recording) expect(mockListener).toBeUndefined();
       else expect(mockListener).toBeDefined();
       if (!recording) {
-        await send('stop', 900);
+        if (anchorSpeed != null)
+          jest.spyOn(Date, 'now').mockReturnValue(departureWallMs + 200);
+        if (stoppedBeforeSample) {
+          const fix = store.get(locationAtom);
+          if (!fix) throw new Error('Missing departure fix');
+          act(() =>
+            store.set(locationAtom, {
+              ...fix,
+              timestamp: Date.now(),
+              coords: { ...fix.coords, speed: 0 },
+            })
+          );
+        }
+        if (refreshBeforeSample) {
+          await act(async () => {
+            store.set(stationsAtom, [...store.get(stationsAtom)]);
+            // The old subscription delivers before React commits the route refresh.
+            await send('waiting', 900);
+          });
+          expect(step).not.toHaveBeenCalled();
+          await send('running', 1000);
+        } else {
+          await send(anchorSpeed != null ? 'running' : 'stop', 900);
+        }
+        if (anchorSpeed != null)
+          expect(seed).toHaveBeenCalledWith(refreshBeforeSample ? 1000 : 900);
         expect(store.get(stationAtom)).toBe(stops[0]);
+        if (stoppedBeforeSample) {
+          expect(store.get(activeImuDepartureAtom)).toBeNull();
+          const stopped = store.get(locationAtom);
+          if (!stopped) throw new Error('Missing stationary fix');
+          jest.spyOn(Date, 'now').mockReturnValue(departureWallMs + 201);
+          act(() =>
+            store.set(locationAtom, {
+              ...stopped,
+              timestamp: Date.now(),
+              coords: { ...stopped.coords, speed: 8 },
+            })
+          );
+        }
         await send('running', 1000);
+        if (stoppedBeforeSample)
+          expect(
+            store.get(activeImuDepartureAtom)?.etaDeparture?.observedAtMs
+          ).toBe(departureWallMs - 9900);
       }
       expect(store.get(displayArrivedAtom)).toBe(false);
+      if (anchorSpeed != null) {
+        jest.spyOn(Date, 'now').mockReturnValue(departureWallMs + 31000);
+        await send('stop', 32000);
+        const accepted = anchorSpeed > 0;
+        expect(store.get(displayArrivedAtom)).toBe(accepted);
+        expect(store.get(stationAtom)).toBe(stops[accepted ? 1 : 0]);
+        if (accepted) expect(store.get(stationForHeaderAtom)).toBe(stops[1]);
+        return;
+      }
       if (refreshFollowing) {
         const previousDeparture = store.get(activeImuDepartureAtom);
         expect(previousDeparture?.etaDeparture).toBeDefined();
@@ -355,6 +475,31 @@ it.each([
       await send('stop', 5000);
       expect(store.get(stationAtom)).toBe(stops[0]);
       expect(view.toJSON()).toBeNull();
+      if (earlyFix) {
+        stops.forEach((station, i) => {
+          Object.assign(station, { latitude: 35 + i / 100, longitude: 139 });
+        });
+        const now = Date.now() + 10;
+        jest.spyOn(Date, 'now').mockReturnValue(now);
+        const precise = {
+          timestamp: now,
+          coords: { latitude: 35.01, longitude: 139, accuracy: 12, speed: 0 },
+        } as LocationObject;
+        store.set(locationAtom, {
+          ...precise,
+          coords: { ...precise.coords, accuracy: 2000 },
+        });
+        await send('stop', 6000);
+        expect(store.get(displayArrivedAtom)).toBe(false);
+        expect(store.get(stationAtom)).toBe(stops[0]);
+        store.set(locationAtom, precise);
+        await send('stop', 7000);
+        expect(store.get(displayArrivedAtom)).toBe(true);
+        expect(store.get(stationForHeaderAtom)).toBe(stops[1]);
+        await send('stop', 8000);
+        expect(store.get(stationAtom)).toBe(stops[1]);
+        return;
+      }
       if (heldStop) {
         // An early signal stop cannot become a station arrival by lasting longer.
         await send('stop', 37000);

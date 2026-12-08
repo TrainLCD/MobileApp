@@ -29,6 +29,7 @@ import { EnabledImuArrival } from '~/components/DevImuArrival';
 import DevOverlay from '~/components/DevOverlay';
 import { FxTTS } from '~/components/FxTTS';
 import Header from '~/components/Header';
+import { RideMarkControls } from '~/components/RideMarkControls';
 import { SelectBoundModal } from '~/components/SelectBoundModal';
 import {
   IS_LIVE_UPDATE_ELIGIBLE_PLATFORM,
@@ -237,6 +238,7 @@ const MainScreenEffects: React.FC = () => {
   const rideLogEnabled = useAtomValue(rideLogEnabledAtom);
   return (
     <>
+      <RideMarkControls />
       <FxSimulationMode />
       <FxFirstStop />
       <FxTelemetrySender />

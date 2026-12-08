@@ -5,11 +5,15 @@ import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import { locationAtom } from '~/store/atoms/location';
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
 import { stationForHeaderAtom } from '~/store/atoms/navigation';
+import { observationStationAtom } from '~/store/atoms/observationStation';
 import { resetFirstSpeechAtom } from '~/store/atoms/speech';
 import stationState, {
   selectedBoundAtom,
+  selectedDirectionAtom,
+  stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
+import { observeRide } from '~/utils/rideObservation';
 import { useCurrentLine } from './useCurrentLine';
 
 /** 確定済みの経路から、直通先と通過駅を含めて現在駅を補正する。 */
@@ -30,6 +34,13 @@ export const useManualCurrentStation = () => {
         !selectableStations.includes(station)
       )
         return;
+      const timestamp = Date.now();
+      const previousStationId = store.get(stationAtom)?.id ?? null;
+      observeRide(store, 'manual_correction', timestamp, {
+        previousStationId,
+        stationId: station.id ?? null,
+        lineId: station.line?.id ?? null,
+      });
       store.set(manualStationCorrectionAtom, {
         station,
         location: store.get(locationAtom),
@@ -46,5 +57,21 @@ export const useManualCurrentStation = () => {
     },
     [bound, selectableStations, stations, store]
   );
-  return { selectableStations, selectStation };
+  const chooseObservedStation = (station: Station) => {
+    if (
+      !bound ||
+      store.get(selectedBoundAtom) !== bound ||
+      store.get(stationsAtom) !== stations ||
+      !selectableStations.includes(station)
+    )
+      return;
+    store.set(observationStationAtom, {
+      station,
+      stations,
+      bound,
+      direction: store.get(selectedDirectionAtom),
+      arrivalMarked: false,
+    });
+  };
+  return { selectableStations, selectStation, chooseObservedStation };
 };
