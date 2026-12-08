@@ -5,9 +5,12 @@ import { act, render } from '@testing-library/react-native';
 import type { LocationObject } from 'expo-location';
 import type { DeviceMotionMeasurement } from 'expo-sensors';
 import { createStore, Provider } from 'jotai';
+import { useEffect } from 'react';
 import { AppState } from 'react-native';
 import { type Station, TransportType } from '~/@types/graphql';
 import { EnabledImuArrival } from '~/components/DevImuArrival';
+import { useFirstStop } from '~/hooks/useFirstStop';
+import { useHeaderCommonData } from '~/hooks/useHeaderCommonData';
 import { useTransitionHeaderState } from '~/hooks/useTransitionHeaderState';
 import type { MotionSample, RouteStop } from '~/lib/imuShadow';
 import type { Recording } from '~/lib/imuShadowRecording';
@@ -18,20 +21,18 @@ import {
   imuShadowEnabledAtom,
 } from '~/store/atoms/imuShadow';
 import { locationAtom } from '~/store/atoms/location';
-import {
-  headerStateAtom,
-  stationForHeaderAtom,
-} from '~/store/atoms/navigation';
+import { enabledLanguagesAtom } from '~/store/atoms/navigation';
 import {
   arrivedAtom,
-  displayArrivedAtom,
   observeStationVisitAtom,
   selectedBoundAtom,
   selectedDirectionAtom,
   stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
+import { translate } from '~/translation';
 import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
+import katakanaToHiragana from '~/utils/kanaToHiragana';
 import { createStation } from '~/utils/test/factories';
 
 let mockRoute: { stops: RouteStop[] };
@@ -39,8 +40,13 @@ let mockNext: Map<number, Station>;
 let mockReceive: ((data: DeviceMotionMeasurement) => void) | undefined;
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
 jest.mock('~/hooks/useNextStation', () => ({
-  useNextStation: (_ignorePass: boolean, origin?: Station) =>
-    mockNext.get(origin?.id ?? -1),
+  useNextStation: (_ignorePass: boolean, origin?: Station) => {
+    const { useCurrentStation } = jest.requireActual<
+      typeof import('~/hooks/useCurrentStation')
+    >('~/hooks/useCurrentStation');
+    const current = useCurrentStation();
+    return mockNext.get((origin ?? current)?.id ?? -1);
+  },
 }));
 jest.mock('~/hooks/useEstimateArrivalTimesRoute', () => ({
   useEstimateArrivalTimesRoute: () => ({
@@ -73,15 +79,44 @@ const root = required(process.env.TRAINLCD_REPLAY_ROOT, 'TRAINLCD_REPLAY_ROOT');
 const rail = { transportType: TransportType.Rail };
 const active = AppState.currentState;
 beforeEach(() => {
+  jest.useFakeTimers({
+    doNotFake: [
+      'Date',
+      'performance',
+      'nextTick',
+      'queueMicrotask',
+      'setImmediate',
+    ],
+  });
   AppState.currentState = 'active';
 });
 afterEach(() => {
   AppState.currentState = active;
   jest.restoreAllMocks();
+  jest.useRealTimers();
 });
 
-function HeaderCycle() {
+function HeaderCycle({
+  onCurrent,
+}: {
+  onCurrent: (station: Station | null) => void;
+}) {
+  useFirstStop(true);
   useTransitionHeaderState();
+  const header = useHeaderCommonData();
+  const expectedText =
+    header?.headerLangState === 'KANA'
+      ? katakanaToHiragana(header.currentStation?.nameKatakana)
+      : header?.currentStation?.name;
+  const station =
+    header?.arrived &&
+    header.headerState.startsWith('CURRENT') &&
+    header.stateText === translate('nowStoppingAt') &&
+    header.stationText &&
+    header.stationText === expectedText
+      ? (header.currentStation ?? null)
+      : null;
+  useEffect(() => onCurrent(station), [onCurrent, station]);
   return null;
 }
 
@@ -144,6 +179,7 @@ async function replay(
   startMoving = false
 ) {
   const store = createStore();
+  store.set(enabledLanguagesAtom, ['JA']);
   store.set(stationsAtom, stops);
   store.set(stationAtom, origin);
   store.set(selectedBoundAtom, bound);
@@ -181,16 +217,22 @@ async function replay(
     });
   }
   const previousDecision = getImuDecisionDiagnostics().recent.at(-1);
+  const displayed: { station: Station | null } = { station: null };
+  const onCurrent = (station: Station | null) => {
+    displayed.station = station;
+  };
   const view = render(
     <Provider store={store}>
-      <HeaderCycle />
+      <HeaderCycle onCurrent={onCurrent} />
       <EnabledImuArrival />
     </Provider>
   );
   try {
     await act(async () => {});
     for (const { observedAtMs, sample } of samples) {
+      const elapsedMs = Math.floor(observedAtMs) - Math.floor(now);
       now = observedAtMs;
+      act(() => jest.advanceTimersByTime(elapsedMs));
       const timestamp = sample.timeMs / 1000;
       if (sample.rotationDegPerSecond == null || !sample.acceleration)
         throw new Error('Incomplete replay sample');
@@ -209,17 +251,12 @@ async function replay(
           },
         } as DeviceMotionMeasurement)
       );
-      const station = store.get(stationForHeaderAtom);
-      const currentId =
-        store.get(displayArrivedAtom) &&
-        store.get(headerStateAtom).startsWith('CURRENT')
-          ? (station?.id ?? null)
-          : null;
+      const station = displayed.station;
+      const currentId = station?.id ?? null;
       if (currentChanges.at(-1)?.stationId !== currentId)
         currentChanges.push({ atMs: now, stationId: currentId });
       if (
         station?.id != null &&
-        currentId === station.id &&
         station.id !== (updates.at(-1)?.id ?? origin.id)
       ) {
         updates.push({

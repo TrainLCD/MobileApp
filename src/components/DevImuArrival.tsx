@@ -187,6 +187,7 @@ export const DevImuArrival = () => {
     correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
     timeMs: number | null;
     pendingMovingAnchor: ExtractAtomValue<typeof etaAnchorAtom>;
+    awaitingMovingSpeed: boolean;
     phase: StopTrialPhase;
     firstDeparture: ReturnType<typeof observeDeparture> | null;
     telemetryStop: ImuTelemetryStop;
@@ -322,6 +323,7 @@ export const DevImuArrival = () => {
             correction,
             timeMs: null,
             pendingMovingAnchor: null,
+            awaitingMovingSpeed: false,
             phase: 'waiting' as StopTrialPhase,
             firstDeparture: null,
             heldAtTarget: false,
@@ -337,6 +339,13 @@ export const DevImuArrival = () => {
     }
     session.current = ride;
     const showDeparture = () => {
+      // A newer stationary fix can withhold a verified mid-leg departure.
+      if (
+        ride.awaitingMovingSpeed &&
+        (freshRailSpeed(store.get(locationAtom), Date.now()) ?? 0) <=
+          MAX_STOP_SPEED_MPS
+      )
+        return;
       if (
         store.set(showImuDepartureAtom, {
           leg,
@@ -351,8 +360,10 @@ export const DevImuArrival = () => {
           direction,
           bound,
         })
-      )
+      ) {
         displayedLeg.current = leg;
+        ride.awaitingMovingSpeed = false;
+      }
     };
     // A restart can confirm a previously held stop and start the following leg in one observation.
     if (
@@ -365,6 +376,13 @@ export const DevImuArrival = () => {
     )
       showDeparture();
     ride.target = target;
+    const matchesVisit = () =>
+      store.get(stationAtom) === origin &&
+      store.get(stationObservationTimeAtom) === originObservedAt &&
+      store.get(stationsAtom) === stations &&
+      store.get(selectedDirectionAtom) === direction &&
+      store.get(selectedBoundAtom) === bound &&
+      store.get(manualStationCorrectionAtom) === ride.correction;
     // Reuse only the moving fix that stamped this visit's GPS departure.
     const movingDeparture = () => {
       const anchor = store.get(etaAnchorAtom);
@@ -500,6 +518,7 @@ export const DevImuArrival = () => {
         record('classifier-comparison', timeMs);
       }
       // Retry an eligible stop while waiting for a fresh GPS fix to expire.
+      if (phase !== 'running') ride.awaitingMovingSpeed = false;
       if (phase === ride.phase && phase !== 'stop') return;
       const previousPhase = ride.phase;
       ride.phase = phase ?? 'waiting';
@@ -661,12 +680,12 @@ export const DevImuArrival = () => {
     let started = false;
     let fieldSubscription: { remove(): void } | null = null;
     let subscription: { remove(): void } | undefined;
-    const canStart = () =>
-      store.get(arrivedAtom) ||
-      ride.timeMs != null ||
-      movingDeparture() != null;
     const start = async () => {
-      if (started || !canStart()) return;
+      if (started) return;
+      if (!store.get(arrivedAtom) && ride.timeMs == null) {
+        ride.pendingMovingAnchor = movingDeparture();
+        if (!ride.pendingMovingAnchor) return;
+      }
       started = true;
       try {
         const sensor = await loadImuShadowSensor();
@@ -702,16 +721,12 @@ export const DevImuArrival = () => {
           }
         }
         const midLeg = !store.get(arrivedAtom) && ride.timeMs == null;
-        const departureAnchor = midLeg ? movingDeparture() : null;
-        if (midLeg && !departureAnchor) {
+        if (midLeg && (!matchesVisit() || !movingDeparture())) {
           started = false;
           return;
         }
         // Mid-leg observations cannot reconstruct distance traveled before subscribing.
-        if (midLeg) {
-          ride.distanceInterrupted = true;
-          ride.pendingMovingAnchor = departureAnchor;
-        }
+        if (midLeg) ride.distanceInterrupted = true;
         const previousEstimator = ride.distanceEstimator;
         // A refreshed station list can resubscribe mid-leg. Integrate from the
         // same departure while the distance and timetable inputs still agree.
@@ -767,15 +782,7 @@ export const DevImuArrival = () => {
           if (midLeg && ride.timeMs == null && !store.get(arrivedAtom)) {
             // A refreshed route can reach the store before React replaces its
             // listener. Leave the first sample to the matching subscription.
-            if (
-              store.get(stationAtom) !== origin ||
-              store.get(stationObservationTimeAtom) !== originObservedAt ||
-              store.get(stationsAtom) !== stations ||
-              store.get(selectedDirectionAtom) !== direction ||
-              store.get(selectedBoundAtom) !== bound ||
-              store.get(manualStationCorrectionAtom) !== ride.correction
-            )
-              return;
+            if (!matchesVisit()) return;
             const anchor = movingDeparture();
             if (!anchor) return;
             ride.trial?.startFromMovingFix(sample.timeMs);
@@ -784,6 +791,11 @@ export const DevImuArrival = () => {
               anchor.observedAtMs
             );
             ride.phase = 'running';
+            const speed = freshRailSpeed(store.get(locationAtom), Date.now());
+            ride.awaitingMovingSpeed =
+              !store.get(activeImuDepartureAtom) &&
+              speed != null &&
+              speed <= MAX_STOP_SPEED_MPS;
             showDeparture();
           }
           if (ride.timeMs == null) ride.pendingMovingAnchor = null;
@@ -855,6 +867,15 @@ export const DevImuArrival = () => {
     };
     void start();
     const unsubscribe = store.sub(arrivedAtom, () => void start());
+    const unsubscribeSpeed = store.sub(locationAtom, () => {
+      if (
+        ride.awaitingMovingSpeed &&
+        session.current === ride &&
+        ride.phase === 'running' &&
+        matchesVisit()
+      )
+        showDeparture();
+    });
     const unsubscribeAnchor = store.sub(etaAnchorAtom, () => void start());
     const appStateSubscription = AppState.addEventListener(
       'change',
@@ -867,6 +888,7 @@ export const DevImuArrival = () => {
       disposed = true;
       unsubscribe();
       unsubscribeAnchor();
+      unsubscribeSpeed();
       fieldSubscription?.remove();
       subscription?.remove();
     };

@@ -163,6 +163,13 @@ it.each([
   { recording: false, hasRoute: true, earlyFix: true },
   { recording: true, hasRoute: true, earlyFix: true },
   { recording: false, hasRoute: true, anchorSpeed: 8 },
+  { recording: false, hasRoute: true, anchorSpeed: 8, slowPermission: true },
+  {
+    recording: false,
+    hasRoute: true,
+    anchorSpeed: 8,
+    stoppedBeforeSample: true,
+  },
   {
     recording: false,
     hasRoute: true,
@@ -185,6 +192,8 @@ it.each([
     heldStop,
     earlyFix,
     anchorSpeed,
+    slowPermission,
+    stoppedBeforeSample,
     refreshBeforeSample,
     wrongAnchor,
     staleAnchor,
@@ -307,6 +316,11 @@ it.each([
         },
       } as LocationObject);
     }
+    if (slowPermission)
+      mockGetMotionPermission.mockImplementationOnce(async () => {
+        jest.spyOn(Date, 'now').mockReturnValue(departureWallMs + 200);
+        return { granted: true };
+      });
     const previous = AppState.currentState;
     AppState.currentState = 'active';
     let phase: StopTrialPhase = 'waiting';
@@ -377,6 +391,17 @@ it.each([
       if (!recording) {
         if (anchorSpeed != null)
           jest.spyOn(Date, 'now').mockReturnValue(departureWallMs + 200);
+        if (stoppedBeforeSample) {
+          const fix = store.get(locationAtom);
+          if (!fix) throw new Error('Missing departure fix');
+          act(() =>
+            store.set(locationAtom, {
+              ...fix,
+              timestamp: Date.now(),
+              coords: { ...fix.coords, speed: 0 },
+            })
+          );
+        }
         if (refreshBeforeSample) {
           await act(async () => {
             store.set(stationsAtom, [...store.get(stationsAtom)]);
@@ -391,7 +416,24 @@ it.each([
         if (anchorSpeed != null)
           expect(seed).toHaveBeenCalledWith(refreshBeforeSample ? 1000 : 900);
         expect(store.get(stationAtom)).toBe(stops[0]);
+        if (stoppedBeforeSample) {
+          expect(store.get(activeImuDepartureAtom)).toBeNull();
+          const stopped = store.get(locationAtom);
+          if (!stopped) throw new Error('Missing stationary fix');
+          jest.spyOn(Date, 'now').mockReturnValue(departureWallMs + 201);
+          act(() =>
+            store.set(locationAtom, {
+              ...stopped,
+              timestamp: Date.now(),
+              coords: { ...stopped.coords, speed: 8 },
+            })
+          );
+        }
         await send('running', 1000);
+        if (stoppedBeforeSample)
+          expect(
+            store.get(activeImuDepartureAtom)?.etaDeparture?.observedAtMs
+          ).toBe(departureWallMs - 9900);
       }
       expect(store.get(displayArrivedAtom)).toBe(false);
       if (anchorSpeed != null) {
