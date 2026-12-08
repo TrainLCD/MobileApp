@@ -11,7 +11,6 @@ import { recordWaveform, waveformQueue } from '~/lib/rideWaveform';
 import { storage } from '~/lib/storage';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import { stationAtom } from '~/store/atoms/station';
-import { waveformOptInAtom } from '~/store/atoms/telemetry';
 import tuningState from '~/store/atoms/tuning';
 import { sendRideWaveform } from '~/utils/sendRideWaveform';
 import { getTelemetryEventContext } from '~/utils/telemetryEvents';
@@ -61,22 +60,21 @@ jest.mock('expo-sensors', () => ({
 
 const send = jest.mocked(sendRideWaveform);
 const db = waveformQueue();
-const store = () => {
+const store = (telemetryEnabled = true) => {
   const s = createStore();
-  s.set(tuningState, (prev) => ({ ...prev, telemetryEnabled: true }));
+  s.set(tuningState, (prev) => ({ ...prev, telemetryEnabled }));
   return s;
 };
 afterEach(() => {
   db.clearAll();
   mockMotionAvailable = false;
-  storage.remove(STORAGE_KEYS.RIDE_WAVEFORM_ENABLED);
   storage.remove(STORAGE_KEYS.TELEMETRY_ENABLED);
   jest.useRealTimers();
   jest.clearAllMocks();
 });
 
-it('records only opted-in rail guidance, seals the last partial batch, and ignores callbacks after withdrawal', async () => {
-  const s = store();
+it('records rail guidance with telemetry enabled, seals the last partial batch, and ignores callbacks after telemetry is disabled', async () => {
+  const s = store(false);
   const rail = createStation(1, {
     line: { transportType: TransportType.Rail },
   });
@@ -90,7 +88,7 @@ it('records only opted-in rail guidance, seals the last partial batch, and ignor
   expect(mockPressure).not.toHaveBeenCalled();
   await act(async () => {
     s.set(autoModeEnabledAtom, true);
-    s.set(waveformOptInAtom, true);
+    s.set(tuningState, (prev) => ({ ...prev, telemetryEnabled: true }));
   });
   expect(mockPressure).not.toHaveBeenCalled();
   await act(async () => {
@@ -119,7 +117,9 @@ it('records only opted-in rail guidance, seals the last partial batch, and ignor
   await act(async () => s.set(stationAtom, rail));
   const last = mockPressure.mock.calls[1][0];
   last({ timestamp: 2, pressure: 1000 });
-  await act(async () => s.set(waveformOptInAtom, false));
+  await act(async () =>
+    s.set(tuningState, (prev) => ({ ...prev, telemetryEnabled: false }))
+  );
   last({ timestamp: 10, pressure: 1010 });
   screen.unmount();
   expect(db.getAllKeys()).toHaveLength(0);
@@ -128,7 +128,6 @@ it('records only opted-in rail guidance, seals the last partial batch, and ignor
 it('preserves native timestamps and callback order for all available sensors', async () => {
   mockMotionAvailable = true;
   const s = store();
-  s.set(waveformOptInAtom, true);
   s.set(
     stationAtom,
     createStation(1, { line: { transportType: TransportType.Rail } })
@@ -167,7 +166,6 @@ it('preserves native timestamps and callback order for all available sensors', a
 
 it('retains offline chunks through startup, retries with the original session, and aborts and purges on opt-out', async () => {
   jest.useFakeTimers();
-  storage.set(STORAGE_KEYS.RIDE_WAVEFORM_ENABLED, 'true');
   storage.set(STORAGE_KEYS.TELEMETRY_ENABLED, 'true');
   const oldContext = { ...getTelemetryEventContext(), sessionId: 'original' };
   const capture = recordWaveform('ride', oldContext);
@@ -218,7 +216,6 @@ it('retains offline chunks through startup, retries with the original session, a
 it('delivers later batches even if the server refuses to acknowledge the first one', async () => {
   jest.useFakeTimers();
   const s = store();
-  s.set(waveformOptInAtom, true);
   const recording = recordWaveform('ride', getTelemetryEventContext());
   recording.add(['pressure', 0, 0, 1000]);
   recording.add(['pressure', 10000, 10, 1001]);

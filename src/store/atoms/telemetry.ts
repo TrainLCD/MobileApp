@@ -24,12 +24,6 @@ export const supportsRideWaveforms = () =>
   isTelemetryEnabledByBuild &&
   (Platform.OS === 'ios' || Platform.OS === 'android');
 
-export const waveformOptInAtom = atomWithLazy(
-  () => storage.getString(STORAGE_KEYS.RIDE_WAVEFORM_ENABLED) === 'true'
-);
 export const waveformEnabledAtom = atom(
-  (get) =>
-    supportsRideWaveforms() &&
-    get(telemetryEnabledAtom) &&
-    get(waveformOptInAtom)
+  (get) => supportsRideWaveforms() && get(telemetryEnabledAtom)
 );

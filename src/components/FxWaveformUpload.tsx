@@ -104,12 +104,8 @@ export function FxWaveformUpload({
     const sync = () => {
       if (!store.get(waveformEnabledAtom)) {
         stop();
-        // Tuning is hydrated after this component mounts. Preserve consented
-        // chunks across a cold start while the persisted settings are loaded.
-        if (
-          storage.getString(STORAGE_KEYS.TELEMETRY_ENABLED) !== 'true' ||
-          storage.getString(STORAGE_KEYS.RIDE_WAVEFORM_ENABLED) !== 'true'
-        )
+        // The in-memory setting starts off until Permitted restores telemetry.
+        if (storage.getString(STORAGE_KEYS.TELEMETRY_ENABLED) !== 'true')
           db.clearAll();
       } else {
         void drain();

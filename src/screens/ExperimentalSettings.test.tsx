@@ -13,7 +13,6 @@ import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePattern
 import {
   consoleLogOptInAtom,
   waveformEnabledAtom,
-  waveformOptInAtom,
 } from '~/store/atoms/telemetry';
 import tuningState from '~/store/atoms/tuning';
 import { translate } from '~/translation';
@@ -90,26 +89,24 @@ describe('ExperimentalSettingsScreen', () => {
     resetRemoteTTSOverrideForTests();
   });
 
-  it('requires a separate persisted waveform opt-in on the native Canary app', () => {
+  it('uses the existing telemetry setting for waveforms on native Canary', () => {
     jest.replaceProperty(appVariant, 'isCanaryApp', true);
     jest.replaceProperty(appVariant, 'isDevApp', true);
-    storage.remove(STORAGE_KEYS.RIDE_WAVEFORM_ENABLED);
-    const screen = renderWithStore(true);
+    const screen = renderWithStore(false);
+    expect(screen.getByText('waveformTelemetryDescription')).toBeTruthy();
     expect(screen.store.get(waveformEnabledAtom)).toBe(false);
-    fireEvent.press(screen.getByLabelText('waveformTelemetryTitle'));
-    expect(screen.store.get(waveformEnabledAtom)).toBe(true);
-    expect(createStore().get(waveformOptInAtom)).toBe(true);
-    fireEvent.press(screen.getByLabelText('waveformTelemetryTitle'));
-    expect(createStore().get(waveformOptInAtom)).toBe(false);
     fireEvent.press(screen.getByLabelText('optInTelemetryTitle'));
-    expect(screen.queryByLabelText('waveformTelemetryTitle')).toBeNull();
+    expect(screen.store.get(waveformEnabledAtom)).toBe(true);
+    fireEvent.press(screen.getByLabelText('optInTelemetryTitle'));
+    expect(screen.store.get(waveformEnabledAtom)).toBe(false);
   });
 
   it('excludes local development builds even when other telemetry is available', () => {
     jest.replaceProperty(appVariant, 'isDevApp', true);
     jest.replaceProperty(appVariant, 'isCanaryApp', false);
     const screen = renderWithStore(true);
-    expect(screen.queryByLabelText('waveformTelemetryTitle')).toBeNull();
+    expect(screen.queryByText('waveformTelemetryDescription')).toBeNull();
+    expect(screen.store.get(waveformEnabledAtom)).toBe(false);
     expect(screen.getByLabelText('consoleLogTelemetryTitle')).toBeTruthy();
   });
 
