@@ -1,7 +1,9 @@
 import { atom } from 'jotai';
 import { atomWithLazy } from 'jotai/vanilla/utils';
+import { Platform } from 'react-native';
 import { STORAGE_KEYS } from '~/constants/storage';
 import { storage } from '~/lib/storage';
+import { isCanaryApp } from '~/utils/isDevApp';
 import { isTelemetryEnabledByBuild } from '~/utils/telemetryConfig';
 import tuningState from './tuning';
 
@@ -15,4 +17,13 @@ export const consoleLogOptInAtom = atomWithLazy(
 
 export const consoleTelemetryEnabledAtom = atom(
   (get) => get(telemetryEnabledAtom) && get(consoleLogOptInAtom)
+);
+
+export const supportsRideWaveforms = () =>
+  isCanaryApp &&
+  isTelemetryEnabledByBuild &&
+  (Platform.OS === 'ios' || Platform.OS === 'android');
+
+export const waveformEnabledAtom = atom(
+  (get) => supportsRideWaveforms() && get(telemetryEnabledAtom)
 );
