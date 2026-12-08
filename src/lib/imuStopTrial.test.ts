@@ -346,3 +346,140 @@ test('keeps only the most recent local diagnostic samples across restarts', () =
     atMs: expect.any(Number),
   });
 });
+
+describe('stop detection after sustained running vibration', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const ride = {
+    directionalDeparture: false,
+    restartPulse: false,
+    vetoAtRestart: false,
+    vibrationTicks: 175,
+    gap: false,
+    field: 'missing',
+    runningVote: 0.1,
+    stopPeak: 0.55,
+  };
+  const stop = ['running', 'stop'];
+  test.each([
+    ['missed directional departure', ride, stop],
+    ['short vibration', { ...ride, vibrationTicks: 105 }, []],
+    ['interrupted vibration', { ...ride, gap: true }, []],
+    ['magnetic veto during rest', { ...ride, field: 'variable' }, ['running']],
+    ['no primary stop peak', { ...ride, stopPeak: 0.4 }, ['running']],
+    ['weak running vote alone', { ...ride, runningVote: 0.4 }, []],
+    [
+      'weak vote with magnetic motion',
+      { ...ride, runningVote: 0.4, field: 'moving' },
+      stop,
+    ],
+    [
+      'coasting without field coverage',
+      { ...ride, directionalDeparture: true },
+      ['running'],
+    ],
+    [
+      'coasting followed by a quiet field',
+      { ...ride, directionalDeparture: true, field: 'quiet' },
+      stop,
+    ],
+    [
+      'directional departure after a stop confirmed by a quiet field',
+      {
+        ...ride,
+        directionalDeparture: true,
+        field: 'quiet',
+        restartPulse: true,
+      },
+      ['running', 'stop', 'running'],
+    ],
+    [
+      'magnetic veto while the old stop score overlaps a directional restart',
+      {
+        ...ride,
+        directionalDeparture: true,
+        field: 'quiet',
+        restartPulse: true,
+        vetoAtRestart: true,
+      },
+      ['running', 'stop', 'running'],
+    ],
+    [
+      'magnetic veto on restart after a vibration-only departure and stop',
+      { ...ride, field: 'quiet', restartPulse: true, vetoAtRestart: true },
+      ['running', 'stop', 'running'],
+    ],
+    [
+      'brief acceleration in a long dwell',
+      {
+        ...ride,
+        directionalDeparture: true,
+        vibrationTicks: 0,
+        field: 'quiet',
+      },
+      ['running'],
+    ],
+  ] as const)('%s', (_, config, expected) => {
+    const primary = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/stop-forest.json'
+      ),
+      'trees',
+      [[[0.3]]]
+    );
+    jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/brake-release-forest.json'
+      ),
+      'trees',
+      [[[config.runningVote]]]
+    );
+    const trial = new ImuStopTrial();
+    let previous = 'waiting';
+    let reference = 'waiting';
+    const phases: string[] = [];
+    const end = 260 + config.vibrationTicks;
+    for (let tick = 0; tick < 800; tick++) {
+      if (config.gap && tick >= 345 && tick < 365) continue;
+      if (tick === end) primary.replaceValue([[[config.stopPeak]]]);
+      const vibrating = tick >= 260 && tick < end;
+      // Train vibration has no sustained direction. Only the initial pulse can
+      // also start the reference detector, which provides an independent check.
+      let x = vibrating ? 0.3 * (-1) ** tick : 0;
+      if (config.directionalDeparture && tick >= 10 && tick < 35) x = 0.6;
+      // No running vibration after this stop: only the directional pulse can restart guidance.
+      if (config.restartPulse && tick >= 600 && tick < 625) x = 0.6;
+      if (config.vetoAtRestart && tick === 600) primary.replaceValue([[[0.8]]]);
+      if (config.vetoAtRestart && tick === 625) primary.replaceValue([[[0.3]]]);
+      if (config.field !== 'missing') {
+        const variable =
+          (config.vetoAtRestart && tick >= 600 && tick < 625) ||
+          config.field === 'variable' ||
+          (config.field === 'moving' && vibrating);
+        trial.addField(tick * 100, 40 + (variable ? 10 * (tick % 2) : 0));
+      }
+      const result = trial.step(
+        {
+          timeMs: tick * 100,
+          acceleration: { x, y: 0, z: 0 },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+          rotationDegPerSecond: 0,
+        },
+        true
+      );
+      if (!result) continue;
+      // Compare the reference up to the added restart stimulus.
+      if (!config.restartPulse || tick < 600) reference = result.baseline;
+      if (previous !== result.guardedRestart) {
+        if (config.restartPulse && phases.at(-1) === 'stop') {
+          expect(tick).toBeGreaterThanOrEqual(600);
+          expect(tick).toBeLessThan(625);
+        }
+        phases.push(result.guardedRestart);
+      }
+      previous = result.guardedRestart;
+    }
+    expect(reference).toBe(config.directionalDeparture ? 'running' : 'waiting');
+    expect(phases).toEqual(expected);
+  });
+});
