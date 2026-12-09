@@ -591,6 +591,15 @@ describe('stop detection after sustained running vibration', () => {
       // Compare the reference up to the added restart stimulus.
       if (!config.restartPulse || tick < 600) reference = result.baseline;
       if (previous !== result.guardedRestart) {
+        if (result.guardedRestart === 'running') {
+          if (config.restartPulse && tick >= 600) {
+            expect(result.accelerationStartMs).toBeCloseTo(59900, 6);
+          } else if (config.directionalDeparture) {
+            expect(result.accelerationStartMs).toBeCloseTo(900, 6);
+          } else {
+            expect(result.accelerationStartMs).toBeUndefined();
+          }
+        }
         if (config.restartPulse && phases.at(-1) === 'stop') {
           expect(tick).toBeGreaterThanOrEqual(600);
           expect(tick).toBeLessThan(625);

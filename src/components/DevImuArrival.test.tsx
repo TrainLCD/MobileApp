@@ -1586,6 +1586,13 @@ it('advances on magnetic-guided motion after a signal stop and restart without a
       getImuDecisionDiagnostics().recent.filter(
         (d) => d.originId === 91 && d.targetId === 92
       );
+    const earlyStop = decisions().find(
+      (d) => d.outcome === 'before-arrival-window'
+    );
+    // Sustained acceleration starts in the sample interval after 900 ms.
+    expect(earlyStop?.elapsedSeconds).toBe(
+      ((earlyStop?.sensorMs ?? 0) - 900) / 1000
+    );
     expect(decisions().map((d) => d.outcome)).toContain(
       'before-arrival-window'
     );
