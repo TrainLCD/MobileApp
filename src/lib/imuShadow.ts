@@ -361,6 +361,10 @@ export class ImuShadowEstimator {
   private sawMovement = false;
   private lastEtaSeconds = 0;
 
+  get departureStartMs(): number | null {
+    return this.startMs;
+  }
+
   get departureAxis(): Readonly<Vector> | null {
     return this.axis;
   }

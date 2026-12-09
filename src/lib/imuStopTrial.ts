@@ -34,6 +34,7 @@ type Field = { timeMs: number; magnitude: number };
 export type StopTrialPhase = 'waiting' | 'running' | 'stop';
 export type StopTrialObservation = {
   timeMs: number;
+  accelerationStartMs?: number;
   baseline: StopTrialPhase;
   magnetic: StopTrialPhase;
   guardedRestart: StopTrialPhase;
@@ -402,6 +403,10 @@ class ConfirmedStop {
   startFromMovingFix(t: number) {
     this.phase = 'running';
     this.runningSince = t;
+  }
+
+  confirmedAccelerationAt(t: number) {
+    return this.runningSince === t ? this.detector.departureStartMs : null;
   }
 
   private canCheckDeparture(sample: MotionSample, gapMs: number) {
@@ -870,8 +875,12 @@ export class ImuStopTrial {
         aboveThresholdMs: this.guardedRestart.aboveThresholdMs,
       });
     }
+    const accelerationStartMs = this.liveDetector.confirmedAccelerationAt(t);
     return {
       timeMs: t,
+      ...(previousAssisted !== 'running' &&
+        effectivePhase === 'running' &&
+        accelerationStartMs != null && { accelerationStartMs }),
       baseline: this.baseline.phase,
       magnetic: this.magnetic.phase,
       guardedRestart: guardedPhase,

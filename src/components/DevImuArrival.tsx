@@ -94,11 +94,18 @@ import { FxRideBarometer } from './FxRideBarometer';
 const recordSensorScore = (entry: Parameters<typeof recordStopScore>[1]) =>
   recordStopScore('sensor', entry);
 
-const observeDeparture = (sensorMs: number, gpsTimeMs?: number) => {
+const observeDeparture = (
+  sensorMs: number,
+  gpsTimeMs?: number,
+  accelerationStartMs?: number
+) => {
   const now = Date.now();
   const leadMs = gpsTimeMs == null ? 0 : Math.max(0, now - gpsTimeMs);
   return {
-    sensorMs: sensorMs - leadMs,
+    // Count the measured acceleration interval on the sensor clock. Location
+    // freshness still uses the time the departure was confirmed.
+    sensorMs:
+      gpsTimeMs == null ? (accelerationStartMs ?? sensorMs) : sensorMs - leadMs,
     observedAtMs: now - leadMs,
     clockMs: monotonicNow() - leadMs,
   };
@@ -523,7 +530,11 @@ export const DevImuArrival = () => {
             ...ride,
             station: target,
             target: null,
-            firstDeparture: observeDeparture(timeMs),
+            firstDeparture: observeDeparture(
+              timeMs,
+              undefined,
+              observation?.accelerationStartMs
+            ),
             heldAtTarget: false,
             telemetryStop: {},
             pendingStopArrival: false,
@@ -546,7 +557,8 @@ export const DevImuArrival = () => {
         ride.pendingStopArrival = false;
         ride.firstDeparture ??= observeDeparture(
           timeMs,
-          movingDeparture()?.observedAtMs
+          movingDeparture()?.observedAtMs,
+          observation?.accelerationStartMs
         );
         ride.correction = store.get(manualStationCorrectionAtom);
         showDeparture();
