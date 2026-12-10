@@ -472,6 +472,47 @@ export type ImuArrivalHoldReason =
   | 'manual-correction'
   | 'fresh-location';
 
+// Underground platform Wi-Fi/cell fixes often report 75-199 m accuracy and land
+// just outside GPS's arrival radius. Allow an IMU stop arrival when that fix
+// uniquely overlaps the target station's minimum arrival radius after departure.
+const fixAllowsImuStopArrival = (
+  fix: LocationObject,
+  ctx: ImuLegContext,
+  departure: Departure | null
+) => {
+  const accuracy = fix.coords?.accuracy;
+  if (
+    !departure?.etaDeparture ||
+    accuracy == null ||
+    !Number.isFinite(accuracy) ||
+    accuracy < ARRIVED_MIN_THRESHOLD ||
+    accuracy >= BAD_ACCURACY_THRESHOLD ||
+    fix.timestamp <= departure.etaDeparture.observedAtMs ||
+    !Number.isFinite(fix.coords.latitude) ||
+    !Number.isFinite(fix.coords.longitude)
+  )
+    return false;
+  const distance = (station: Station) =>
+    station.latitude == null || station.longitude == null
+      ? Number.NaN
+      : getDistance(fix.coords, {
+          latitude: station.latitude,
+          longitude: station.longitude,
+        });
+  const targetDistance = distance(ctx.target);
+  return (
+    !sameStop(ctx.origin, ctx.target) &&
+    targetDistance > ARRIVED_MIN_THRESHOLD &&
+    targetDistance <= ARRIVED_MIN_THRESHOLD + accuracy &&
+    ctx.stations.every(
+      (station) =>
+        sameStop(station, ctx.target) ||
+        distance(station) >
+          ARRIVED_MAX_THRESHOLD + accuracy + getAccuracyBonus(accuracy)
+    )
+  );
+};
+
 const getImuArrivalHoldReason = (
   get: Getter,
   ctx: ImuLegContext,
@@ -502,7 +543,8 @@ const getImuArrivalHoldReason = (
     fixAgeMs <= LOCATION_TIME_INTERVAL &&
     !coversBothStops(fix, ctx) &&
     !(departure && get(departureFixAtom) === 'hold') &&
-    !get(holdingGpsRecoveryAtom)
+    !get(holdingGpsRecoveryAtom) &&
+    !fixAllowsImuStopArrival(fix, ctx, departure)
   )
     return 'fresh-location';
   return null;

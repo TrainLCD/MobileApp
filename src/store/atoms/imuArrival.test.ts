@@ -409,3 +409,86 @@ it('金曜のIMU到着後、土曜にセンサーが再起動しても平日停�
     jest.useRealTimers();
   }
 });
+
+describe('underground platform fix releasing fresh-location hold', () => {
+  it.each([
+    {
+      label: 'underground 120 m accuracy fix 150 m from target',
+      accuracy: 120,
+      offsetLat: 0.00135, // ~150 m
+      expectedHold: null,
+    },
+    {
+      label: 'high-accuracy 30 m fix remains delegated to GPS',
+      accuracy: 30,
+      offsetLat: 0.00135,
+      expectedHold: 'fresh-location',
+    },
+    {
+      label: 'center fix within 75 m remains delegated to GPS',
+      accuracy: 120,
+      offsetLat: 0.0002, // ~22 m
+      expectedHold: 'fresh-location',
+    },
+    {
+      label: 'distant fix outside 75 m + accuracy stays held',
+      accuracy: 120,
+      offsetLat: 0.0025, // ~278 m > 195 m
+      expectedHold: 'fresh-location',
+    },
+    {
+      label: 'nearby station within ambiguity margin stays held',
+      accuracy: 120,
+      offsetLat: 0.00135,
+      nearbyStationOffsetLat: 0.0009, // ~250 m from fix (< 200 + 120 + bonus)
+      expectedHold: 'fresh-location',
+    },
+  ])(
+    '$label -> $expectedHold',
+    ({ accuracy, offsetLat, nearbyStationOffsetLat, expectedHold }) => {
+      const { store, ctx } = setup();
+      const line = { transportType: TransportType.Rail };
+      Object.assign(ctx.origin, { latitude: 35.0, longitude: 139, line });
+      Object.assign(ctx.target, { latitude: 35.02, longitude: 139, line });
+      if (nearbyStationOffsetLat != null) {
+        const nearby = {
+          id: 3,
+          latitude: 35.02 + nearbyStationOffsetLat,
+          longitude: 139,
+          line,
+        } as Station;
+        ctx.stations = [...ctx.stations, nearby];
+        store.set(stationsAtom, ctx.stations);
+      }
+      store.set(arrivedAtom, true);
+      const departedAt = Date.now() - 5000;
+      expect(
+        store.set(showImuDepartureAtom, {
+          ...ctx,
+          etaDeparture: { observedAtMs: departedAt, clockMs: 0 },
+          leg: {
+            fromId: 1,
+            toId: 2,
+            distanceM: null,
+            etaSeconds: 120,
+            missingPairs: [],
+          },
+        })
+      ).toBe(true);
+      store.set(locationAtom, {
+        timestamp: departedAt + 4000,
+        coords: {
+          latitude: 35.02 - offsetLat,
+          longitude: 139,
+          accuracy,
+          speed: null,
+        },
+      } as LocationObject);
+      const decision = store.set(applyImuArrivalWithReasonAtom, ctx, 90);
+      expect(decision.holdReason).toBe(expectedHold);
+      expect(store.get(stationAtom)).toBe(
+        expectedHold === null ? ctx.target : ctx.origin
+      );
+    }
+  );
+});

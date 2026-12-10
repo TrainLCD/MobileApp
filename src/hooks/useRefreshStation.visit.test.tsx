@@ -70,7 +70,7 @@ function setup(
   const tick = (ms: number) => act(() => jest.advanceTimersByTime(ms));
   const fix = (
     latitude: number,
-    speed: number,
+    speed: number | null,
     timestamp = Date.now(),
     accuracy = 8
   ) =>
@@ -138,6 +138,30 @@ it('retains an IMU arrival on the first stationary fix outside the radius, then 
   tick(3000);
   header('CURRENT', b);
   fix(0.048, 10);
+  tick(3000);
+  header('NEXT', c);
+});
+
+it('keeps an IMU arrival through overlapping speedless jitter during the 15 s grace period, but departs immediately on motion or distant fixes', () => {
+  const { b, c, fix, tick, header } = setup('imu');
+  tick(3000);
+  // Two slightly receding speedless fixes outside the ~200 m radius but overlapping with 25 m accuracy.
+  fix(0.04197, null, Date.now(), 25);
+  tick(3000);
+  header('CURRENT', b);
+  fix(0.042, null, Date.now(), 25);
+  tick(3000);
+  header('CURRENT', b);
+  // Motion speed still triggers departure even within the 15 s grace period.
+  fix(0.04202, 10, Date.now(), 25);
+  tick(3000);
+  header('NEXT', c);
+});
+
+it('departs immediately on a distant speedless fix even within the IMU grace period', () => {
+  const { c, fix, tick, header } = setup('imu');
+  tick(3000);
+  fix(0.048, null, Date.now(), 8);
   tick(3000);
   header('NEXT', c);
 });

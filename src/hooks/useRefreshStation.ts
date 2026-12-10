@@ -173,6 +173,23 @@ export const useRefreshStation = (): void => {
       !getIsPass(nearestStation, location?.timestamp)
     ) {
       const speed = freshRailSpeed(location, Date.now());
+      // Keep an IMU arrival through brief positioning jitter during the initial
+      // grace period while the error circle still overlaps the arrival radius
+      // and speed does not indicate motion.
+      const imuAge = visit ? Date.now() - visit.timestamp : -1;
+      const inImuGracePeriod =
+        !within &&
+        arrived &&
+        visit?.source === 'imu' &&
+        sameStop(visit.station, nearestStation) &&
+        imuAge >= 0 &&
+        imuAge < ARRIVED_GRACE_PERIOD_MS &&
+        (speed == null || speed <= MAX_STOP_SPEED_MPS) &&
+        accuracy != null &&
+        Number.isFinite(accuracy) &&
+        accuracy > 0 &&
+        getDistance(point, center) <= effectiveArrivedThreshold + accuracy;
+      if (inImuGracePeriod) return true;
       // A stationary fix just outside the radius can still overlap the
       // confirmed IMU arrival. Do not carry that visit to a distant fix.
       const overlapsStoppedVisit =
