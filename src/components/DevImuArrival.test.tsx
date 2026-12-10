@@ -1,4 +1,4 @@
-import { act, render } from '@testing-library/react-native';
+import { act, render, renderHook } from '@testing-library/react-native';
 import type { LocationObject } from 'expo-location';
 import type { DeviceMotionMeasurement } from 'expo-sensors';
 import { createStore, Provider } from 'jotai';
@@ -9,10 +9,10 @@ import {
   StopCondition,
   TransportType,
 } from '~/@types/graphql';
+import { useManualCurrentStation } from '~/hooks/useManualCurrentStation';
 import { useNextStation } from '~/hooks/useNextStation';
 import { ImuShadowEstimator, type RouteStop } from '~/lib/imuShadow';
 import * as recordingStore from '~/lib/imuShadowRecording';
-
 import { ImuStopTrial, type StopTrialPhase } from '~/lib/imuStopTrial';
 import * as trackDistances from '~/lib/trackDistances';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
@@ -29,6 +29,7 @@ import {
   recordedGuidanceLegAtom,
   recordedRidePhaseAtom,
 } from '~/store/atoms/imuShadow';
+import { selectedLineAtom } from '~/store/atoms/line';
 import {
   backgroundLocationTrackingAtom,
   locationAtom,
@@ -53,7 +54,11 @@ import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
 import * as imuTelemetry from '~/utils/imuDecisionTelemetry';
 import * as appVariant from '~/utils/isDevApp';
 import * as telemetryConfig from '~/utils/telemetryConfig';
-import { createStation, createStationNumber } from '~/utils/test/factories';
+import {
+  createLine,
+  createStation,
+  createStationNumber,
+} from '~/utils/test/factories';
 import { EnabledImuArrival } from './DevImuArrival';
 
 let mockTarget = { id: 2, line: { lineType: LineType.Subway } } as Station;
@@ -1054,6 +1059,195 @@ describe('Canary ETA for a single rail leg', () => {
       );
     return { store, send, fix };
   };
+
+  describe('THQ subway ride goldens', () => {
+    // Coordinates are StationAPI station centers. The final stop is lookahead
+    // for the ambiguity check. Times are relative to the first running input.
+    const replay = (
+      stations: [
+        id: number,
+        latitude: number,
+        longitude: number,
+        cumulativeSeconds: number,
+      ][],
+      lineId: number,
+      fixes: [
+        atMs: number,
+        latitude: number,
+        longitude: number,
+        accuracy: number,
+      ][],
+      correctionMs: number,
+      phases: [wallMs: number, sensorMs: number, phase: StopTrialPhase][],
+      arrivalTapMs: number
+    ) => {
+      const route = stations.map(([id, latitude, longitude]) =>
+        createStation(id, {
+          latitude,
+          longitude,
+          line: {
+            id: lineId,
+            lineType: LineType.Subway,
+            transportType: TransportType.Rail,
+          },
+        })
+      );
+      jest
+        .mocked(useNextStation)
+        .mockImplementation(
+          jest.requireActual('~/hooks/useNextStation').useNextStation
+        );
+      mockRoute.stops = route.map((s, i) => ({
+        stationId: s.id,
+        stopsHere: true,
+        cumulativeMinutes: stations[i][3] / 60,
+        departureCumulativeMinutes: stations[i][3] / 60,
+      }));
+      // Allow negative fix offsets while keeping both clocks positive.
+      const epoch = 60000;
+      jest.setSystemTime(epoch);
+      const { store, send } = start(true, route);
+      act(() => store.set(selectedLineAtom, createLine(lineId)));
+      const controls = renderHook(useManualCurrentStation, {
+        wrapper: ({ children }) => (
+          <Provider store={store}>{children}</Provider>
+        ),
+      });
+      let firstTargetMs: number | undefined;
+      const unsubscribe = store.sub(stationAtom, () => {
+        if (store.get(stationAtom)?.id === route[2].id) {
+          firstTargetMs ??= Date.now() - epoch;
+        }
+      });
+      let nextFix = 0;
+      const moveTo = (ms: number) => {
+        while (nextFix < fixes.length && fixes[nextFix][0] <= ms) {
+          const [at, latitude, longitude, accuracy] = fixes[nextFix++];
+          advance(Math.max(0, epoch + at - Date.now()));
+          act(() =>
+            store.set(locationAtom, {
+              timestamp: epoch + at,
+              coords: {
+                latitude,
+                longitude,
+                accuracy,
+                speed: null,
+                altitude: null,
+                altitudeAccuracy: null,
+                heading: null,
+              },
+            })
+          );
+        }
+        advance(epoch + ms - Date.now());
+      };
+      try {
+        moveTo(0);
+        send('running', epoch);
+        moveTo(correctionMs);
+        act(() => controls.result.current.selectStation(route[1]));
+        expect(store.get(stationAtom)?.id).toBe(route[1].id);
+        for (const [wallMs, sensorMs, phase] of phases) {
+          moveTo(wallMs);
+          send(phase, epoch + sensorMs);
+        }
+        moveTo(arrivalTapMs);
+        return {
+          firstTargetMs,
+          station: store.get(stationAtom)?.id,
+          header: store.get(stationForHeaderAtom)?.id,
+          arrived: store.get(displayArrivedAtom),
+        };
+      } finally {
+        unsubscribe();
+        controls.unmount();
+      }
+    };
+
+    it('shows Kudanshita at the rider’s arrival tap after the Hanzomon correction', () => {
+      // The December 8 rider marked Kudanshita arrival at +132771 ms
+      // and departure at +152486 ms. Neither observation drives the phases.
+      const atArrival = replay(
+        [
+          [2800804, 35.678757, 139.740258, 0],
+          [2800805, 35.685703, 139.74163, 120],
+          [2800806, 35.695589, 139.751948, 240],
+          [2800807, 35.695966, 139.757606, 360],
+        ],
+        28008,
+        [
+          [-21507, 35.682455, 139.735161, 2018],
+          [12888, 35.687249, 139.741957, 2000],
+          [24039, 35.687089, 139.741995, 2103],
+        ],
+        13185,
+        [
+          [24078, 24078, 'running'],
+          [129859, 129859, 'stop'],
+        ],
+        132771
+      );
+      // The independently tapped Hanzomon departure precedes the replay by
+      // 11462 ms. Manual correction at +13185 ms still selected Hanzomon.
+      expect(atArrival.firstTargetMs).toBeGreaterThan(13185);
+      expect(atArrival.firstTargetMs).toBeLessThanOrEqual(132771);
+      expect(atArrival).toMatchObject({
+        station: 2800806,
+        header: 2800806,
+        arrived: true,
+      });
+    });
+
+    describe('after the Nishi-shinjuku-gochome correction', () => {
+      let atArrival: ReturnType<typeof replay>;
+      beforeEach(() => {
+        atArrival = replay(
+          [
+            [9930130, 35.697887, 139.682899, 0],
+            [9930129, 35.689798, 139.684304, 134.526],
+            [9930101, 35.690551, 139.69257, 206.586],
+            [9930128, 35.68869, 139.698812, 305.738],
+            [9930127, 35.683218, 139.701666, 443.738],
+          ],
+          99301,
+          [
+            [-31785, 35.693127, 139.688305, 2003],
+            [12266, 35.693127, 139.688305, 2003],
+            [108451, 35.693042, 139.693938, 2000],
+            [120491, 35.69351, 139.69285, 2000],
+            [230826, 35.692671, 139.694952, 2000],
+          ],
+          12167,
+          [
+            [28859, 28860, 'running'],
+            [110233, 110229, 'stop'],
+            [144399, 144400, 'running'],
+            [240001, 240000, 'stop'],
+          ],
+          253472
+        );
+        // Surface any new failure mode even while the one-station lead is open.
+        expect(atArrival.arrived).toBe(true);
+        expect(atArrival.header).toBe(atArrival.station);
+        expect([9930101, 9930128]).toContain(atArrival.station);
+      });
+      // TODO: remove .failing when the recorded-phase path stops advancing
+      // one station early. Setup errors remain ordinary suite failures.
+      it.failing(
+        'waits until departure from Nishi-shinjuku-gochome before accepting Tochomae',
+        () => {
+          expect(atArrival.firstTargetMs).toBeGreaterThanOrEqual(136131);
+        }
+      );
+      it.failing('shows Tochomae at the rider’s Tochomae arrival tap', () => {
+        expect(atArrival).toMatchObject({
+          station: 9930101,
+          header: 9930101,
+          arrived: true,
+        });
+      });
+    });
+  });
 
   it('withdraws the elapsed-time approach when a rejected stop spans the arrival window', () => {
     const { store, send } = start();
