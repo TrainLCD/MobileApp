@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { accessSync, constants, readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const project = readFileSync(
@@ -54,5 +54,30 @@ for (const target of ['CanaryTrainLCD', 'ProdTrainLCD']) {
     );
     assert.ok(script, 'Missing Sentry script definition');
     assert.ok(inputPaths(script[1]).includes(dsymPath), 'Keep the explicit dependency on the generated dSYM in inputPaths');
+  });
+}
+
+test('bundle-react-native-cached.sh is executable', () => {
+  accessSync(
+    new URL('../ios/scripts/bundle-react-native-cached.sh', import.meta.url),
+    constants.X_OK
+  );
+});
+
+for (const target of ['CanaryTrainLCD', 'ProdTrainLCD', 'CanaryAppClip', 'ProdAppClip']) {
+  test(`${target}: Bundle React Native code and images uses bundle-react-native-cached.sh via sentry-xcode.sh`, () => {
+    const targetBlock = project.match(
+      new RegExp(`/\\* ${target} \\*/ = \\{\\s+isa = PBXNativeTarget;[\\s\\S]*?buildPhases = \\(([\\s\\S]*?)\\);`)
+    );
+    assert.ok(targetBlock, `Missing native target ${target}`);
+    const phases = [...targetBlock[1].matchAll(/([A-F0-9]+) \/\* (.*?) \*\//g)];
+    const bundlePhase = phases.find((phase) => phase[2] === 'Bundle React Native code and images');
+    assert.ok(bundlePhase, `Missing Bundle React Native phase on ${target}`);
+    const script = project.match(
+      new RegExp(`${bundlePhase[1]} /\\* Bundle React Native code and images \\*/ = \\{([\\s\\S]*?)\\n\\t\\t\\};`)
+    );
+    assert.ok(script, `Missing Bundle React Native script definition for ${target}`);
+    assert.match(script[1], /sentry-xcode\.sh/);
+    assert.match(script[1], /\$\{SRCROOT\}\/scripts\/bundle-react-native-cached\.sh/);
   });
 }

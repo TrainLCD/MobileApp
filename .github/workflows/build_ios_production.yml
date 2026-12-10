@@ -67,9 +67,62 @@ jobs:
       - name: Fetch VOICEVOX CORE frameworks
         run: npm run ios:frameworks
 
+      - name: Prepare compiler cache
+        shell: bash
+        run: |
+          if ! command -v ccache >/dev/null; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ccache
+          fi
+          echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=1G" >> "$GITHUB_ENV"
+          echo "XCODE_BUILD=$(xcodebuild -version | awk 'END {print $NF}')" >> "$GITHUB_ENV"
+
+          # Xcode launches compiler processes with its own environment. Bake the
+          # executable and cache settings into the archive's compiler launchers.
+          for compiler in clang clang++; do
+            launcher="$RUNNER_TEMP/production-$compiler"
+            {
+              echo '#!/bin/bash'
+              printf 'export CCACHE_DIR=%q CCACHE_MAXSIZE=1G CCACHE_CONFIGPATH=%q\n' \
+                "$RUNNER_TEMP/ccache" "$GITHUB_WORKSPACE/node_modules/react-native/scripts/xcode/ccache.conf"
+              printf 'exec %q %q "$@"\n' "$(command -v ccache)" "$(xcrun --find "$compiler")"
+            } > "$launcher"
+            chmod +x "$launcher"
+          done
+
+          # Promotions and releases bump build/marketing versions even when compiler settings are identical.
+          project_hash=$(sed -E '/^[[:space:]]*(CURRENT_PROJECT_VERSION|MARKETING_VERSION)[[:space:]]*=/d' ios/TrainLCD.xcodeproj/project.pbxproj | shasum -a 256)
+          echo "XCODE_PROJECT_HASH=${project_hash%% *}" >> "$GITHUB_ENV"
+
+      - name: Cache native compilation results
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ios-production-ccache-v3-${{ runner.arch }}-${{ env.XCODE_BUILD }}-${{ env.XCODE_PROJECT_HASH }}-${{ hashFiles('package-lock.json', 'patches/**', 'ios/Podfile*', 'ios/**/*.m', 'ios/**/*.mm', 'ios/**/*.h', 'ios/**/*.cpp', 'modules/**') }}
+          restore-keys: |
+            ios-production-ccache-v3-${{ runner.arch }}-${{ env.XCODE_BUILD }}-
+
+      - name: Cache CocoaPods downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods/repos
+          key: ios-cocoapods-v1-${{ runner.arch }}-${{ hashFiles('package-lock.json', 'ios/Podfile', 'ios/Podfile.properties.json') }}
+          restore-keys: |
+            ios-cocoapods-v1-${{ runner.arch }}-
+
+      - name: Cache ExpoModulesJSI framework
+        uses: actions/cache@v4
+        with:
+          path: node_modules/expo-modules-jsi/apple/Products/ExpoModulesJSI.xcframework
+          key: ios-expo-modules-jsi-v1-${{ runner.arch }}-${{ env.XCODE_BUILD }}-${{ hashFiles('package-lock.json', 'patches/**') }}
+          restore-keys: |
+            ios-expo-modules-jsi-v1-${{ runner.arch }}-${{ env.XCODE_BUILD }}-
+
       - name: Install CocoaPods dependencies
         working-directory: ios
-        run: pod install --repo-update
+        run: pod install || pod install --repo-update
 
       - name: Decode Sentry properties
         env:
@@ -184,6 +237,11 @@ jobs:
           API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
         run: |
+          ccache --zero-stats
+          rn_bundle_cache_dir="$RUNNER_TEMP/rn-bundle-cache"
+          rm -rf "$rn_bundle_cache_dir"
+          mkdir -p "$rn_bundle_cache_dir"
+          trap 'rm -rf "$rn_bundle_cache_dir"' EXIT
           xcodebuild \
             -workspace ios/TrainLCD.xcworkspace \
             -scheme "ProdTrainLCD" \
@@ -194,6 +252,12 @@ jobs:
             -authenticationKeyPath "$API_KEY_PATH" \
             -authenticationKeyID "$API_KEY_ID" \
             -authenticationKeyIssuerID "$API_ISSUER_ID" \
+            -showBuildTimingSummary \
+            CC="$RUNNER_TEMP/production-clang" \
+            CXX="$RUNNER_TEMP/production-clang++" \
+            CLANG_ENABLE_EXPLICIT_MODULES=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            TRAINLCD_RN_BUNDLE_CACHE_DIR="$rn_bundle_cache_dir" \
             archive
 
           dsym_path="$RUNNER_TEMP/TrainLCD.xcarchive/dSYMs/TrainLCD.app.dSYM"
@@ -202,6 +266,9 @@ jobs:
             find "$RUNNER_TEMP/TrainLCD.xcarchive/dSYMs" -maxdepth 2 -type d -name '*.dSYM' -print
             exit 1
           fi
+
+      - name: Report compiler cache usage
+        run: ccache --show-stats
 
       - name: Upload to TestFlight
         if: ${{ success() && (github.event_name == 'push' || inputs.publish_to_testflight) }}

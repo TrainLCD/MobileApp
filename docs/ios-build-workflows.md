@@ -102,12 +102,40 @@ Enable **Upload the archive to TestFlight** only when the selected ref is
 intended for distribution. Push-triggered Canary and Production workflows always
 upload to TestFlight.
 
-### Canary compiler cache measurements
+### Build caches and measurements
 
-For a comparison without TestFlight delivery, dispatch the workflow with
-`publish_to_testflight=false` on the baseline and topic refs. Use matching app
-sources and the same runner label. Repeat on the topic ref after the cache save
-completes. Record the restored key, compiler hits and misses, archive duration,
-and cache transfer time. An Actions key match alone does not establish that
-the compiler reused objects. The archive log includes Xcode's build timing
-summary. Parallel tasks can overlap, so their durations do not sum to wall time.
+Both iOS workflows reuse four caches to shorten archive times:
+
+- **Compiler cache (`ccache`)**: Caches C/C++/Objective-C object files across runs
+  under `$RUNNER_TEMP/ccache`, passed to `xcodebuild` via `CC` and `CXX`
+  launchers. `CLANG_ENABLE_EXPLICIT_MODULES=NO` and
+  `COMPILER_INDEX_STORE_ENABLE=NO` avoid unused explicit-module probes and IDE
+  indexing during CI archives. The project hash strips `CURRENT_PROJECT_VERSION`
+  and `MARKETING_VERSION` so version bumps reuse existing objects.
+- **CocoaPods downloads**: Caches `~/Library/Caches/CocoaPods` and
+  `~/.cocoapods/repos` and runs `pod install || pod install --repo-update` so
+  unchanged pod specs do not re-download binaries on every run.
+- **`ExpoModulesJSI.xcframework`**: Caches
+  `node_modules/expo-modules-jsi/apple/Products/ExpoModulesJSI.xcframework`
+  across runs keyed on architecture, Xcode build, `package-lock.json`, and
+  `patches/**`. Expo's `build-xcframework.sh` still verifies its internal
+  SHA-256 slice hash and rebuilds whenever inputs differ.
+- **Per-archive React Native bundle reuse**: Passes a fresh
+  `TRAINLCD_RN_BUNDLE_CACHE_DIR` under `$RUNNER_TEMP` to `xcodebuild archive`.
+  `ios/scripts/bundle-react-native-cached.sh` caches the Hermes bundle, copied
+  assets, and composed source map produced by the first target (the App Clip)
+  and reuses them for the main app target within the same archive while keeping
+  each target's Sentry source map upload and `sentry.modules.json` intact.
+  The temporary directory is deleted when the archive step exits and is never
+  persisted to `actions/cache`. Local builds leave the variable unset and run
+  `react-native-xcode.sh` directly.
+
+For a comparison without TestFlight delivery, dispatch **Build iOS Canary** or
+**Build iOS Production** with `publish_to_testflight=false` on the baseline and
+topic refs. Use matching app sources and the same runner label. Repeat on the
+topic ref after the cache save completes. Record the restored keys, compiler
+hits and misses, `ExpoModulesJSI` skip log, React Native bundle reuse log,
+`pod install` duration, archive duration, and cache transfer time. An Actions
+key match alone does not establish that the compiler reused objects. The
+archive log includes Xcode's build timing summary. Parallel tasks can overlap,
+so their durations do not sum to wall time.
