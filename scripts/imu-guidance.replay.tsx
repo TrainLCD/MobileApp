@@ -5,13 +5,9 @@ import { act, render } from '@testing-library/react-native';
 import type { LocationObject } from 'expo-location';
 import type { DeviceMotionMeasurement } from 'expo-sensors';
 import { createStore, Provider } from 'jotai';
-import { useEffect } from 'react';
 import { AppState } from 'react-native';
 import { type Station, TransportType } from '~/@types/graphql';
 import { EnabledImuArrival } from '~/components/DevImuArrival';
-import { useFirstStop } from '~/hooks/useFirstStop';
-import { useHeaderCommonData } from '~/hooks/useHeaderCommonData';
-import { useTransitionHeaderState } from '~/hooks/useTransitionHeaderState';
 import type { MotionSample, RouteStop } from '~/lib/imuShadow';
 import type { Recording } from '~/lib/imuShadowRecording';
 import * as trackDistances from '~/lib/trackDistances';
@@ -30,10 +26,13 @@ import {
   stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
-import { translate } from '~/translation';
 import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
-import katakanaToHiragana from '~/utils/kanaToHiragana';
 import { createStation } from '~/utils/test/factories';
+import {
+  type CurrentChange,
+  HeaderCycle,
+  scoreDwell,
+} from './imu-replay-header';
 
 let mockRoute: { stops: RouteStop[] };
 let mockNext: Map<number, Station>;
@@ -95,66 +94,6 @@ afterEach(() => {
   jest.restoreAllMocks();
   jest.useRealTimers();
 });
-
-function HeaderCycle({
-  onCurrent,
-}: {
-  onCurrent: (station: Station | null) => void;
-}) {
-  useFirstStop(true);
-  useTransitionHeaderState();
-  const header = useHeaderCommonData();
-  const expectedText =
-    header?.headerLangState === 'KANA'
-      ? katakanaToHiragana(header.currentStation?.nameKatakana)
-      : header?.currentStation?.name;
-  const station =
-    header?.arrived &&
-    header.headerState.startsWith('CURRENT') &&
-    header.stateText === translate('nowStoppingAt') &&
-    header.stationText &&
-    header.stationText === expectedText
-      ? (header.currentStation ?? null)
-      : null;
-  useEffect(() => onCurrent(station), [onCurrent, station]);
-  return null;
-}
-
-type CurrentChange = { atMs: number; stationId: number | null };
-
-// Score the actual header interval, including leaving CURRENT before a tap or
-// returning to it during a dwell. Labels never enter the guidance replay.
-function scoreDwell(
-  changes: CurrentChange[],
-  stationId: number,
-  departureMs: number,
-  arrivalMs: number,
-  endMs: number,
-  includeLastSample = false
-) {
-  const visible = changes.filter(
-    (change, i) =>
-      change.stationId === stationId &&
-      (change.atMs < endMs || (includeLastSample && change.atMs === endMs)) &&
-      arrivalMs <= endMs &&
-      (changes[i + 1]?.atMs ?? Number.POSITIVE_INFINITY) > arrivalMs
-  );
-  const first = changes.find((change) => change.stationId === stationId);
-  return {
-    firstOffsetMs: first ? first.atMs - arrivalMs : null,
-    atTap: visible.some((change) => change.atMs <= arrivalMs),
-    duringDwell: visible.length > 0,
-    firstDuringDwellMs: visible.length
-      ? Math.max(0, visible[0].atMs - arrivalMs)
-      : null,
-    currentStartedDuringRun: changes.some(
-      (change) =>
-        change.stationId != null &&
-        change.atMs >= departureMs &&
-        change.atMs < arrivalMs
-    ),
-  };
-}
 
 function summarizeDwells(rows: ReturnType<typeof scoreDwell>[]) {
   return {
