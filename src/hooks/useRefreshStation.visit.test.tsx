@@ -166,6 +166,40 @@ it('departs immediately on a distant speedless fix that does not overlap the IMU
   header('NEXT', c);
 });
 
+it('does not compare the first speedless fix of a new IMU arrival against a previous visit outsideFix', () => {
+  const { store, stations, direction, b, c, fix, tick, header } = setup('imu');
+  tick(16000);
+  // Record a speedless outsideFix at station b (~204 m away, within 200 + 8 m).
+  fix(0.04183, null, Date.now(), 8);
+  tick(1000);
+  header('CURRENT', b);
+  // Advance directly to station c via IMU arrival while holdingProgress skips clearing outsideFix.
+  tick(11000);
+  act(() => {
+    expect(
+      store.set(applyImuArrivalAtom, {
+        origin: b,
+        target: c,
+        stations,
+        direction,
+        bound: c,
+      })
+    ).toBe(true);
+  });
+  header('CURRENT', c);
+  tick(1000);
+  // First speedless fix at station c is farther (~207 m) than b's saved distance (~204 m),
+  // but must be treated as the first outside fix for c and keep arrived=true.
+  fix(0.06186, null, Date.now(), 8);
+  tick(1000);
+  expect(store.get(arrivedAtom)).toBe(true);
+  header('CURRENT', c);
+  // A second speedless fix receding farther from c confirms departure.
+  fix(0.06189, null, Date.now(), 8);
+  tick(1000);
+  expect(store.get(arrivedAtom)).toBe(false);
+});
+
 it.each(['imu', 'gps'] as const)(
   'keeps the confirmed %s visit through one backward fix and then advances normally',
   (source) => {

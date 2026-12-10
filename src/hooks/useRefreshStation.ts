@@ -83,9 +83,11 @@ export const useRefreshStation = (): void => {
   const arrivedNotifiedIdRef = useRef<number | null>(null);
   const lastArrivedTimeRef = useRef<number>(0);
   const lastArrivedStationIdRef = useRef<number | null>(null);
-  const outsideFix = useRef<{ timestamp: number; distance: number } | null>(
-    null
-  );
+  const outsideFix = useRef<{
+    visitKey: string;
+    timestamp: number;
+    distance: number;
+  } | null>(null);
   const { targetStationIds, wrongDirectionNotifyEnabled } =
     useAtomValue(notifyState);
 
@@ -206,13 +208,19 @@ export const useRefreshStation = (): void => {
         if (!Number.isFinite(age) || age < 0 || age > LOCATION_TIME_INTERVAL)
           return true;
         const distance = getDistance(point, center);
-        const previous = outsideFix.current;
+        const visitKey = visit
+          ? `${visit.source}:${visit.station.groupId ?? visit.station.id ?? ''}:${visit.timestamp}`
+          : `gps:${nearestStation.id ?? ''}:${lastArrivedTimeRef.current}`;
+        const previous =
+          outsideFix.current?.visitKey === visitKey ? outsideFix.current : null;
         if (
           !previous ||
           location.timestamp <= previous.timestamp ||
           distance <= previous.distance
         )
-          return { outside: { timestamp: location.timestamp, distance } };
+          return {
+            outside: { visitKey, timestamp: location.timestamp, distance },
+          };
         return false;
       }
     }
@@ -400,6 +408,7 @@ export const useRefreshStation = (): void => {
     if (typeof arrival === 'object' && arrival.outside) {
       if (
         !outsideFix.current ||
+        outsideFix.current.visitKey !== arrival.outside.visitKey ||
         arrival.outside.timestamp > outsideFix.current.timestamp
       )
         outsideFix.current = arrival.outside;
