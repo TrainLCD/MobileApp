@@ -35,6 +35,7 @@ export type StopTrialPhase = 'waiting' | 'running' | 'stop';
 export type StopTrialObservation = {
   timeMs: number;
   accelerationStartMs?: number;
+  vibrationStartMs?: number;
   baseline: StopTrialPhase;
   magnetic: StopTrialPhase;
   guardedRestart: StopTrialPhase;
@@ -121,34 +122,77 @@ function forestVote(trees: number[][][], features: number[]) {
   return sum / trees.length;
 }
 
+const releaseWindows = [
+  [10, 0],
+  [30, 0],
+  [80, 30],
+  [160, 80],
+] as const;
+
+function releaseWindowFeatures(rows: Frame[], stride: number) {
+  const columns = [
+    rows.map((r) => r.vertical),
+    rows.map((r) => r.signals[0]),
+    rows.map((r) => r.signals[2]),
+    rows.map((r) => Math.hypot(r.vertical, r.signals[0])),
+  ];
+  return [
+    ...columns.map((c) => mean(c.map(Math.abs))),
+    ...columns.map(sd),
+    ...columns.map((c) =>
+      mean(c.slice(stride).map((v, i) => Math.abs(v - c[i])))
+    ),
+    Math.hypot(...[0, 1, 2].map((i) => mean(rows.map((r) => r.horizontal[i])))),
+  ];
+}
+
 // The release model was trained on 10 Hz motion in four trailing windows.
-// Reject a window if its span differs by more than one accepted sensor gap.
+// Preserve exact 10 Hz slicing when timestamps match, and fall back to time
+// windows for real-device delivery rates (e.g. Android 60 Hz Choreographer
+// delivering at ~8.6 Hz or background throttling at ~8.3 Hz).
 function releaseProbability(frames: Frame[]): number | null {
-  if (frames.length < 160) return null;
-  const features: number[] = [];
-  for (const [far, near] of [
-    [10, 0],
-    [30, 0],
-    [80, 30],
-    [160, 80],
-  ]) {
-    const rows = frames.slice(-far, near ? -near : undefined);
-    const span = rows[rows.length - 1].seconds - rows[0].seconds;
-    if (Math.abs(span - (rows.length - 1) / 10) > MAX_GAP_SECONDS) return null;
-    const columns = [
-      rows.map((r) => r.vertical),
-      rows.map((r) => r.signals[0]),
-      rows.map((r) => r.signals[2]),
-      rows.map((r) => Math.hypot(r.vertical, r.signals[0])),
-    ];
-    features.push(
-      ...columns.map((c) => mean(c.map(Math.abs))),
-      ...columns.map(sd),
-      ...columns.map((c) => mean(c.slice(1).map((v, i) => Math.abs(v - c[i])))),
-      Math.hypot(
-        ...[0, 1, 2].map((i) => mean(rows.map((r) => r.horizontal[i])))
+  let features: number[] | null = null;
+  if (frames.length >= 160) {
+    const exact: number[] = [];
+    let matched = true;
+    for (const [far, near] of releaseWindows) {
+      const rows = frames.slice(-far, near ? -near : undefined);
+      const span = rows[rows.length - 1].seconds - rows[0].seconds;
+      if (Math.abs(span - (rows.length - 1) / 10) > MAX_GAP_SECONDS) {
+        matched = false;
+        break;
+      }
+      exact.push(...releaseWindowFeatures(rows, 1));
+    }
+    if (matched) features = exact;
+  }
+  if (!features) {
+    if (frames.length < 2) return null;
+    const now = frames[frames.length - 1].seconds;
+    if (now - frames[0].seconds < 16 - MAX_GAP_SECONDS) return null;
+    const timed: number[] = [];
+    for (const [farSamples, nearSamples] of releaseWindows) {
+      const far = farSamples / 10;
+      const near = nearSamples / 10;
+      const duration = far - near;
+      const rows = frames.filter(
+        (row) => row.seconds >= now - far && row.seconds <= now - near
+      );
+      if (
+        rows.length < Math.max(2, Math.floor(duration * 4)) ||
+        rows.length > duration * 25 + 2
       )
-    );
+        return null;
+      const span = rows[rows.length - 1].seconds - rows[0].seconds;
+      if (span <= 0 || duration - span > MAX_GAP_SECONDS) return null;
+      const dt = span / (rows.length - 1);
+      const stride = Math.max(
+        1,
+        Math.min(rows.length - 1, Math.round(0.1 / dt))
+      );
+      timed.push(...releaseWindowFeatures(rows, stride));
+    }
+    features = timed;
   }
   const { trees } = require('../../assets/imu/brake-release-forest.json') as {
     trees: number[][][];
@@ -315,7 +359,7 @@ class BrakeReleaseEvidence {
     if (!keepBrake) {
       this.vetoedBrake = null;
     }
-    if (braking && veto && keepBrake) {
+    if (braking && keepBrake) {
       this.vetoedBrakeSince ??= t;
       if (t - this.vetoedBrakeSince >= BRAKE_WINDOW_MS) {
         // Fix the reference at the last verified braking sample before handling.
@@ -336,8 +380,8 @@ class BrakeReleaseEvidence {
       }
     } else {
       this.vetoedBrakeSince = null;
-      if (braking && !veto) this.brakeMs = t;
     }
+    if (braking && !veto) this.brakeMs = t;
     if (
       this.hasSettledRelease(t, along, releasing, quietField) &&
       (probability >= 0.5 || (releaseProbability(frames) ?? 0) >= 0.5)
@@ -370,15 +414,28 @@ class BrakeReleaseEvidence {
   }
 }
 
-// The low-vibration branch uses the last three seconds of 10 Hz motion. Reject
-// other sample rates, just as the auxiliary forest rejects mismatched windows.
+// The low-vibration branch uses the last three seconds of motion. Preserve the
+// exact 30-sample 10 Hz path and fall back to a 3-second time window for
+// slightly slower or faster real-device rates.
 function restScore(frames: Frame[]) {
   const recent = frames.slice(-30);
-  if (
+  const exactTenHz =
     recent.length === 30 &&
-    Math.abs(recent[29].seconds - recent[0].seconds - 2.9) <= MAX_GAP_SECONDS &&
-    mean(recent.map((frame) => frame.signals[0])) < 0.0865 &&
-    sd(recent.map((frame) => frame.vertical)) < 0.0865
+    Math.abs(recent[29].seconds - recent[0].seconds - 2.9) <= MAX_GAP_SECONDS;
+  const window = exactTenHz
+    ? recent
+    : (() => {
+        if (frames.length < 12) return null;
+        const now = frames[frames.length - 1].seconds;
+        const rows = frames.filter((frame) => frame.seconds >= now - 3);
+        if (rows.length < 12 || rows.length > 77) return null;
+        if (now - rows[0].seconds < 3 - MAX_GAP_SECONDS - 0.1) return null;
+        return rows;
+      })();
+  if (
+    window &&
+    mean(window.map((frame) => frame.signals[0])) < 0.0865 &&
+    sd(window.map((frame) => frame.vertical)) < 0.0865
   )
     return 1;
   return releaseProbability(frames);
@@ -409,7 +466,15 @@ class ConfirmedStop {
     return this.runningSince === t ? this.detector.departureStartMs : null;
   }
 
-  private canCheckDeparture(sample: MotionSample, gapMs: number) {
+  confirmedVibrationAt(_t: number): number | null {
+    return null;
+  }
+
+  protected resetDepartureDetector() {
+    this.detector = departureDetector();
+  }
+
+  protected canCheckDeparture(sample: MotionSample, gapMs: number) {
     if (this.stoppedAt == null) return true;
     const t = sample.timeMs;
     // The newest stop feature covers two seconds. Resume departure detection
@@ -523,9 +588,11 @@ class ConfirmedStop {
   confirmStop(t: number) {
     this.lastStopFromVibration = false;
     this.phase = 'stop';
+    this.brakeRelease = null;
     this.highScoreSince = null;
     this.previousVeto = false;
     if (this.guardRestart) this.stoppedAt = t;
+    this.quietSince = null;
     this.aboveSince = null;
     this.detector = departureDetector();
   }
@@ -537,6 +604,8 @@ class GuidedStop extends ConfirmedStop {
   guidancePhase: StopTrialPhase = 'waiting';
   private lastRawPhase: StopTrialPhase = 'waiting';
   private runningVibrationSince: number | null = null;
+  private vibrationRunningSince: number | null = null;
+  private vibrationConfirmedAt: number | null = null;
   private restSince: number | null = null;
   private recentPeak = Number.NEGATIVE_INFINITY;
   private lastScore = Number.NEGATIVE_INFINITY;
@@ -544,6 +613,17 @@ class GuidedStop extends ConfirmedStop {
 
   constructor() {
     super(true);
+  }
+
+  override confirmedVibrationAt(t: number) {
+    return this.vibrationConfirmedAt === t ? this.vibrationRunningSince : null;
+  }
+
+  protected override canCheckDeparture(sample: MotionSample, gapMs: number) {
+    // Once running vibration has confirmed travel, do not let the departure
+    // detector mistake braking deceleration for a new forward acceleration.
+    if (this.guidancePhase === 'running') return false;
+    return super.canCheckDeparture(sample, gapMs);
   }
 
   private clearEvidence() {
@@ -563,6 +643,8 @@ class GuidedStop extends ConfirmedStop {
     if (gapMs > MAX_GAP_SECONDS * 1000) {
       this.clearEvidence();
       this.observedRun = false;
+      this.vibrationConfirmedAt = null;
+      this.vibrationRunningSince = null;
     }
     if (motion != null) {
       if (t - this.lastScore > 800) this.clearEvidence();
@@ -585,6 +667,8 @@ class GuidedStop extends ConfirmedStop {
       // A brief directional acceleration during a dwell must not reuse the
       // previous leg's vibration or stop-score peak.
       this.observedRun = false;
+      this.vibrationConfirmedAt = null;
+      this.vibrationRunningSince = null;
       this.clearEvidence();
       return;
     }
@@ -593,6 +677,11 @@ class GuidedStop extends ConfirmedStop {
       this.runningVibrationSince != null &&
       t - this.runningVibrationSince >= 12_000
     ) {
+      if (this.guidancePhase !== 'running') {
+        this.vibrationConfirmedAt = t;
+        this.vibrationRunningSince = this.runningVibrationSince;
+        this.resetDepartureDetector();
+      }
       this.observedRun = true;
       this.guidancePhase = 'running';
     }
@@ -611,13 +700,14 @@ class GuidedStop extends ConfirmedStop {
       (raw !== 'running' || quietField) &&
       (raw !== 'stop' || veto == null || (quietField && motion >= 0.5))
     ) {
-      // Waiting and stopped detectors are already listening for a departure.
-      if (raw === 'running') {
-        this.confirmStop(t);
-        this.lastRawPhase = this.phase;
-      }
+      // Always arm the post-stop restart guard and clear partial departure
+      // calibration, even when the run was confirmed by vibration alone.
+      this.confirmStop(t);
+      this.lastRawPhase = this.phase;
       this.lastStopFromVibration = true;
       this.guidancePhase = 'stop';
+      this.vibrationConfirmedAt = null;
+      this.vibrationRunningSince = null;
       this.clearEvidence();
       this.observedRun = false;
     }
@@ -876,11 +966,16 @@ export class ImuStopTrial {
       });
     }
     const accelerationStartMs = this.liveDetector.confirmedAccelerationAt(t);
+    const vibrationStartMs = this.liveDetector.confirmedVibrationAt(t);
     return {
       timeMs: t,
       ...(previousAssisted !== 'running' &&
         effectivePhase === 'running' &&
         accelerationStartMs != null && { accelerationStartMs }),
+      ...(previousAssisted !== 'running' &&
+        effectivePhase === 'running' &&
+        accelerationStartMs == null &&
+        vibrationStartMs != null && { vibrationStartMs }),
       baseline: this.baseline.phase,
       magnetic: this.magnetic.phase,
       guardedRestart: guardedPhase,

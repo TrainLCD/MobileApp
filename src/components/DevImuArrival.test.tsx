@@ -2089,3 +2089,90 @@ it('keeps native motion and magnetometer subscriptions continuous across backgro
     AppState.currentState = previous;
   }
 });
+
+it('measures elapsed leg time from vibrationStartMs when vibration confirms departure', async () => {
+  const previousAppState = AppState.currentState;
+  AppState.currentState = 'active';
+  const store = createStore();
+  const origin = createStation(931, {
+    line: { transportType: TransportType.Rail },
+  });
+  const target = createStation(932, {
+    line: { transportType: TransportType.Rail },
+  });
+  const priorRoute = mockRoute;
+  mockRoute = {
+    stops: [
+      {
+        stationId: 931,
+        stopsHere: true,
+        cumulativeMinutes: 0,
+        departureCumulativeMinutes: 0,
+      },
+      {
+        stationId: 932,
+        stopsHere: true,
+        cumulativeMinutes: 1,
+        departureCumulativeMinutes: 1.5,
+      },
+    ],
+  };
+  mockNextByOrigin = new Map([[931, target]]);
+  store.set(imuShadowEnabledAtom, true);
+  store.set(stationsAtom, [origin, target]);
+  store.set(stationAtom, origin);
+  store.set(selectedBoundAtom, target);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  store.set(arrivedAtom, true);
+  let phase: StopTrialPhase = 'waiting';
+  const stepSpy = jest
+    .spyOn(ImuStopTrial.prototype, 'step')
+    .mockImplementation((sample) => {
+      const previous = phase;
+      if (sample.timeMs === 38_000) phase = 'running';
+      if (sample.timeMs === 65_000) phase = 'stop';
+      if (previous === phase && sample.timeMs !== 65_000) return null;
+      return {
+        timeMs: sample.timeMs,
+        ...(previous !== 'running' &&
+          phase === 'running' && { vibrationStartMs: 26_000 }),
+        baseline: 'waiting',
+        magnetic: 'waiting',
+        guardedRestart: phase,
+        stopProbability: 0.8,
+        magneticSd: null,
+        vetoEvidence: false,
+      };
+    });
+  const view = render(
+    <Provider store={store}>
+      <EnabledImuArrival />
+    </Provider>
+  );
+  try {
+    await act(async () => {});
+    const send = (tMs: number) => {
+      const timestamp = tMs / 1000;
+      mockListener?.({
+        acceleration: { x: 0, y: 0, z: 0, timestamp },
+        accelerationIncludingGravity: { x: 0, y: 0, z: 9.81, timestamp },
+        rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp },
+      } as DeviceMotionMeasurement);
+    };
+    await act(async () => {
+      // Confirmed running at 38 s (vibration started at 26 s), stopped at 65 s.
+      // Elapsed from confirmation is only 27 s (< 36 s = 60% of 60 s ETA),
+      // while elapsed from vibrationStartMs is 39 s (>= 36 s).
+      for (let t = 0; t <= 65_000; t += 100) send(t);
+    });
+    expect(store.get(stationAtom)).toBe(target);
+    expect(store.get(displayArrivedAtom)).toBe(true);
+    expect(store.get(stationForHeaderAtom)).toBe(target);
+  } finally {
+    view.unmount();
+    stepSpy.mockRestore();
+    mockNextByOrigin = null;
+    mockRoute = priorRoute;
+    AppState.currentState = previousAppState;
+  }
+});
