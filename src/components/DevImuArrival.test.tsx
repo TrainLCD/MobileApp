@@ -1929,6 +1929,7 @@ it('acquires and releases Android background magnetometer mode alongside motion 
       <EnabledImuArrival />
     </Provider>
   );
+  let unmounted = false;
   try {
     await act(async () => {});
     expect(motionModule.setRideBackgroundEnabled.mock.calls).toEqual([[true]]);
@@ -1941,12 +1942,14 @@ it('acquires and releases Android background magnetometer mode alongside motion 
       [true],
       [false],
     ]);
-  } finally {
     view.unmount();
+    unmounted = true;
     expect(motionModule.setRideBackgroundEnabled.mock.calls).toEqual([
       [true],
       [false],
     ]);
+  } finally {
+    if (!unmounted) view.unmount();
     motionSpy.mockRestore();
     magSpy.mockRestore();
   }
@@ -1995,16 +1998,16 @@ it('keeps native motion and magnetometer subscriptions continuous across backgro
       'subscribeImuTrialField'
     )
     .mockImplementation(async () => ({ remove: fieldRemove }));
-  let activeMotionListeners = 0;
+  const activeListeners = new Set<typeof mockListener>();
   let droppedToZero = false;
   mockAddListener.mockImplementation((listener) => {
     mockListener = listener;
-    activeMotionListeners += 1;
+    activeListeners.add(listener);
     return {
       remove: () => {
         mockRemove();
-        activeMotionListeners -= 1;
-        if (activeMotionListeners === 0) droppedToZero = true;
+        activeListeners.delete(listener);
+        if (activeListeners.size === 0) droppedToZero = true;
       },
     };
   });
@@ -2025,7 +2028,7 @@ it('keeps native motion and magnetometer subscriptions continuous across backgro
   );
   try {
     await act(async () => {});
-    expect(activeMotionListeners).toBe(1);
+    expect(activeListeners.size).toBe(1);
     expect(fieldSpy).toHaveBeenCalledTimes(1);
     expect(droppedToZero).toBe(false);
     expect(fieldRemove).not.toHaveBeenCalled();
@@ -2042,16 +2045,36 @@ it('keeps native motion and magnetometer subscriptions continuous across backgro
 
     // Overlapping handoff keeps the native EventEmitter count >= 1 throughout the ride,
     // preventing native stopObserving/startObserving hardware restarts.
-    expect(activeMotionListeners).toBe(1);
+    expect(activeListeners.size).toBe(1);
     expect(droppedToZero).toBe(false);
     expect(fieldSpy).toHaveBeenCalledTimes(1);
     expect(fieldRemove).not.toHaveBeenCalled();
+
+    // Deliver motion samples only to the surviving active callback and verify
+    // the new leg (922 -> 923) processes them.
+    const emitToActive = (tMs: number, x: number) => {
+      const timestamp = tMs / 1000;
+      for (const listener of [...activeListeners]) {
+        listener?.({
+          acceleration: { x, y: 0, z: 0, timestamp },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81, timestamp },
+          rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp },
+        } as DeviceMotionMeasurement);
+      }
+    };
+    await act(async () => {
+      for (let t = 0; t <= 10_000; t += 100) {
+        emitToActive(t, 1);
+      }
+    });
+    expect(store.get(activeImuDepartureAtom)?.leg.fromId).toBe(922);
+    expect(store.get(activeImuDepartureAtom)?.leg.toId).toBe(923);
 
     // Reaching the terminus has no next target, so both native sensors stop cleanly.
     await act(async () => {
       store.set(stationAtom, stops[2]);
     });
-    expect(activeMotionListeners).toBe(0);
+    expect(activeListeners.size).toBe(0);
     expect(droppedToZero).toBe(true);
     expect(fieldRemove).toHaveBeenCalledTimes(1);
   } finally {

@@ -1,5 +1,5 @@
 diff --git a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorProxy.kt b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorProxy.kt
-index 4bface74e..e523cc3e5 100644
+index 4bface74e..bb7866ecf 100644
 --- a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorProxy.kt
 +++ b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorProxy.kt
 @@ -6,6 +6,7 @@ import android.hardware.SensorEvent
@@ -10,7 +10,7 @@ index 4bface74e..e523cc3e5 100644
  import expo.modules.kotlin.AppContext
  import expo.modules.kotlin.exception.Exceptions
  import expo.modules.kotlin.modules.Module
-@@ -27,8 +28,32 @@ class SensorProxy(
+@@ -27,8 +28,38 @@ class SensorProxy(
    }
  
    private var isObserving = false
@@ -23,13 +23,19 @@ index 4bface74e..e523cc3e5 100644
 +  // Keep the sensor registered and CPU awake only while background ride mode is active.
 +  private fun updateRegistration() {
 +    val needed = isObserving && (!inBackground || allowBackground)
-+    if (needed != registered) {
-+      registered = needed
-+      if (needed) sensorKernelServiceSubscription.startObserving()
-+      else sensorKernelServiceSubscription.stopObserving()
++    if (needed) {
++      if (!registered) {
++        registered = true
++        if (!sensorKernelServiceSubscription.startObserving()) {
++          registered = false
++        }
++      }
++    } else if (registered) {
++      registered = false
++      sensorKernelServiceSubscription.stopObserving()
 +    }
-+    val needWakeLock = needed && inBackground
-+    if (needWakeLock && wakeLock == null) {
++    val needWakeLock = registered && inBackground
++    if (needWakeLock && (wakeLock == null || wakeLock?.isHeld != true)) {
 +      val power = appContextHolder.get()?.reactContext?.getSystemService(Context.POWER_SERVICE) as? PowerManager
 +      wakeLock = power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TrainLCD:RideSensor:$sensorType")?.apply { acquire() }
 +    } else if (!needWakeLock) {
@@ -43,7 +49,7 @@ index 4bface74e..e523cc3e5 100644
      onNewEvent(event)
    }
  
-@@ -40,35 +65,35 @@ class SensorProxy(
+@@ -40,35 +71,35 @@ class SensorProxy(
      sensorKernelServiceSubscription.updateInterval = updateInterval.toLong()
    }
  
@@ -99,7 +105,7 @@ index 4bface74e..e523cc3e5 100644
    }
  }
  
-@@ -82,6 +107,10 @@ internal fun ModuleDefinitionBuilder.UseSensorProxy(
+@@ -82,6 +113,10 @@ internal fun ModuleDefinitionBuilder.UseSensorProxy(
  ) {
    Events(eventName)
  
@@ -110,60 +116,139 @@ index 4bface74e..e523cc3e5 100644
    OnStartObserving {
      listenerDecorator?.invoke()
      sensorProxyGetter().startObserving()
+diff --git a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorSubscription.kt b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorSubscription.kt
+index 999fcaeee..be2e7a174 100644
+--- a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorSubscription.kt
++++ b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorSubscription.kt
+@@ -26,6 +26,7 @@ class SensorSubscription(
+     }
+ 
+   private var lastUpdate = 0L
++  private var isRegistered = false
+ 
+   override fun onSensorChanged(sensorEvent: SensorEvent) {
+     val currentTime = System.currentTimeMillis()
+@@ -36,14 +37,22 @@ class SensorSubscription(
+   }
+ 
+   // Public API
+-  fun startObserving() {
+-    if (mSensorManager.getDefaultSensor(sensorType).also { mSensor = it } != null) {
+-      mSensorManager.registerListener(this, mSensor, samplingPeriodUs)
++  fun startObserving(): Boolean {
++    if (isRegistered) {
++      return true
++    }
++    val sensor = mSensorManager.getDefaultSensor(sensorType)
++    mSensor = sensor
++    if (sensor != null && mSensorManager.registerListener(this, sensor, samplingPeriodUs)) {
++      isRegistered = true
++      return true
+     }
++    return false
+   }
+ 
+   fun stopObserving() {
+     mSensorManager.unregisterListener(this)
++    isRegistered = false
+   }
+ 
+   private fun hasHighSamplingRateSensorsPermission(): Boolean {
 diff --git a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt
-index 033d0766a..b91f4f49a 100644
+index 033d0766a..129a34880 100644
 --- a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt
 +++ b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt
-@@ -6,6 +6,7 @@ import android.hardware.SensorEvent
+@@ -6,6 +6,9 @@ import android.hardware.SensorEvent
  import android.hardware.SensorEventListener2
  import android.hardware.SensorManager
  import android.os.Build
++import android.os.Handler
++import android.os.Looper
 +import android.os.PowerManager
  import android.os.Bundle
  import android.view.Choreographer
  import android.view.Surface
-@@ -55,6 +56,33 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
+@@ -55,6 +58,73 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
    private val dispatchEventRunnable = DispatchEventRunnable(WeakReference(this))
  
    private var isObserving = false
-+  private var hasObserved = false
 +  @Volatile private var inBackground = false
 +  private var allowBackground = false
 +  @Volatile private var registered = false
++  private var allRegistered = false
 +  private var wakeLock: PowerManager.WakeLock? = null
 +  private var lastBackgroundSampleNs = 0L
++  private val wakeLockGraceMs = 5_000L
++  private val wakeLockHandler = Handler(Looper.getMainLooper())
++  private var wakeLockGracePending = false
++  private val releaseGraceWakeLockRunnable = Runnable {
++    synchronized(this@DeviceMotionModule) {
++      wakeLockGracePending = false
++      if (!registered) {
++        releaseWakeLockLocked()
++      }
++    }
++  }
++
++  private fun releaseWakeLockLocked() {
++    wakeLockHandler.removeCallbacks(releaseGraceWakeLockRunnable)
++    wakeLockGracePending = false
++    if (wakeLock?.isHeld == true) wakeLock?.release()
++    wakeLock = null
++  }
 +
 +  // Background delivery is opt-in for a ride with an active location service.
-+  // Keep the CPU awake once observation has started while background ride
-+  // tracking stays enabled with the screen hidden, including brief leg-change
-+  // resubscriptions.
++  // Retry incomplete sensor registrations, keep the CPU awake while background
++  // observation is active, and retain the WakeLock only for a bounded grace
++  // window across brief leg-change resubscriptions.
 +  private fun updateRegistration() {
 +    val needed = isObserving && (!inBackground || allowBackground)
-+    if (needed != registered) {
-+      registered = needed
-+      if (needed) subscriptions.forEach { it.startObserving() }
-+      else subscriptions.forEach { it.stopObserving() }
++    if (needed) {
++      if (!allRegistered) {
++        registered = true
++        var anySucceeded = false
++        var allSucceeded = true
++        for (subscription in subscriptions) {
++          if (subscription.startObserving()) {
++            anySucceeded = true
++          } else {
++            allSucceeded = false
++          }
++        }
++        registered = anySucceeded
++        allRegistered = allSucceeded && subscriptions.isNotEmpty()
++      }
++    } else if (registered || allRegistered) {
++      registered = false
++      allRegistered = false
++      subscriptions.forEach { it.stopObserving() }
 +    }
-+    val needWakeLock = inBackground && allowBackground && (isObserving || hasObserved)
-+    if (needWakeLock && wakeLock == null) {
-+      val power = appContext.reactContext?.getSystemService(Context.POWER_SERVICE) as? PowerManager
-+      wakeLock = power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TrainLCD:RideMotion")?.apply { acquire() }
-+    } else if (!needWakeLock) {
-+      if (wakeLock?.isHeld == true) wakeLock?.release()
-+      wakeLock = null
++    if (registered && inBackground && allowBackground) {
++      wakeLockHandler.removeCallbacks(releaseGraceWakeLockRunnable)
++      wakeLockGracePending = false
++      if (wakeLock == null || wakeLock?.isHeld != true) {
++        val power = appContext.reactContext?.getSystemService(Context.POWER_SERVICE) as? PowerManager
++        wakeLock = power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TrainLCD:RideMotion")?.apply { acquire() }
++      }
++    } else if (!registered && inBackground && allowBackground && wakeLock?.isHeld == true) {
++      if (!wakeLockGracePending) {
++        wakeLockGracePending = true
++        wakeLockHandler.postDelayed(releaseGraceWakeLockRunnable, wakeLockGraceMs)
++      }
++    } else {
++      releaseWakeLockLocked()
 +    }
 +  }
  
    private val subscriptions: List<SensorSubscription> by lazy {
      val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
-@@ -106,35 +134,53 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
+@@ -106,35 +176,50 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
        }
      }
  
 +    Function("setRideBackgroundEnabled") { enabled: Boolean ->
 +      synchronized(this@DeviceMotionModule) {
 +        allowBackground = enabled
-+        hasObserved = enabled && isObserving
 +        updateRegistration()
 +      }
 +    }
@@ -173,7 +258,6 @@ index 033d0766a..b91f4f49a 100644
 -        subscriptions.forEach { it.stopObserving() }
 +      synchronized(this@DeviceMotionModule) {
 +        isObserving = false
-+        hasObserved = false
 +        allowBackground = false
 +        updateRegistration()
        }
@@ -185,7 +269,6 @@ index 033d0766a..b91f4f49a 100644
 -      isObserving = true
 +      synchronized(this@DeviceMotionModule) {
 +        isObserving = true
-+        hasObserved = true
 +        updateRegistration()
 +      }
      }
@@ -221,7 +304,7 @@ index 033d0766a..b91f4f49a 100644
        accelerationEvent = null
        accelerationIncludingGravityEvent = null
        rotationEvent = null
-@@ -163,7 +209,18 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
+@@ -163,7 +248,18 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
        Sensor.TYPE_ROTATION_VECTOR -> rotationEvent = sensorEvent
        Sensor.TYPE_GRAVITY -> gravityEvent = sensorEvent
      }
@@ -241,7 +324,7 @@ index 033d0766a..b91f4f49a 100644
    }
  
    override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) = Unit
-@@ -210,7 +267,7 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
+@@ -210,7 +306,7 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
      }
  
      fun maybePostFromNonUI() {
@@ -250,7 +333,7 @@ index 033d0766a..b91f4f49a 100644
          return
        }
        uiManager.runOnUiQueueThread { maybePost() }
-@@ -261,14 +318,16 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
+@@ -261,14 +357,16 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
        )
      }
      rotationEvent?.let { rotation ->

@@ -38,13 +38,17 @@ export function FxRideWaveform() {
   const enabled = ride && focused && (active || tracking);
   useEffect(() => {
     if (!enabled || !tracking) return;
-    const releaseMotion = acquireBackgroundMotion(nativeMotion);
-    const releaseMagnetometer = acquireBackgroundSensor(nativeMagnetometer);
-    const releaseBarometer = acquireBackgroundSensor(nativeBarometer);
+    const releases: ((() => void) | undefined)[] = [];
+    try {
+      releases.push(acquireBackgroundMotion(nativeMotion));
+      releases.push(acquireBackgroundSensor(nativeMagnetometer));
+      releases.push(acquireBackgroundSensor(nativeBarometer));
+    } catch (error) {
+      for (const release of releases) release?.();
+      throw error;
+    }
     return () => {
-      releaseMotion?.();
-      releaseMagnetometer?.();
-      releaseBarometer?.();
+      for (const release of releases) release?.();
     };
   }, [enabled, tracking, nativeMotion, nativeMagnetometer, nativeBarometer]);
   useEffect(() => {
