@@ -1,46 +1,248 @@
-diff --git a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt
-index 033d076..1809c85 100644
---- a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt
-+++ b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt
+diff --git a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorProxy.kt b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorProxy.kt
+index 4bface74e..bb7866ecf 100644
+--- a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorProxy.kt
++++ b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorProxy.kt
 @@ -6,6 +6,7 @@ import android.hardware.SensorEvent
  import android.hardware.SensorEventListener2
  import android.hardware.SensorManager
- import android.os.Build
-+import android.os.PowerManager
  import android.os.Bundle
- import android.view.Choreographer
- import android.view.Surface
-@@ -55,6 +56,29 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
-   private val dispatchEventRunnable = DispatchEventRunnable(WeakReference(this))
++import android.os.PowerManager
+ import expo.modules.kotlin.AppContext
+ import expo.modules.kotlin.exception.Exceptions
+ import expo.modules.kotlin.modules.Module
+@@ -27,8 +28,38 @@ class SensorProxy(
+   }
  
    private var isObserving = false
 +  @Volatile private var inBackground = false
 +  private var allowBackground = false
 +  @Volatile private var registered = false
 +  private var wakeLock: PowerManager.WakeLock? = null
-+  private var lastBackgroundSampleNs = 0L
 +
 +  // Background delivery is opt-in for a ride with an active location service.
-+  // Keep the CPU awake only while that ride is observing with the screen hidden.
++  // Keep the sensor registered and CPU awake only while background ride mode is active.
 +  private fun updateRegistration() {
 +    val needed = isObserving && (!inBackground || allowBackground)
-+    if (needed != registered) {
-+      registered = needed
-+      if (needed) subscriptions.forEach { it.startObserving() }
-+      else subscriptions.forEach { it.stopObserving() }
++    if (needed) {
++      if (!registered) {
++        registered = true
++        if (!sensorKernelServiceSubscription.startObserving()) {
++          registered = false
++        }
++      }
++    } else if (registered) {
++      registered = false
++      sensorKernelServiceSubscription.stopObserving()
 +    }
-+    if (needed && inBackground && wakeLock == null) {
-+      val power = appContext.reactContext?.getSystemService(Context.POWER_SERVICE) as? PowerManager
-+      wakeLock = power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TrainLCD:RideMotion")?.apply { acquire() }
-+    } else if (!needed || !inBackground) {
-+      wakeLock?.release()
++    val needWakeLock = registered && inBackground
++    if (needWakeLock && (wakeLock == null || wakeLock?.isHeld != true)) {
++      val power = appContextHolder.get()?.reactContext?.getSystemService(Context.POWER_SERVICE) as? PowerManager
++      wakeLock = power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TrainLCD:RideSensor:$sensorType")?.apply { acquire() }
++    } else if (!needWakeLock) {
++      if (wakeLock?.isHeld == true) wakeLock?.release()
 +      wakeLock = null
++    }
++  }
+ 
+   override fun onSensorChanged(event: SensorEvent) {
++    if (!registered) return
+     onNewEvent(event)
+   }
+ 
+@@ -40,35 +71,35 @@ class SensorProxy(
+     sensorKernelServiceSubscription.updateInterval = updateInterval.toLong()
+   }
+ 
+-  fun startObserving() {
++  fun setRideBackgroundEnabled(enabled: Boolean) = synchronized(this) {
++    allowBackground = enabled
++    updateRegistration()
++  }
++
++  fun startObserving() = synchronized(this) {
+     isObserving = true
+-    sensorKernelServiceSubscription.startObserving()
++    updateRegistration()
+   }
+ 
+-  fun stopObserving() {
+-    if (isObserving) {
+-      isObserving = false
+-      sensorKernelServiceSubscription.stopObserving()
+-    }
++  fun stopObserving() = synchronized(this) {
++    isObserving = false
++    updateRegistration()
+   }
+ 
+-  fun onHostResume() {
+-    if (isObserving) {
+-      sensorKernelServiceSubscription.startObserving()
+-    }
++  fun onHostResume() = synchronized(this) {
++    inBackground = false
++    updateRegistration()
+   }
+ 
+-  fun onHostPause() {
+-    if (isObserving) {
+-      sensorKernelServiceSubscription.stopObserving()
+-    }
++  fun onHostPause() = synchronized(this) {
++    inBackground = true
++    updateRegistration()
+   }
+ 
+-  fun onHostDestroy() {
+-    if (isObserving) {
+-      sensorKernelServiceSubscription.stopObserving()
+-      isObserving = false
+-    }
++  fun onHostDestroy() = synchronized(this) {
++    isObserving = false
++    allowBackground = false
++    updateRegistration()
+   }
+ }
+ 
+@@ -82,6 +113,10 @@ internal fun ModuleDefinitionBuilder.UseSensorProxy(
+ ) {
+   Events(eventName)
+ 
++  Function("setRideBackgroundEnabled") { enabled: Boolean ->
++    sensorProxyGetter().setRideBackgroundEnabled(enabled)
++  }
++
+   OnStartObserving {
+     listenerDecorator?.invoke()
+     sensorProxyGetter().startObserving()
+diff --git a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorSubscription.kt b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorSubscription.kt
+index 999fcaeee..be2e7a174 100644
+--- a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorSubscription.kt
++++ b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorSubscription.kt
+@@ -26,6 +26,7 @@ class SensorSubscription(
+     }
+ 
+   private var lastUpdate = 0L
++  private var isRegistered = false
+ 
+   override fun onSensorChanged(sensorEvent: SensorEvent) {
+     val currentTime = System.currentTimeMillis()
+@@ -36,14 +37,22 @@ class SensorSubscription(
+   }
+ 
+   // Public API
+-  fun startObserving() {
+-    if (mSensorManager.getDefaultSensor(sensorType).also { mSensor = it } != null) {
+-      mSensorManager.registerListener(this, mSensor, samplingPeriodUs)
++  fun startObserving(): Boolean {
++    if (isRegistered) {
++      return true
++    }
++    val sensor = mSensorManager.getDefaultSensor(sensorType)
++    mSensor = sensor
++    if (sensor != null && mSensorManager.registerListener(this, sensor, samplingPeriodUs)) {
++      isRegistered = true
++      return true
+     }
++    return false
+   }
+ 
+   fun stopObserving() {
+     mSensorManager.unregisterListener(this)
++    isRegistered = false
+   }
+ 
+   private fun hasHighSamplingRateSensorsPermission(): Boolean {
+diff --git a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt
+index 033d0766a..129a34880 100644
+--- a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt
++++ b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt
+@@ -6,6 +6,9 @@ import android.hardware.SensorEvent
+ import android.hardware.SensorEventListener2
+ import android.hardware.SensorManager
+ import android.os.Build
++import android.os.Handler
++import android.os.Looper
++import android.os.PowerManager
+ import android.os.Bundle
+ import android.view.Choreographer
+ import android.view.Surface
+@@ -55,6 +58,73 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
+   private val dispatchEventRunnable = DispatchEventRunnable(WeakReference(this))
+ 
+   private var isObserving = false
++  @Volatile private var inBackground = false
++  private var allowBackground = false
++  @Volatile private var registered = false
++  private var allRegistered = false
++  private var wakeLock: PowerManager.WakeLock? = null
++  private var lastBackgroundSampleNs = 0L
++  private val wakeLockGraceMs = 5_000L
++  private val wakeLockHandler = Handler(Looper.getMainLooper())
++  private var wakeLockGracePending = false
++  private val releaseGraceWakeLockRunnable = Runnable {
++    synchronized(this@DeviceMotionModule) {
++      wakeLockGracePending = false
++      if (!registered) {
++        releaseWakeLockLocked()
++      }
++    }
++  }
++
++  private fun releaseWakeLockLocked() {
++    wakeLockHandler.removeCallbacks(releaseGraceWakeLockRunnable)
++    wakeLockGracePending = false
++    if (wakeLock?.isHeld == true) wakeLock?.release()
++    wakeLock = null
++  }
++
++  // Background delivery is opt-in for a ride with an active location service.
++  // Retry incomplete sensor registrations, keep the CPU awake while background
++  // observation is active, and retain the WakeLock only for a bounded grace
++  // window across brief leg-change resubscriptions.
++  private fun updateRegistration() {
++    val needed = isObserving && (!inBackground || allowBackground)
++    if (needed) {
++      if (!allRegistered) {
++        registered = true
++        var anySucceeded = false
++        var allSucceeded = true
++        for (subscription in subscriptions) {
++          if (subscription.startObserving()) {
++            anySucceeded = true
++          } else {
++            allSucceeded = false
++          }
++        }
++        registered = anySucceeded
++        allRegistered = allSucceeded && subscriptions.isNotEmpty()
++      }
++    } else if (registered || allRegistered) {
++      registered = false
++      allRegistered = false
++      subscriptions.forEach { it.stopObserving() }
++    }
++    if (registered && inBackground && allowBackground) {
++      wakeLockHandler.removeCallbacks(releaseGraceWakeLockRunnable)
++      wakeLockGracePending = false
++      if (wakeLock == null || wakeLock?.isHeld != true) {
++        val power = appContext.reactContext?.getSystemService(Context.POWER_SERVICE) as? PowerManager
++        wakeLock = power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TrainLCD:RideMotion")?.apply { acquire() }
++      }
++    } else if (!registered && inBackground && allowBackground && wakeLock?.isHeld == true) {
++      if (!wakeLockGracePending) {
++        wakeLockGracePending = true
++        wakeLockHandler.postDelayed(releaseGraceWakeLockRunnable, wakeLockGraceMs)
++      }
++    } else {
++      releaseWakeLockLocked()
 +    }
 +  }
  
    private val subscriptions: List<SensorSubscription> by lazy {
      val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
-@@ -106,35 +130,50 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
+@@ -106,35 +176,50 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
        }
      }
  
@@ -102,7 +304,7 @@ index 033d076..1809c85 100644
        accelerationEvent = null
        accelerationIncludingGravityEvent = null
        rotationEvent = null
-@@ -163,7 +202,18 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
+@@ -163,7 +248,18 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
        Sensor.TYPE_ROTATION_VECTOR -> rotationEvent = sensorEvent
        Sensor.TYPE_GRAVITY -> gravityEvent = sensorEvent
      }
@@ -122,3 +324,253 @@ index 033d076..1809c85 100644
    }
  
    override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) = Unit
+@@ -210,7 +306,7 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
+     }
+ 
+     fun maybePostFromNonUI() {
+-      if (mIsPosted) {
++      if (mIsPosted && !mShouldStop) {
+         return
+       }
+       uiManager.runOnUiQueueThread { maybePost() }
+@@ -261,14 +357,16 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
+       )
+     }
+     rotationEvent?.let { rotation ->
+-      SensorManager.getRotationMatrixFromVector(rotationMatrix, rotation.values)
+-      SensorManager.getOrientation(rotationMatrix, rotationResult)
++      val matrix = FloatArray(9)
++      val result = FloatArray(3)
++      SensorManager.getRotationMatrixFromVector(matrix, rotation.values)
++      SensorManager.getOrientation(matrix, result)
+       map.putBundle(
+         "rotation",
+         Bundle().apply {
+-          putDouble("alpha", (-rotationResult[0]).toDouble())
+-          putDouble("beta", (-rotationResult[1]).toDouble())
+-          putDouble("gamma", rotationResult[2].toDouble())
++          putDouble("alpha", (-result[0]).toDouble())
++          putDouble("beta", (-result[1]).toDouble())
++          putDouble("gamma", result[2].toDouble())
+           putDouble("timestamp", rotation.timestamp / 1_000_000_000.0)
+         }
+       )
+diff --git a/node_modules/expo-sensors/ios/DeviceMotionModule.swift b/node_modules/expo-sensors/ios/DeviceMotionModule.swift
+index 55752dd19..c7f884d0f 100644
+--- a/node_modules/expo-sensors/ios/DeviceMotionModule.swift
++++ b/node_modules/expo-sensors/ios/DeviceMotionModule.swift
+@@ -9,8 +9,7 @@ private let GRAVITY = 9.80665
+ private let EVENT_DEVICE_MOTION_DID_UPDATE = "deviceMotionDidUpdate"
+ 
+ public final class DeviceMotionModule: Module {
+-  private lazy var motionManager = CMMotionManager()
+-  private lazy var operationQueue = OperationQueue()
++  private let subscriberId = UUID()
+ 
+   public func definition() -> ModuleDefinition {
+     Name("ExponentDeviceMotion")
+@@ -22,11 +21,11 @@ public final class DeviceMotionModule: Module {
+     Events(EVENT_DEVICE_MOTION_DID_UPDATE)
+ 
+     AsyncFunction("isAvailableAsync") {
+-      return motionManager.isDeviceMotionAvailable
++      return SharedDeviceMotionHub.shared.isDeviceMotionAvailable
+     }
+ 
+     AsyncFunction("setUpdateInterval") { (intervalMs: Double) in
+-      motionManager.deviceMotionUpdateInterval = intervalMs / 1000.0
++      SharedDeviceMotionHub.shared.setUpdateInterval(intervalMs / 1000.0, for: self.subscriberId)
+     }
+ 
+     AsyncFunction("getPermissionsAsync") { (promise: Promise) in
+@@ -56,11 +55,11 @@ public final class DeviceMotionModule: Module {
+     }
+ 
+     OnStopObserving {
+-      motionManager.stopDeviceMotionUpdates()
++      SharedDeviceMotionHub.shared.removeSubscriber(id: subscriberId)
+     }
+ 
+     OnDestroy {
+-      motionManager.stopDeviceMotionUpdates()
++      SharedDeviceMotionHub.shared.removeSubscriber(id: subscriberId, clearInterval: true)
+     }
+ 
+     OnCreate {
+@@ -72,13 +71,8 @@ public final class DeviceMotionModule: Module {
+   }
+ 
+   private func startDeviceMotionUpdates() {
+-    if motionManager.isDeviceMotionActive {
+-      return
+-    }
+-    let referenceFrame = getAttitudeReferenceFrame()
+-
+-    motionManager.startDeviceMotionUpdates(using: referenceFrame, to: operationQueue) { [weak self] data, _ in
+-      guard let data, let self else {
++    SharedDeviceMotionHub.shared.addSubscriber(id: subscriberId) { [weak self] data in
++      guard let self else {
+         return
+       }
+       let userAcceleration = data.userAcceleration
+@@ -111,7 +105,7 @@ public final class DeviceMotionModule: Module {
+           "timestamp": data.timestamp
+         ],
+         "orientation": getDeviceOrientationRotation(),
+-        "interval": Double(self.motionManager.deviceMotionUpdateInterval)
++        "interval": Double(SharedDeviceMotionHub.shared.updateInterval)
+       ])
+     }
+   }
+diff --git a/node_modules/expo-sensors/ios/MagnetometerModule.swift b/node_modules/expo-sensors/ios/MagnetometerModule.swift
+index 49351b777..8fd23cc64 100644
+--- a/node_modules/expo-sensors/ios/MagnetometerModule.swift
++++ b/node_modules/expo-sensors/ios/MagnetometerModule.swift
+@@ -6,8 +6,7 @@ import ExpoModulesCore
+ private let EVENT_MAGNETOMETER_DID_UPDATE = "magnetometerDidUpdate"
+ 
+ public final class MagnetometerModule: Module {
+-  private lazy var motionManager = CMMotionManager()
+-  private lazy var operationQueue = OperationQueue()
++  private let subscriberId = UUID()
+ 
+   public func definition() -> ModuleDefinition {
+     Name("ExponentMagnetometer")
+@@ -15,38 +14,31 @@ public final class MagnetometerModule: Module {
+     Events(EVENT_MAGNETOMETER_DID_UPDATE)
+ 
+     AsyncFunction("isAvailableAsync") {
+-      return motionManager.isDeviceMotionAvailable
++      return SharedDeviceMotionHub.shared.isDeviceMotionAvailable
+     }
+ 
+     AsyncFunction("setUpdateInterval") { (intervalMs: Double) in
+-      motionManager.deviceMotionUpdateInterval = intervalMs / 1000.0
++      SharedDeviceMotionHub.shared.setUpdateInterval(intervalMs / 1000.0, for: self.subscriberId)
+     }
+ 
+     OnStartObserving {
+-      if motionManager.isDeviceMotionActive {
+-        return
+-      }
+-      let referenceFrame = getAttitudeReferenceFrame()
+-
+-      motionManager.startDeviceMotionUpdates(using: referenceFrame, to: operationQueue) { [weak self] data, _ in
+-        guard let magneticField = data?.magneticField.field, let timestamp = data?.timestamp else {
+-          return
+-        }
++      SharedDeviceMotionHub.shared.addSubscriber(id: subscriberId) { [weak self] data in
++        let magneticField = data.magneticField.field
+         self?.sendEvent(EVENT_MAGNETOMETER_DID_UPDATE, [
+           "x": magneticField.x,
+           "y": magneticField.y,
+           "z": magneticField.z,
+-          "timestamp": timestamp
++          "timestamp": data.timestamp
+         ])
+       }
+     }
+ 
+     OnStopObserving {
+-      motionManager.stopDeviceMotionUpdates()
++      SharedDeviceMotionHub.shared.removeSubscriber(id: subscriberId)
+     }
+ 
+     OnDestroy {
+-      motionManager.stopDeviceMotionUpdates()
++      SharedDeviceMotionHub.shared.removeSubscriber(id: subscriberId, clearInterval: true)
+     }
+   }
+ }
+diff --git a/node_modules/expo-sensors/ios/SensorsUtils.swift b/node_modules/expo-sensors/ios/SensorsUtils.swift
+index f48273382..dfabab60c 100644
+--- a/node_modules/expo-sensors/ios/SensorsUtils.swift
++++ b/node_modules/expo-sensors/ios/SensorsUtils.swift
+@@ -28,3 +28,87 @@ internal func getDeviceOrientationRotation() -> Int {
+ internal func radiansToDegrees(_ radians: Double) -> Double {
+   return radians * 180 / Double.pi
+ }
++
++// Share one CMMotionManager across DeviceMotion and Magnetometer so both
++// streams stay active in background without CoreMotion rate contention.
++internal final class SharedDeviceMotionHub {
++  static let shared = SharedDeviceMotionHub()
++
++  private let motionManager = CMMotionManager()
++  private let operationQueue: OperationQueue = {
++    let queue = OperationQueue()
++    queue.maxConcurrentOperationCount = 1
++    return queue
++  }()
++  private let lock = NSLock()
++  private var subscribers: [UUID: (CMDeviceMotion) -> Void] = [:]
++  private var intervals: [UUID: TimeInterval] = [:]
++  private var isStarted = false
++
++  var isDeviceMotionAvailable: Bool {
++    return motionManager.isDeviceMotionAvailable
++  }
++
++  var updateInterval: TimeInterval {
++    lock.lock()
++    defer { lock.unlock() }
++    return motionManager.deviceMotionUpdateInterval
++  }
++
++  func setUpdateInterval(_ intervalSeconds: TimeInterval, for id: UUID) {
++    lock.lock()
++    defer { lock.unlock() }
++    if intervalSeconds > 0 {
++      intervals[id] = intervalSeconds
++    }
++    applyIntervalLocked()
++  }
++
++  func addSubscriber(id: UUID, handler: @escaping (CMDeviceMotion) -> Void) {
++    lock.lock()
++    defer { lock.unlock() }
++    subscribers[id] = handler
++    applyIntervalLocked()
++    if !isStarted {
++      isStarted = true
++      let referenceFrame = getAttitudeReferenceFrame()
++      motionManager.startDeviceMotionUpdates(using: referenceFrame, to: operationQueue) { [weak self] data, _ in
++        guard let data, let self else {
++          return
++        }
++        self.lock.lock()
++        let activeHandlers = Array(self.subscribers.values)
++        self.lock.unlock()
++        for callback in activeHandlers {
++          callback(data)
++        }
++      }
++    }
++  }
++
++  func removeSubscriber(id: UUID, clearInterval: Bool = false) {
++    lock.lock()
++    defer { lock.unlock() }
++    subscribers.removeValue(forKey: id)
++    if clearInterval {
++      intervals.removeValue(forKey: id)
++    }
++    if subscribers.isEmpty {
++      if isStarted {
++        isStarted = false
++        motionManager.stopDeviceMotionUpdates()
++      }
++    } else {
++      applyIntervalLocked()
++    }
++  }
++
++  private func applyIntervalLocked() {
++    let activeIntervals = subscribers.keys.compactMap { intervals[$0] }
++    if let minActive = activeIntervals.min() {
++      motionManager.deviceMotionUpdateInterval = minActive
++    } else if let minConfigured = intervals.values.min() {
++      motionManager.deviceMotionUpdateInterval = minConfigured
++    }
++  }
++}

@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { TransportType } from '~/@types/graphql';
 import { STORAGE_KEYS } from '~/constants/storage';
+import * as androidRideMotion from '~/lib/androidRideMotion';
 import { recordWaveform, waveformQueue } from '~/lib/rideWaveform';
 import { storage } from '~/lib/storage';
 import { backgroundLocationTrackingAtom } from '~/store/atoms/location';
@@ -377,4 +378,107 @@ it('bounds offline storage to 360 batches and preserves gaps through sequence nu
   expect(sequences).toHaveLength(360);
   expect(sequences[0]).toBe(3);
   expect(sequences.at(-1)).toBe(362);
+});
+
+it('acquires and releases Android background locks for motion, magnetometer, and barometer while tracking', async () => {
+  const motionModule = { setRideBackgroundEnabled: jest.fn() };
+  const magnetometerModule = { setRideBackgroundEnabled: jest.fn() };
+  const barometerModule = { setRideBackgroundEnabled: jest.fn() };
+  const motionSpy = jest
+    .spyOn(androidRideMotion, 'getAndroidRideMotion')
+    .mockReturnValue(motionModule);
+  const magSpy = jest
+    .spyOn(androidRideMotion, 'getAndroidRideMagnetometer')
+    .mockReturnValue(magnetometerModule);
+  const baroSpy = jest
+    .spyOn(androidRideMotion, 'getAndroidRideBarometer')
+    .mockReturnValue(barometerModule);
+  const s = store();
+  s.set(backgroundLocationTrackingAtom, true);
+  s.set(
+    stationAtom,
+    createStation(1, { line: { transportType: TransportType.Rail } })
+  );
+  mockMotionAvailable = true;
+  const view = render(
+    <Provider store={s}>
+      <FxRideWaveform />
+    </Provider>
+  );
+  let unmounted = false;
+  try {
+    await act(async () => {});
+    expect(motionModule.setRideBackgroundEnabled.mock.calls).toEqual([[true]]);
+    expect(magnetometerModule.setRideBackgroundEnabled.mock.calls).toEqual([
+      [true],
+    ]);
+    expect(barometerModule.setRideBackgroundEnabled.mock.calls).toEqual([
+      [true],
+    ]);
+    view.unmount();
+    unmounted = true;
+    expect(motionModule.setRideBackgroundEnabled.mock.calls).toEqual([
+      [true],
+      [false],
+    ]);
+    expect(magnetometerModule.setRideBackgroundEnabled.mock.calls).toEqual([
+      [true],
+      [false],
+    ]);
+    expect(barometerModule.setRideBackgroundEnabled.mock.calls).toEqual([
+      [true],
+      [false],
+    ]);
+  } finally {
+    if (!unmounted) view.unmount();
+    motionSpy.mockRestore();
+    magSpy.mockRestore();
+    baroSpy.mockRestore();
+  }
+});
+
+it('releases already-acquired Android background locks if a later sensor acquisition throws', () => {
+  const motionModule = { setRideBackgroundEnabled: jest.fn() };
+  const magnetometerModule = {
+    setRideBackgroundEnabled: jest.fn(() => {
+      throw new Error('magnetometer bridge failure');
+    }),
+  };
+  const barometerModule = { setRideBackgroundEnabled: jest.fn() };
+  const motionSpy = jest
+    .spyOn(androidRideMotion, 'getAndroidRideMotion')
+    .mockReturnValue(motionModule);
+  const magSpy = jest
+    .spyOn(androidRideMotion, 'getAndroidRideMagnetometer')
+    .mockReturnValue(magnetometerModule);
+  const baroSpy = jest
+    .spyOn(androidRideMotion, 'getAndroidRideBarometer')
+    .mockReturnValue(barometerModule);
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  const s = store();
+  s.set(backgroundLocationTrackingAtom, true);
+  s.set(
+    stationAtom,
+    createStation(1, { line: { transportType: TransportType.Rail } })
+  );
+  mockMotionAvailable = true;
+  try {
+    expect(() =>
+      render(
+        <Provider store={s}>
+          <FxRideWaveform />
+        </Provider>
+      )
+    ).toThrow('magnetometer bridge failure');
+    expect(motionModule.setRideBackgroundEnabled.mock.calls).toEqual([
+      [true],
+      [false],
+    ]);
+    expect(barometerModule.setRideBackgroundEnabled).not.toHaveBeenCalled();
+  } finally {
+    errorSpy.mockRestore();
+    motionSpy.mockRestore();
+    magSpy.mockRestore();
+    baroSpy.mockRestore();
+  }
 });
