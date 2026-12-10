@@ -611,4 +611,197 @@ describe('stop detection after sustained running vibration', () => {
     expect(reference).toBe(config.directionalDeparture ? 'running' : 'waiting');
     expect(phases).toEqual(expected);
   });
+
+  test('does not mistake braking during a vibration-confirmed run for a new departure', () => {
+    const primary = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/stop-forest.json'
+      ),
+      'trees',
+      [[[0.3]]]
+    );
+    jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/brake-release-forest.json'
+      ),
+      'trees',
+      [[[0.1]]]
+    );
+    const trial = new ImuStopTrial();
+    let previous = 'waiting';
+    let vibrationStartMs: number | undefined;
+    const phases: string[] = [];
+    for (let tick = 0; tick < 600; tick++) {
+      if (tick === 435) primary.replaceValue([[[0.55]]]);
+      const vibrating = tick >= 260 && tick < 415;
+      const braking = tick >= 415 && tick < 435;
+      const x = vibrating ? 0.3 * (-1) ** tick : braking ? -0.6 : 0;
+      const result = trial.step(
+        {
+          timeMs: tick * 100,
+          acceleration: { x, y: 0, z: 0 },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+          rotationDegPerSecond: 0,
+        },
+        false
+      );
+      if (!result) continue;
+      if (previous !== result.guardedRestart) {
+        if (result.guardedRestart === 'running') {
+          expect(result.accelerationStartMs).toBeUndefined();
+          vibrationStartMs = result.vibrationStartMs;
+        }
+        phases.push(result.guardedRestart);
+        previous = result.guardedRestart;
+      }
+    }
+    expect(phases).toEqual(['running', 'stop']);
+    expect(vibrationStartMs).toBeGreaterThanOrEqual(26000);
+    expect(vibrationStartMs).toBeLessThanOrEqual(27000);
+  });
+
+  test('arms the post-stop restart guard after a vibration-only stop', () => {
+    const primary = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/stop-forest.json'
+      ),
+      'trees',
+      [[[0.3]]]
+    );
+    jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/brake-release-forest.json'
+      ),
+      'trees',
+      [[[0.1]]]
+    );
+    const trial = new ImuStopTrial();
+    let previous = 'waiting';
+    let stoppedAtTick: number | null = null;
+    const phases: string[] = [];
+    for (let tick = 0; tick < 600; tick++) {
+      if (tick === 435) primary.replaceValue([[[0.55]]]);
+      const vibrating = tick >= 260 && tick < 435;
+      // Brief 1.5 s brake-release recoil right after the vibration stop must
+      // be suppressed by the post-stop restart guard.
+      const recoil =
+        stoppedAtTick != null &&
+        tick > stoppedAtTick &&
+        tick <= stoppedAtTick + 15;
+      const x = vibrating ? 0.3 * (-1) ** tick : recoil ? 0.6 : 0;
+      const result = trial.step(
+        {
+          timeMs: tick * 100,
+          acceleration: { x, y: 0, z: 0 },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+          rotationDegPerSecond: 0,
+        },
+        false
+      );
+      if (!result) continue;
+      if (previous !== result.guardedRestart) {
+        if (result.guardedRestart === 'stop') stoppedAtTick = tick;
+        phases.push(result.guardedRestart);
+        previous = result.guardedRestart;
+      }
+    }
+    expect(stoppedAtTick).not.toBeNull();
+    expect(phases).toEqual(['running', 'stop']);
+  });
+
+  test.each([
+    ['Android 60 Hz Choreographer (~8.57 Hz)', 116.7, ['running', 'stop']],
+    ['Android background (~8.33 Hz)', 120, ['running', 'stop']],
+    ['too slow (2 Hz)', 500, []],
+  ] as const)(
+    'handles real-device sample interval: %s',
+    (_, intervalMs, expected) => {
+      const primary = jest.replaceProperty(
+        jest.requireActual<{ trees: number[][][] }>(
+          '../../assets/imu/stop-forest.json'
+        ),
+        'trees',
+        [[[0.3]]]
+      );
+      jest.replaceProperty(
+        jest.requireActual<{ trees: number[][][] }>(
+          '../../assets/imu/brake-release-forest.json'
+        ),
+        'trees',
+        [[[0.1]]]
+      );
+      const trial = new ImuStopTrial();
+      let previous = 'waiting';
+      const phases: string[] = [];
+      for (let i = 0; i * intervalMs <= 60_000; i++) {
+        const timeMs = i * intervalMs;
+        if (timeMs >= 43_500) primary.replaceValue([[[0.55]]]);
+        const vibrating = timeMs >= 26_000 && timeMs < 43_500;
+        const x = vibrating ? 0.3 * (-1) ** i : 0;
+        const result = trial.step(
+          {
+            timeMs,
+            acceleration: { x, y: 0, z: 0 },
+            accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+            rotationDegPerSecond: 0,
+          },
+          false
+        );
+        if (!result) continue;
+        if (previous !== result.guardedRestart) {
+          phases.push(result.guardedRestart);
+          previous = result.guardedRestart;
+        }
+      }
+      expect(phases).toEqual(expected);
+    }
+  );
+});
+
+test('keeps braking history across magnetic veto fluctuations during deceleration', () => {
+  const primary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/stop-forest.json'
+    ),
+    'trees',
+    [[[0.56]]]
+  );
+  const auxiliary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/brake-release-forest.json'
+    ),
+    'trees',
+    [[[0.49]]]
+  );
+  const trial = new ImuStopTrial();
+  let confirmed = false;
+  try {
+    for (let i = 0; i <= 485; i++) {
+      let x = 0;
+      if (i >= 10 && i < 35) x = 0.6;
+      if (i >= 290 && i < 340) x = -0.6;
+      if (i >= 400) x = i < 425 ? 0.45 : 0.25;
+      // Magnetic variation flickers on and off across the 2 s braking window,
+      // then spikes briefly after braking before settling during release.
+      const changing = (i >= 285 && i < 305) || (i >= 325 && i < 360);
+      trial.addField(i * 100, 50 + (changing ? (i % 2) * 10 : 0));
+      const result = trial.step(
+        {
+          timeMs: i * 100,
+          acceleration: { x, y: 0, z: 0 },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+          rotationDegPerSecond: 0,
+        },
+        true
+      );
+      if (result?.brakeReleaseConfirmed) {
+        expect(result.guardedRestart).toBe('stop');
+        confirmed = true;
+      }
+    }
+    expect(confirmed).toBe(true);
+  } finally {
+    auxiliary.restore();
+    primary.restore();
+  }
 });

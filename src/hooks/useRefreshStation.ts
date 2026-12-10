@@ -83,9 +83,11 @@ export const useRefreshStation = (): void => {
   const arrivedNotifiedIdRef = useRef<number | null>(null);
   const lastArrivedTimeRef = useRef<number>(0);
   const lastArrivedStationIdRef = useRef<number | null>(null);
-  const outsideFix = useRef<{ timestamp: number; distance: number } | null>(
-    null
-  );
+  const outsideFix = useRef<{
+    visitKey: string;
+    timestamp: number;
+    distance: number;
+  } | null>(null);
   const { targetStationIds, wrongDirectionNotifyEnabled } =
     useAtomValue(notifyState);
 
@@ -173,14 +175,13 @@ export const useRefreshStation = (): void => {
       !getIsPass(nearestStation, location?.timestamp)
     ) {
       const speed = freshRailSpeed(location, Date.now());
-      // A stationary fix just outside the radius can still overlap the
-      // confirmed IMU arrival. Do not carry that visit to a distant fix.
+      // A stationary or speedless fix just outside the radius can still overlap
+      // the confirmed IMU arrival. Do not carry that visit to a distant fix.
       const overlapsStoppedVisit =
         !within &&
         arrived &&
         visit?.source === 'imu' &&
-        speed != null &&
-        speed <= MAX_STOP_SPEED_MPS &&
+        (speed == null || speed <= MAX_STOP_SPEED_MPS) &&
         accuracy != null &&
         Number.isFinite(accuracy) &&
         accuracy > 0 &&
@@ -207,13 +208,19 @@ export const useRefreshStation = (): void => {
         if (!Number.isFinite(age) || age < 0 || age > LOCATION_TIME_INTERVAL)
           return true;
         const distance = getDistance(point, center);
-        const previous = outsideFix.current;
+        const visitKey = visit
+          ? `${visit.source}:${visit.station.groupId ?? visit.station.id ?? ''}:${visit.timestamp}`
+          : `gps:${nearestStation.id ?? ''}:${lastArrivedTimeRef.current}`;
+        const previous =
+          outsideFix.current?.visitKey === visitKey ? outsideFix.current : null;
         if (
           !previous ||
           location.timestamp <= previous.timestamp ||
           distance <= previous.distance
         )
-          return { outside: { timestamp: location.timestamp, distance } };
+          return {
+            outside: { visitKey, timestamp: location.timestamp, distance },
+          };
         return false;
       }
     }
@@ -401,6 +408,7 @@ export const useRefreshStation = (): void => {
     if (typeof arrival === 'object' && arrival.outside) {
       if (
         !outsideFix.current ||
+        outsideFix.current.visitKey !== arrival.outside.visitKey ||
         arrival.outside.timestamp > outsideFix.current.timestamp
       )
         outsideFix.current = arrival.outside;
