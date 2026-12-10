@@ -99,15 +99,15 @@ const recordSensorScore = (entry: Parameters<typeof recordStopScore>[1]) =>
 const observeDeparture = (
   sensorMs: number,
   gpsTimeMs?: number,
-  accelerationStartMs?: number
+  departureStartMs?: number
 ) => {
   const now = Date.now();
   const leadMs = gpsTimeMs == null ? 0 : Math.max(0, now - gpsTimeMs);
   return {
-    // Count the measured acceleration interval on the sensor clock. Location
-    // freshness still uses the time the departure was confirmed.
+    // Count the measured acceleration or running-vibration interval on the
+    // sensor clock. Location freshness still uses the time the departure was confirmed.
     sensorMs:
-      gpsTimeMs == null ? (accelerationStartMs ?? sensorMs) : sensorMs - leadMs,
+      gpsTimeMs == null ? (departureStartMs ?? sensorMs) : sensorMs - leadMs,
     observedAtMs: now - leadMs,
     clockMs: monotonicNow() - leadMs,
   };
@@ -604,7 +604,7 @@ export const DevImuArrival = () => {
             firstDeparture: observeDeparture(
               timeMs,
               undefined,
-              observation?.accelerationStartMs
+              observation?.accelerationStartMs ?? observation?.vibrationStartMs
             ),
             heldAtTarget: false,
             telemetryStop: {},
@@ -629,7 +629,7 @@ export const DevImuArrival = () => {
         ride.firstDeparture ??= observeDeparture(
           timeMs,
           movingDeparture()?.observedAtMs,
-          observation?.accelerationStartMs
+          observation?.accelerationStartMs ?? observation?.vibrationStartMs
         );
         ride.correction = store.get(manualStationCorrectionAtom);
         showDeparture();

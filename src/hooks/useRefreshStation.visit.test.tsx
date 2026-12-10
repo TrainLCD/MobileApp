@@ -70,7 +70,7 @@ function setup(
   const tick = (ms: number) => act(() => jest.advanceTimersByTime(ms));
   const fix = (
     latitude: number,
-    speed: number,
+    speed: number | null,
     timestamp = Date.now(),
     accuracy = 8
   ) =>
@@ -138,6 +138,30 @@ it('retains an IMU arrival on the first stationary fix outside the radius, then 
   tick(3000);
   header('CURRENT', b);
   fix(0.048, 10);
+  tick(3000);
+  header('NEXT', c);
+});
+
+it.each([null, -1] as const)(
+  'retains an IMU arrival on the first speedless (%s) fix overlapping the radius and departs on a receding second fix',
+  (speed) => {
+    const { b, c, fix, tick, header } = setup('imu');
+    tick(16000);
+    // ~208 m from b with 8 m accuracy overlaps the 200 m radius + accuracy.
+    fix(0.04187, speed, Date.now(), 8);
+    tick(3000);
+    header('CURRENT', b);
+    // A second speedless fix receding further confirms departure.
+    fix(0.0419, speed, Date.now(), 8);
+    tick(3000);
+    header('NEXT', c);
+  }
+);
+
+it('departs immediately on a distant speedless fix that does not overlap the IMU arrival radius', () => {
+  const { c, fix, tick, header } = setup('imu');
+  tick(16000);
+  fix(0.048, null, Date.now(), 8);
   tick(3000);
   header('NEXT', c);
 });
