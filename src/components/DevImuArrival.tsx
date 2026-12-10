@@ -7,7 +7,7 @@ import {
   useAtomValue,
   useStore,
 } from 'jotai';
-import { useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { AppState, Platform } from 'react-native';
 import { type Station, TransportType } from '~/@types/graphql';
 import { useEstimateArrivalTimesRoute } from '~/hooks/useEstimateArrivalTimesRoute';
@@ -15,6 +15,8 @@ import { useIsAppActive } from '~/hooks/useIsAppActive';
 import { useNextStation } from '~/hooks/useNextStation';
 import {
   acquireBackgroundMotion,
+  acquireBackgroundSensor,
+  getAndroidRideMagnetometer,
   getAndroidRideMotion,
 } from '~/lib/androidRideMotion';
 import {
@@ -121,8 +123,28 @@ export const EnabledImuArrival = () => {
   );
 };
 
+const getImuEtaApproachDelayMs = (
+  departure: ExtractAtomValue<typeof activeImuDepartureAtom>,
+  nowClockMs = monotonicNow()
+): number | null => {
+  const etaSeconds = departure?.leg.etaSeconds;
+  if (
+    departure?.etaDeparture == null ||
+    departure.etaApproaching ||
+    departure.ambiguousStopAt != null ||
+    departure.unresolvedRestart != null ||
+    etaSeconds == null
+  )
+    return null;
+  const leadMs = approachLeadMinutes(etaSeconds / 60) * 60_000;
+  return (
+    departure.etaDeparture.clockMs + etaSeconds * 1000 - leadMs - nowClockMs
+  );
+};
+
 export const DevImuArrival = () => {
   const nativeMotion = useMemo(getAndroidRideMotion, []);
+  const nativeMagnetometer = useMemo(getAndroidRideMagnetometer, []);
   const supportsBackground =
     Platform.OS === 'ios' || !!nativeMotion?.setRideBackgroundEnabled;
   const store = useStore();
@@ -149,20 +171,8 @@ export const DevImuArrival = () => {
         store.set(clearImuDepartureAtom, departure.leg);
       return;
     }
-    const etaSeconds = departure?.leg.etaSeconds;
-    if (
-      departure?.etaDeparture == null ||
-      departure.etaApproaching ||
-      departure.unresolvedRestart != null ||
-      etaSeconds == null
-    )
-      return;
-    const leadMs = approachLeadMinutes(etaSeconds / 60) * 60_000;
-    const delay =
-      departure.etaDeparture.clockMs +
-      etaSeconds * 1000 -
-      leadMs -
-      monotonicNow();
+    const delay = getImuEtaApproachDelayMs(departure);
+    if (!departure || delay == null) return;
     const approach = () => store.set(markImuEtaApproachAtom, departure);
     if (delay <= 0) {
       approach();
@@ -231,6 +241,57 @@ export const DevImuArrival = () => {
   }, [enabled, recording, tracking, nativeMotion]);
 
   useEffect(() => {
+    if (enabled && !recording && tracking && magneticGuidance)
+      return acquireBackgroundSensor(nativeMagnetometer);
+  }, [enabled, recording, tracking, magneticGuidance, nativeMagnetometer]);
+
+  // Keep native DeviceMotion and Magnetometer subscriptions alive across leg
+  // changes and route refreshes to avoid iOS CMMotionManager / Android sensor
+  // restart gaps (>500 ms) during a continuous ride.
+  const nativeSensor = useRef<{
+    motionModule: Awaited<ReturnType<typeof loadImuShadowSensor>> | null;
+    motionSub: { remove(): void } | null;
+    fieldSub: { remove(): void } | null;
+    fieldStarting: boolean;
+    fieldHandler: ((timeMs: number, magnitude: number) => void) | null;
+    fieldGeneration: number;
+  }>({
+    motionModule: null,
+    motionSub: null,
+    fieldSub: null,
+    fieldStarting: false,
+    fieldHandler: null,
+    fieldGeneration: 0,
+  });
+
+  const stopFieldSensor = useCallback(() => {
+    const s = nativeSensor.current;
+    s.fieldGeneration += 1;
+    s.fieldStarting = false;
+    s.fieldHandler = null;
+    s.fieldSub?.remove();
+    s.fieldSub = null;
+  }, []);
+
+  const stopNativeSensors = useCallback(() => {
+    const s = nativeSensor.current;
+    s.motionModule = null;
+    s.motionSub?.remove();
+    s.motionSub = null;
+    stopFieldSensor();
+  }, [stopFieldSensor]);
+
+  useEffect(() => {
+    if (!enabled || recording) stopNativeSensors();
+  }, [enabled, recording, stopNativeSensors]);
+
+  useEffect(() => {
+    if (!magneticGuidance) stopFieldSensor();
+  }, [magneticGuidance, stopFieldSensor]);
+
+  useEffect(() => stopNativeSensors, [stopNativeSensors]);
+
+  useEffect(() => {
     if (
       !enabled ||
       !origin ||
@@ -239,8 +300,10 @@ export const DevImuArrival = () => {
       !direction ||
       appTarget.id == null ||
       origin.id == null
-    )
+    ) {
+      stopNativeSensors();
       return;
+    }
     let target = appTarget;
     let leg: Leg | undefined;
     let etaRoute: ImuLegContext['etaRoute'];
@@ -251,14 +314,20 @@ export const DevImuArrival = () => {
         travelsInStoredOrder
       );
       const startIndex = service.observedOriginIndex(origin, originObservedAt);
-      if (startIndex == null) return;
+      if (startIndex == null) {
+        stopNativeSensors();
+        return;
+      }
       const segment = buildLeg(
         route.stops,
         startIndex,
         getTrackDistance,
         service
       );
-      if (!segment) return;
+      if (!segment) {
+        stopNativeSensors();
+        return;
+      }
       leg = segment.leg;
       target = service.stationAt(segment.nextIndex) ?? appTarget;
       etaRoute = {
@@ -283,8 +352,10 @@ export const DevImuArrival = () => {
     if (
       !leg ||
       (leg.toId !== appTarget.id && !leg.toAliases?.includes(appTarget.id))
-    )
+    ) {
+      stopNativeSensors();
       return;
+    }
 
     const context = { origin, target, stations, direction, bound, etaRoute };
     const saved = session.current;
@@ -678,15 +749,200 @@ export const DevImuArrival = () => {
 
     let disposed = false;
     let started = false;
-    let fieldSubscription: { remove(): void } | null = null;
-    let subscription: { remove(): void } | undefined;
+    const ensureFieldSubscription = () => {
+      if (!magneticGuidance) return;
+      const sensors = nativeSensor.current;
+      sensors.fieldHandler = (timeMs, magnitude) => {
+        if (!disposed && session.current === ride)
+          ride.trial?.addField(timeMs, magnitude);
+      };
+      if (sensors.fieldSub || sensors.fieldStarting) return;
+      const generation = sensors.fieldGeneration;
+      sensors.fieldStarting = true;
+      const stillValid = () =>
+        nativeSensor.current.fieldGeneration === generation;
+      void subscribeImuTrialField((timeMs, magnitude) => {
+        if (stillValid())
+          nativeSensor.current.fieldHandler?.(timeMs, magnitude);
+      }, stillValid)
+        .then((sub) => {
+          if (stillValid()) {
+            nativeSensor.current.fieldSub = sub;
+          } else {
+            sub?.remove();
+          }
+        })
+        .catch(() => {
+          /* Continue with motion data alone. */
+        })
+        .finally(() => {
+          if (nativeSensor.current.fieldGeneration === generation) {
+            nativeSensor.current.fieldStarting = false;
+          }
+        });
+    };
+    const bindLeg = (
+      sensor: Awaited<ReturnType<typeof loadImuShadowSensor>>
+    ) => {
+      const midLeg = !store.get(arrivedAtom) && ride.timeMs == null;
+      if (midLeg && (!matchesVisit() || !movingDeparture())) {
+        return false;
+      }
+      // Mid-leg observations cannot reconstruct distance traveled before subscribing.
+      if (midLeg) ride.distanceInterrupted = true;
+      const previousEstimator = ride.distanceEstimator;
+      // A refreshed station list can resubscribe mid-leg. Integrate from the
+      // same departure while the distance and timetable inputs still agree.
+      if (
+        !ride.distanceInterrupted &&
+        leg.distanceM &&
+        (ride.distanceEstimator?.leg.distanceM !== leg.distanceM ||
+          ride.distanceEstimator.leg.etaSeconds !== leg.etaSeconds ||
+          ride.distanceEstimator.leg.fromId !== leg.fromId ||
+          ride.distanceEstimator.leg.toId !== leg.toId)
+      ) {
+        ride.distanceEstimator = new ImuShadowEstimator(leg);
+      } else if (!leg.distanceM || ride.distanceInterrupted) {
+        ride.distanceEstimator = null;
+      }
+      const { ImuStopTrial: Trial } =
+        require('~/lib/imuStopTrial') as typeof import('~/lib/imuStopTrial');
+      ride.trial ??= new Trial();
+      ensureFieldSubscription();
+      const previousSub = nativeSensor.current.motionSub;
+      if (!previousSub) sensor.setUpdateInterval(100);
+      // Add the replacement listener before removing the previous one so Expo's
+      // native EventEmitter never drops to 0 listeners (avoiding stopObserving /
+      // startObserving hardware restarts between stations or route refreshes).
+      const nextSub = sensor.addListener((data) => {
+        if (
+          disposed ||
+          session.current !== ride ||
+          (AppState.currentState !== 'active' &&
+            !(supportsBackground && store.get(backgroundLocationTrackingAtom)))
+        )
+          return;
+        const sample = readMotionSample(data);
+        // Android may deliver individual sensors before the first complete sample.
+        // The estimator checks the elapsed native time between complete samples.
+        if (
+          !sample ||
+          sample.rotationDegPerSecond == null ||
+          (ride.timeMs != null && sample.timeMs <= ride.timeMs)
+        )
+          return;
+        // The validated departure fix may age while the native sensors start.
+        if (midLeg && ride.timeMs == null && !store.get(arrivedAtom)) {
+          // A refreshed route can reach the store before React replaces its
+          // listener. Leave the first sample to the matching subscription.
+          if (!matchesVisit()) return;
+          const anchor = movingDeparture();
+          if (!anchor) return;
+          ride.trial?.startFromMovingFix(sample.timeMs);
+          ride.firstDeparture = observeDeparture(
+            sample.timeMs,
+            anchor.observedAtMs
+          );
+          ride.phase = 'running';
+          const speed = freshRailSpeed(store.get(locationAtom), Date.now());
+          ride.awaitingMovingSpeed =
+            !store.get(activeImuDepartureAtom) &&
+            speed != null &&
+            speed <= MAX_STOP_SPEED_MPS;
+          showDeparture();
+        }
+        if (ride.timeMs == null) ride.pendingMovingAnchor = null;
+        if (
+          ride.timeMs != null &&
+          sample.timeMs - ride.timeMs > MAX_GAP_SECONDS * 1000
+        ) {
+          // Distance integration needs uninterrupted motion.
+          ride.distanceEstimator = null;
+          ride.distanceInterrupted = true;
+          // The stop classifier rejects feature windows spanning the gap itself.
+          // Keep its confirmed departure so the next stop needs no second acceleration.
+          if (
+            ride.phase !== 'running' ||
+            !(ride.awaitingHandoffSample || AppState.currentState !== 'active')
+          ) {
+            ride.trial = new Trial();
+            ride.phase = 'waiting';
+            ride.comparisonStop = undefined;
+            record('gap-reset', sample.timeMs);
+            ride.pendingStopArrival = false;
+            ride.firstDeparture = null;
+          }
+        }
+        if (ride.trial) ride.trial.guidanceLeg = leg;
+        ride.awaitingHandoffSample = false;
+        ride.timeMs = sample.timeMs;
+        const decision = ride.trial?.step(
+          sample,
+          magneticGuidance,
+          recordSensorScore,
+          store.get(ridePressureAssistAtom)
+        );
+        observation = decision ?? null;
+        if (decision)
+          applyPhase(
+            decision.assistedPhase ?? decision.guardedRestart,
+            decision.timeMs
+          );
+        if (
+          session.current === ride &&
+          ride.distanceEstimator?.step(sample, performance.now())
+            .arrivalCandidate &&
+          applyArrival(sample.timeMs, true)
+        )
+          session.current = null;
+        // React Native Android pauses Choreographer-driven JS timers while backgrounded.
+        // Drive the ETA approach deadline from incoming sensor samples as well.
+        if (shadowEnabled && session.current === ride) {
+          const activeDeparture = store.get(activeImuDepartureAtom);
+          const delay = getImuEtaApproachDelayMs(activeDeparture);
+          if (activeDeparture && delay != null && delay <= 0) {
+            store.set(markImuEtaApproachAtom, activeDeparture);
+          }
+        }
+      });
+      nativeSensor.current.motionModule = sensor;
+      nativeSensor.current.motionSub = nextSub;
+      previousSub?.remove();
+      recordStopScore('sensor', {
+        kind: 'subscription',
+        previousSensorMs: ride.timeMs,
+        stationListChanged:
+          lastSubscribedStations.current === null
+            ? null
+            : stations !== lastSubscribedStations.current,
+        distanceEstimator: ride.distanceInterrupted
+          ? 'interrupted'
+          : !ride.distanceEstimator
+            ? 'no-distance'
+            : ride.distanceEstimator === previousEstimator
+              ? 'retained'
+              : 'new',
+      });
+      lastSubscribedStations.current = stations;
+      return true;
+    };
     const start = async () => {
       if (started) return;
       if (!store.get(arrivedAtom) && ride.timeMs == null) {
         ride.pendingMovingAnchor = movingDeparture();
-        if (!ride.pendingMovingAnchor) return;
+        if (!ride.pendingMovingAnchor) {
+          stopNativeSensors();
+          return;
+        }
       }
       started = true;
+      if (nativeSensor.current.motionSub && nativeSensor.current.motionModule) {
+        if (!bindLeg(nativeSensor.current.motionModule)) {
+          started = false;
+          stopNativeSensors();
+        }
+        return;
+      }
       try {
         const sensor = await loadImuShadowSensor();
         if (disposed) return;
@@ -720,147 +976,10 @@ export const DevImuArrival = () => {
             return;
           }
         }
-        const midLeg = !store.get(arrivedAtom) && ride.timeMs == null;
-        if (midLeg && (!matchesVisit() || !movingDeparture())) {
+        if (!bindLeg(sensor)) {
           started = false;
           return;
         }
-        // Mid-leg observations cannot reconstruct distance traveled before subscribing.
-        if (midLeg) ride.distanceInterrupted = true;
-        const previousEstimator = ride.distanceEstimator;
-        // A refreshed station list can resubscribe mid-leg. Integrate from the
-        // same departure while the distance and timetable inputs still agree.
-        if (
-          !ride.distanceInterrupted &&
-          leg.distanceM &&
-          (ride.distanceEstimator?.leg.distanceM !== leg.distanceM ||
-            ride.distanceEstimator.leg.etaSeconds !== leg.etaSeconds ||
-            ride.distanceEstimator.leg.fromId !== leg.fromId ||
-            ride.distanceEstimator.leg.toId !== leg.toId)
-        ) {
-          ride.distanceEstimator = new ImuShadowEstimator(leg);
-        } else if (!leg.distanceM || ride.distanceInterrupted) {
-          ride.distanceEstimator = null;
-        }
-        const { ImuStopTrial: Trial } =
-          require('~/lib/imuStopTrial') as typeof import('~/lib/imuStopTrial');
-        ride.trial ??= new Trial();
-        if (magneticGuidance) {
-          const active = () => !disposed && session.current === ride;
-          void subscribeImuTrialField((timeMs, magnitude) => {
-            if (active()) ride.trial?.addField(timeMs, magnitude);
-          }, active)
-            .then((subscription) => {
-              if (active()) fieldSubscription = subscription;
-              else subscription?.remove();
-            })
-            .catch(() => {
-              /* Continue with motion data alone. */
-            });
-        }
-        sensor.setUpdateInterval(100);
-        subscription = sensor.addListener((data) => {
-          if (
-            disposed ||
-            session.current !== ride ||
-            (AppState.currentState !== 'active' &&
-              !(
-                supportsBackground && store.get(backgroundLocationTrackingAtom)
-              ))
-          )
-            return;
-          const sample = readMotionSample(data);
-          // Android may deliver individual sensors before the first complete sample.
-          // The estimator checks the elapsed native time between complete samples.
-          if (
-            !sample ||
-            sample.rotationDegPerSecond == null ||
-            (ride.timeMs != null && sample.timeMs <= ride.timeMs)
-          )
-            return;
-          // The validated departure fix may age while the native sensors start.
-          if (midLeg && ride.timeMs == null && !store.get(arrivedAtom)) {
-            // A refreshed route can reach the store before React replaces its
-            // listener. Leave the first sample to the matching subscription.
-            if (!matchesVisit()) return;
-            const anchor = movingDeparture();
-            if (!anchor) return;
-            ride.trial?.startFromMovingFix(sample.timeMs);
-            ride.firstDeparture = observeDeparture(
-              sample.timeMs,
-              anchor.observedAtMs
-            );
-            ride.phase = 'running';
-            const speed = freshRailSpeed(store.get(locationAtom), Date.now());
-            ride.awaitingMovingSpeed =
-              !store.get(activeImuDepartureAtom) &&
-              speed != null &&
-              speed <= MAX_STOP_SPEED_MPS;
-            showDeparture();
-          }
-          if (ride.timeMs == null) ride.pendingMovingAnchor = null;
-          if (
-            ride.timeMs != null &&
-            sample.timeMs - ride.timeMs > MAX_GAP_SECONDS * 1000
-          ) {
-            // Distance integration needs uninterrupted motion.
-            ride.distanceEstimator = null;
-            ride.distanceInterrupted = true;
-            // The stop classifier rejects feature windows spanning the gap itself.
-            // Keep its confirmed departure so the next stop needs no second acceleration.
-            if (
-              ride.phase !== 'running' ||
-              !(
-                ride.awaitingHandoffSample || AppState.currentState !== 'active'
-              )
-            ) {
-              ride.trial = new Trial();
-              ride.phase = 'waiting';
-              ride.comparisonStop = undefined;
-              record('gap-reset', sample.timeMs);
-              ride.pendingStopArrival = false;
-              ride.firstDeparture = null;
-            }
-          }
-          if (ride.trial) ride.trial.guidanceLeg = leg;
-          ride.awaitingHandoffSample = false;
-          ride.timeMs = sample.timeMs;
-          const decision = ride.trial?.step(
-            sample,
-            magneticGuidance,
-            recordSensorScore,
-            store.get(ridePressureAssistAtom)
-          );
-          observation = decision ?? null;
-          if (decision)
-            applyPhase(
-              decision.assistedPhase ?? decision.guardedRestart,
-              decision.timeMs
-            );
-          if (
-            session.current === ride &&
-            ride.distanceEstimator?.step(sample, performance.now())
-              .arrivalCandidate &&
-            applyArrival(sample.timeMs, true)
-          )
-            session.current = null;
-        });
-        recordStopScore('sensor', {
-          kind: 'subscription',
-          previousSensorMs: ride.timeMs,
-          stationListChanged:
-            lastSubscribedStations.current === null
-              ? null
-              : stations !== lastSubscribedStations.current,
-          distanceEstimator: ride.distanceInterrupted
-            ? 'interrupted'
-            : !ride.distanceEstimator
-              ? 'no-distance'
-              : ride.distanceEstimator === previousEstimator
-                ? 'retained'
-                : 'new',
-        });
-        lastSubscribedStations.current = stations;
       } catch {
         // Native motion can be unavailable on an existing JS-only build.
       }
@@ -889,8 +1008,6 @@ export const DevImuArrival = () => {
       unsubscribe();
       unsubscribeAnchor();
       unsubscribeSpeed();
-      fieldSubscription?.remove();
-      subscription?.remove();
     };
   }, [
     enabled,
@@ -909,6 +1026,7 @@ export const DevImuArrival = () => {
     supportsBackground,
     correction,
     tracking,
+    stopNativeSensors,
   ]);
   return null;
 };

@@ -1,12 +1,16 @@
 import { useIsFocused } from '@react-navigation/native';
 import { atom, useAtomValue, useStore } from 'jotai';
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
 import {
   EXPERIMENTAL_TELEMETRY_ENDPOINT_URL,
   EXPERIMENTAL_TELEMETRY_TOKEN,
 } from 'react-native-dotenv';
 import { TELEMETRY_THROTTLE_MS } from '~/constants/telemetry';
 import { useIsAppActive } from '~/hooks/useIsAppActive';
+import {
+  acquireBackgroundSensor,
+  getAndroidRideBarometer,
+} from '~/lib/androidRideMotion';
 import { BarometerWindow } from '~/lib/barometerWindow';
 import {
   barometerObservationAtom,
@@ -18,6 +22,7 @@ import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import { stationAtom } from '~/store/atoms/station';
 import { telemetryEnabledAtom } from '~/store/atoms/telemetry';
 import { sendInteraction } from '~/utils/interactionTelemetry';
+import { monotonicNow } from '~/utils/monotonicNow';
 
 // Allow a slow mobile request to finish while bounding the gap in observations.
 const SEND_TIMEOUT_MS = 30_000;
@@ -42,7 +47,11 @@ export function FxRideBarometer({
   const active = useIsAppActive();
   const tracking = useAtomValue(backgroundLocationTrackingAtom);
   const observe = useAtomValue(observeAtom);
+  const nativeBarometer = useMemo(getAndroidRideBarometer, []);
   const enabled = focused && (active || tracking) && observe;
+  useEffect(() => {
+    if (enabled && tracking) return acquireBackgroundSensor(nativeBarometer);
+  }, [enabled, tracking, nativeBarometer]);
   useEffect(() => {
     if (!enabled) return;
     const window = new BarometerWindow();
@@ -50,6 +59,7 @@ export function FxRideBarometer({
     let subscription: { remove(): void } | undefined;
     let lastSent = Number.NEGATIVE_INFINITY;
     let inFlight: AbortController | null = null;
+    let inFlightStartedAtMs: number | null = null;
     let deadline: ReturnType<typeof setTimeout> | undefined;
     const current = () =>
       store.get(barometerWindowAtom) === window && store.get(observeAtom);
@@ -62,6 +72,20 @@ export function FxRideBarometer({
         if (!current()) return;
         const timeMs = timestamp * 1000;
         window.add(timeMs, pressure);
+        // React Native Android pauses JS timers in the background; abort stalled
+        // underground requests when subsequent samples pass the timeout.
+        if (
+          inFlight &&
+          inFlightStartedAtMs != null &&
+          monotonicNow() - inFlightStartedAtMs >= SEND_TIMEOUT_MS
+        ) {
+          clearTimeout(deadline);
+          deadline = undefined;
+          const stalled = inFlight;
+          inFlight = null;
+          inFlightStartedAtMs = null;
+          stalled.abort();
+        }
         if (
           !baseUrl ||
           !token ||
@@ -76,9 +100,13 @@ export function FxRideBarometer({
         lastSent = timeMs;
         const controller = new AbortController();
         inFlight = controller;
+        inFlightStartedAtMs = monotonicNow();
         deadline = setTimeout(() => {
-          inFlight = null;
-          controller.abort();
+          if (inFlight === controller) {
+            inFlight = null;
+            inFlightStartedAtMs = null;
+            controller.abort();
+          }
         }, SEND_TIMEOUT_MS);
         void sendInteraction(
           baseUrl,
@@ -89,7 +117,9 @@ export function FxRideBarometer({
         ).finally(() => {
           if (inFlight === controller) {
             clearTimeout(deadline);
+            deadline = undefined;
             inFlight = null;
+            inFlightStartedAtMs = null;
           }
         });
       });

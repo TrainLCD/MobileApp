@@ -7,6 +7,9 @@ import { TransportType } from '~/@types/graphql';
 import { useIsAppActive } from '~/hooks/useIsAppActive';
 import {
   acquireBackgroundMotion,
+  acquireBackgroundSensor,
+  getAndroidRideBarometer,
+  getAndroidRideMagnetometer,
   getAndroidRideMotion,
 } from '~/lib/androidRideMotion';
 import { recordWaveform } from '~/lib/rideWaveform';
@@ -30,10 +33,20 @@ export function FxRideWaveform() {
   const tracking = useAtomValue(backgroundLocationTrackingAtom);
   const ride = useAtomValue(recordRailRideAtom);
   const nativeMotion = useMemo(getAndroidRideMotion, []);
+  const nativeMagnetometer = useMemo(getAndroidRideMagnetometer, []);
+  const nativeBarometer = useMemo(getAndroidRideBarometer, []);
   const enabled = ride && focused && (active || tracking);
   useEffect(() => {
-    if (enabled && tracking) return acquireBackgroundMotion(nativeMotion);
-  }, [enabled, tracking, nativeMotion]);
+    if (!enabled || !tracking) return;
+    const releaseMotion = acquireBackgroundMotion(nativeMotion);
+    const releaseMagnetometer = acquireBackgroundSensor(nativeMagnetometer);
+    const releaseBarometer = acquireBackgroundSensor(nativeBarometer);
+    return () => {
+      releaseMotion?.();
+      releaseMagnetometer?.();
+      releaseBarometer?.();
+    };
+  }, [enabled, tracking, nativeMotion, nativeMagnetometer, nativeBarometer]);
   useEffect(() => {
     if (!enabled) return;
     let closed = false;
