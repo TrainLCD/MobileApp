@@ -735,8 +735,15 @@ class GuidedStop extends ConfirmedStop {
     this.observedRun = false;
   }
 
-  canPressureConfirmStop(t: number, sustainedAccel: boolean) {
-    if (this.guidancePhase !== 'running' || sustainedAccel) return false;
+  canPressureConfirmStop(
+    t: number,
+    sustainedAccel: boolean,
+    veto: boolean | null
+  ) {
+    // Only assist when an active magnetic veto suppresses stop confirmation;
+    // do not bypass phone-rotation suppression or post-veto settling guards.
+    if (this.guidancePhase !== 'running' || sustainedAccel || veto !== true)
+      return false;
     if (this.hasSustainedPrimaryStopScore(t)) return true;
     return (
       this.guidanceHighScoreSince != null &&
@@ -1107,7 +1114,7 @@ export class ImuStopTrial {
     const candidatePressure =
       p != null &&
       (this.liveDetector.pressureEligible ||
-        this.liveDetector.canPressureConfirmStop(t, sustainedAccel))
+        this.liveDetector.canPressureConfirmStop(t, sustainedAccel, fieldVeto))
         ? pressureWindow?.evidence(t)
         : undefined;
     const pressureConfirmed = candidatePressure?.status === 'STABLE';

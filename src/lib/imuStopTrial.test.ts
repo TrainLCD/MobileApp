@@ -1113,3 +1113,119 @@ test('syncStopped retains the 24-second sensor buffer while resetting live phase
     primary.restore();
   }
 });
+
+test('does not let barometer stop confirmation bypass phone-rotation suppression after a vibration run', () => {
+  const primaryTrees = [[[0.3]]];
+  const primary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/stop-forest.json'
+    ),
+    'trees',
+    primaryTrees
+  );
+  const auxiliary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/brake-release-forest.json'
+    ),
+    'trees',
+    [[[0.15]]]
+  );
+  const { BarometerWindow } =
+    require('./barometerWindow') as typeof import('./barometerWindow');
+  const stableWindow = new BarometerWindow();
+  const trial = new ImuStopTrial();
+  let vibrationRunning = false;
+  let stoppedWhileRotating = false;
+  let guardedStop = false;
+  let assistedStopAfterRotation = false;
+  try {
+    // Seed 24 s buffer, then syncStopped so raw phase is 'stop'.
+    for (let i = 0; i <= 240; i++) {
+      const t = i * 100;
+      if (i % 10 === 0) stableWindow.add(t, 1020);
+      trial.addField(t, 50 + (i % 2) * 12);
+      trial.step(
+        {
+          timeMs: t,
+          acceleration: { x: 0, y: 0, z: 0 },
+          accelerationIncludingGravity: { x: 0, y: 0, z: 9.81 },
+          rotationDegPerSecond: 0,
+        },
+        true,
+        undefined,
+        stableWindow
+      );
+    }
+    trial.syncStopped(24_000);
+    // Confirm a vibration-only run (raw remains 'stop', guidancePhase becomes 'running').
+    for (let i = 241; i <= 380; i++) {
+      const t = i * 100;
+      if (i % 10 === 0) stableWindow.add(t, 1020);
+      trial.addField(t, 50 + (i % 2) * 12);
+      const obs = trial.step(
+        {
+          timeMs: t,
+          acceleration: { x: (i % 2 ? 1 : -1) * 0.2, y: 0, z: 0 },
+          accelerationIncludingGravity: {
+            x: (i % 2 ? 1 : -1) * 0.2,
+            y: 0,
+            z: 9.81,
+          },
+          rotationDegPerSecond: 0,
+        },
+        true,
+        undefined,
+        stableWindow
+      );
+      if (obs?.assistedPhase === 'running') vibrationRunning = true;
+    }
+    expect(vibrationRunning).toBe(true);
+    // Raise primary stop probability above 0.65 while rotating the phone (35 deg/s),
+    // which makes stableRotation false so both fieldVeto and quietField are false.
+    primaryTrees[0][0][0] = 0.75;
+    for (let i = 381; i <= 420; i++) {
+      const t = i * 100;
+      if (i % 10 === 0) stableWindow.add(t, 1020);
+      trial.addField(t, 50 + (i % 2) * 12);
+      const obs = trial.step(
+        {
+          timeMs: t,
+          acceleration: { x: 0, y: 0, z: 0 },
+          accelerationIncludingGravity: { x: 0, y: 0, z: 9.81 },
+          rotationDegPerSecond: 35,
+        },
+        true,
+        undefined,
+        stableWindow
+      );
+      if (obs?.assistedPhase === 'stop') stoppedWhileRotating = true;
+    }
+    expect(stoppedWhileRotating).toBe(false);
+    // Once rotation settles while magnetic variation persists (fieldVeto === true),
+    // STABLE barometer evidence should corroborate the magnetic-vetoed stop.
+    for (let i = 421; i <= 460; i++) {
+      const t = i * 100;
+      if (i % 10 === 0) stableWindow.add(t, 1020);
+      trial.addField(t, 50 + (i % 2) * 12);
+      const obs = trial.step(
+        {
+          timeMs: t,
+          acceleration: { x: 0, y: 0, z: 0 },
+          accelerationIncludingGravity: { x: 0, y: 0, z: 9.81 },
+          rotationDegPerSecond: 0,
+        },
+        true,
+        undefined,
+        stableWindow
+      );
+      if (obs?.guardedRestart === 'stop') guardedStop = true;
+      if (obs?.assistedPhase === 'stop' && obs.pressureReleaseConfirmed)
+        assistedStopAfterRotation = true;
+    }
+    expect(guardedStop).toBe(false);
+    expect(assistedStopAfterRotation).toBe(true);
+  } finally {
+    auxiliary.restore();
+    primary.restore();
+  }
+});

@@ -2479,6 +2479,9 @@ it('uses vibrationStartMs when checking whether a post-stop restart crossed the 
   const target = createStation(972, {
     line: { lineType: LineType.Subway, transportType: TransportType.Rail },
   });
+  const following = createStation(973, {
+    line: { lineType: LineType.Subway, transportType: TransportType.Rail },
+  });
   mockRoute = {
     stops: [
       {
@@ -2493,14 +2496,23 @@ it('uses vibrationStartMs when checking whether a post-stop restart crossed the 
         cumulativeMinutes: 2,
         departureCumulativeMinutes: 2.5,
       },
+      {
+        stationId: 973,
+        stopsHere: true,
+        cumulativeMinutes: 3.5,
+        departureCumulativeMinutes: 4,
+      },
     ],
   };
-  mockNextByOrigin = new Map([[971, target]]);
+  mockNextByOrigin = new Map([
+    [971, target],
+    [972, following],
+  ]);
   const store = createStore();
   store.set(imuShadowEnabledAtom, true);
-  store.set(stationsAtom, [origin, target]);
+  store.set(stationsAtom, [origin, target, following]);
   store.set(stationAtom, origin);
-  store.set(selectedBoundAtom, target);
+  store.set(selectedBoundAtom, following);
   store.set(selectedDirectionAtom, 'INBOUND');
   store.set(arrivedAtom, true);
   AppState.currentState = 'active';
@@ -2544,7 +2556,13 @@ it('uses vibrationStartMs when checking whether a post-stop restart crossed the 
       } as DeviceMotionMeasurement);
     };
     await act(async () => {
-      for (let t = 0; t <= 125_000; t += 500) send(t);
+      for (let t = 0; t <= 78_000; t += 500) send(t);
+    });
+    const active = store.get(activeImuDepartureAtom);
+    expect(active).not.toBeNull();
+    expect(active?.unresolvedRestart).toBeUndefined();
+    await act(async () => {
+      for (let t = 78_500; t <= 125_000; t += 500) send(t);
     });
     expect(store.get(stationAtom)).toBe(target);
     expect(store.get(displayArrivedAtom)).toBe(true);
