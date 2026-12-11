@@ -360,9 +360,14 @@ export const DevImuArrival = () => {
 
     const context = { origin, target, stations, direction, bound, etaRoute };
     const saved = session.current;
-    const ride =
-      saved &&
+    const sameRide =
+      !!saved &&
       saved.recording === recording &&
+      sameRouteStops(saved.stations, stations) &&
+      sameRouteStation(saved.bound, bound) &&
+      saved.direction === direction;
+    const canKeepRide =
+      sameRide &&
       !(
         saved.firstDeparture &&
         originObservedAt != null &&
@@ -370,36 +375,48 @@ export const DevImuArrival = () => {
       ) &&
       sameRouteStation(saved.station, origin) &&
       (saved.target == null || sameRouteStation(saved.target, target)) &&
-      sameRouteStops(saved.stations, stations) &&
-      sameRouteStation(saved.bound, bound) &&
-      saved.direction === direction &&
-      saved.correction === correction
-        ? saved
-        : {
-            recording,
-            requestedMotionPermission: false,
-            pendingMotionPermission: null,
-            awaitingHandoffSample: false,
-            backgroundedWhileRunning: false,
-            handoffHistory: undefined,
-            trial: null,
-            station: origin,
-            target,
-            stations,
-            bound,
-            direction,
-            correction,
-            timeMs: null,
-            pendingMovingAnchor: null,
-            awaitingMovingSpeed: false,
-            phase: 'waiting' as StopTrialPhase,
-            firstDeparture: null,
-            heldAtTarget: false,
-            telemetryStop: {},
-            pendingStopArrival: false,
-            distanceInterrupted: false,
-            distanceEstimator: null,
-          };
+      saved.correction === correction;
+    const carryTrial =
+      !canKeepRide &&
+      sameRide &&
+      !recording &&
+      store.get(arrivedAtom) &&
+      saved.trial != null &&
+      saved.timeMs != null
+        ? saved.trial
+        : null;
+    if (carryTrial && saved?.timeMs != null) {
+      // Keep the 24-second motion history across GPS arrivals and manual
+      // station corrections while arming the restart guard for the new stop.
+      carryTrial.syncStopped(saved.timeMs);
+    }
+    const ride = canKeepRide
+      ? saved
+      : {
+          recording,
+          requestedMotionPermission: false,
+          pendingMotionPermission: null,
+          awaitingHandoffSample: false,
+          backgroundedWhileRunning: false,
+          handoffHistory: undefined,
+          trial: carryTrial,
+          station: origin,
+          target,
+          stations,
+          bound,
+          direction,
+          correction,
+          timeMs: carryTrial ? (saved?.timeMs ?? null) : null,
+          pendingMovingAnchor: null,
+          awaitingMovingSpeed: false,
+          phase: (carryTrial ? 'stop' : 'waiting') as StopTrialPhase,
+          firstDeparture: null,
+          heldAtTarget: false,
+          telemetryStop: {},
+          pendingStopArrival: false,
+          distanceInterrupted: false,
+          distanceEstimator: null,
+        };
     if (saved && saved !== ride && displayedLeg.current) {
       store.set(resetImuSensorDepartureAtom, displayedLeg.current);
       if (store.get(activeImuDepartureAtom)?.leg !== displayedLeg.current)
@@ -629,7 +646,12 @@ export const DevImuArrival = () => {
           ride.firstDeparture &&
           leg.etaSeconds != null
         ) {
-          const elapsed = (timeMs - ride.firstDeparture.sensorMs) / 1000;
+          const restartSensorMs =
+            observation?.accelerationStartMs ??
+            observation?.vibrationStartMs ??
+            timeMs;
+          const elapsed =
+            (restartSensorMs - ride.firstDeparture.sensorMs) / 1000;
           if (hasReachedImuArrivalTime(leg.etaSeconds, elapsed))
             store.set(recordUnresolvedImuRestartAtom, elapsed);
         }
@@ -716,6 +738,7 @@ export const DevImuArrival = () => {
     if (recording) {
       store.set(recordedGuidanceLegAtom, leg);
       const applyRecordedPhase = () => {
+        if (!ride.recording || session.current !== ride) return;
         const change = store.get(recordedRidePhaseAtom);
         const handoff = store.get(backgroundTrialHandoffAtom);
         if (
@@ -748,9 +771,17 @@ export const DevImuArrival = () => {
       };
       if (!saved || ride === saved || saved.recording !== recording)
         applyRecordedPhase();
-      const unsubscribe = store.sub(recordedRidePhaseAtom, applyRecordedPhase);
+      const unsubscribePhase = store.sub(
+        recordedRidePhaseAtom,
+        applyRecordedPhase
+      );
+      const unsubscribeHandoff = store.sub(
+        backgroundTrialHandoffAtom,
+        applyRecordedPhase
+      );
       return () => {
-        unsubscribe();
+        unsubscribePhase();
+        unsubscribeHandoff();
         if (store.get(recordedGuidanceLegAtom) === leg)
           store.set(recordedGuidanceLegAtom, undefined);
       };
@@ -871,8 +902,8 @@ export const DevImuArrival = () => {
           // The stop classifier rejects feature windows spanning the gap itself.
           // Keep its confirmed departure so the next stop needs no second acceleration.
           if (
-            ride.phase !== 'running' ||
-            !(ride.awaitingHandoffSample || AppState.currentState !== 'active')
+            !ride.awaitingHandoffSample &&
+            (ride.phase !== 'running' || AppState.currentState === 'active')
           ) {
             ride.trial = new Trial();
             ride.phase = 'waiting';
@@ -885,6 +916,7 @@ export const DevImuArrival = () => {
         if (ride.trial) ride.trial.guidanceLeg = leg;
         ride.awaitingHandoffSample = false;
         ride.timeMs = sample.timeMs;
+        store.get(barometerWindowAtom)?.observeClock(sample.timeMs);
         const decision = ride.trial?.step(
           sample,
           magneticGuidance,

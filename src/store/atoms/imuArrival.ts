@@ -129,9 +129,8 @@ const classifyCoarseFix = (
     if (!Number.isFinite(distance)) return 'hold';
     if (distance > accuracy) continue;
     if (
-      etaRoute
-        ? etaRoute.service.matchesAt(station, etaRoute.targetIndex)
-        : sameStop(station, target)
+      sameStop(station, target) ||
+      etaRoute?.service.matchesAt(station, etaRoute.targetIndex)
     ) {
       targetDistance = Math.min(targetDistance, distance);
       continue;
