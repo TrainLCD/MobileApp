@@ -2272,3 +2272,305 @@ it('preserves a background-running leg across a >500 ms gap on the first sample 
     AppState.currentState = previous;
   }
 });
+
+it('preserves the ImuStopTrial buffer across a GPS arrival on the same route while retiring the old ETA', async () => {
+  const priorRoute = mockRoute;
+  const previous = AppState.currentState;
+  const s1 = createStation(951, {
+    line: { lineType: LineType.Subway, transportType: TransportType.Rail },
+  });
+  const s2 = createStation(952, {
+    line: { lineType: LineType.Subway, transportType: TransportType.Rail },
+  });
+  const s3 = createStation(953, {
+    line: { lineType: LineType.Subway, transportType: TransportType.Rail },
+  });
+  mockRoute = {
+    stops: [s1, s2, s3].map((s, i) => ({
+      stationId: s.id,
+      stopsHere: true,
+      cumulativeMinutes: i,
+      departureCumulativeMinutes: i + 0.5,
+    })),
+  };
+  mockNextByOrigin = new Map([
+    [951, s2],
+    [952, s3],
+  ]);
+  const store = createStore();
+  store.set(imuShadowEnabledAtom, true);
+  store.set(stationsAtom, [s1, s2, s3]);
+  store.set(stationAtom, s1);
+  store.set(selectedBoundAtom, s3);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  store.set(arrivedAtom, true);
+  AppState.currentState = 'active';
+  let phase: StopTrialPhase = 'waiting';
+  const stepSpy = jest
+    .spyOn(ImuStopTrial.prototype, 'step')
+    .mockImplementation((sample) => {
+      const prev = phase;
+      if (sample.timeMs === 1_000) phase = 'running';
+      if (sample.timeMs === 25_000) phase = 'running';
+      if (prev === phase && sample.timeMs !== 25_000) return null;
+      return {
+        timeMs: sample.timeMs,
+        baseline: 'waiting',
+        magnetic: 'waiting',
+        guardedRestart: phase,
+        stopProbability: 0.2,
+        magneticSd: null,
+        vetoEvidence: false,
+      };
+    });
+  const syncSpy = jest.spyOn(ImuStopTrial.prototype, 'syncStopped');
+  const view = render(
+    <Provider store={store}>
+      <EnabledImuArrival />
+    </Provider>
+  );
+  try {
+    await act(async () => {});
+    const send = (tMs: number) => {
+      const timestamp = tMs / 1000;
+      mockListener?.({
+        acceleration: { x: 0, y: 0, z: 0, timestamp },
+        accelerationIncludingGravity: { x: 0, y: 0, z: 9.81, timestamp },
+        rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp },
+      } as DeviceMotionMeasurement);
+    };
+    await act(async () => {
+      for (let t = 0; t <= 10_000; t += 100) send(t);
+    });
+    expect(store.get(imuEtaTargetAtom)).toBe(s2);
+    // GPS arrives at s2 before IMU stops.
+    await act(async () => {
+      store.set(stationState, (prev) => ({
+        ...prev,
+        station: s2,
+        arrived: true,
+      }));
+    });
+    expect(store.get(imuEtaTargetAtom)).toBeNull();
+    expect(syncSpy).toHaveBeenCalledWith(10_000);
+    await act(async () => {
+      phase = 'stop';
+      for (let t = 10_500; t <= 25_000; t += 500) send(t);
+    });
+    // The exact same ImuStopTrial instance continues without a 24 s reset.
+    expect(new Set(stepSpy.mock.instances).size).toBe(1);
+    expect(store.get(imuEtaTargetAtom)).toBe(s3);
+  } finally {
+    view.unmount();
+    stepSpy.mockRestore();
+    syncSpy.mockRestore();
+    mockNextByOrigin = null;
+    mockRoute = priorRoute;
+    AppState.currentState = previous;
+  }
+});
+
+it('completes foreground-ended trial handoff even before any recorded phase transition', async () => {
+  const previous = AppState.currentState;
+  const priorRoute = mockRoute;
+  const origin = createStation(961, {
+    line: { lineType: LineType.Subway, transportType: TransportType.Rail },
+  });
+  const target = createStation(962, {
+    line: { lineType: LineType.Subway, transportType: TransportType.Rail },
+  });
+  mockRoute = {
+    stops: [origin, target].map((s, i) => ({
+      stationId: s.id,
+      stopsHere: true,
+      cumulativeMinutes: i,
+      departureCumulativeMinutes: i,
+    })),
+  };
+  mockNextByOrigin = new Map([[961, target]]);
+  const store = createStore();
+  store.set(imuShadowEnabledAtom, true);
+  store.set(imuRecordingActiveAtom, true);
+  store.set(backgroundLocationTrackingAtom, true);
+  store.set(stationsAtom, [origin, target]);
+  store.set(stationAtom, origin);
+  store.set(selectedBoundAtom, target);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  store.set(arrivedAtom, true);
+  AppState.currentState = 'active';
+  const trial = new ImuStopTrial();
+  let phase: StopTrialPhase = 'waiting';
+  jest.spyOn(trial, 'lastMotionTimeMs', 'get').mockReturnValue(1_200);
+  const stepSpy = jest.spyOn(trial, 'step').mockImplementation((sample) => {
+    if (sample.timeMs === 5_000) phase = 'running';
+    return {
+      timeMs: sample.timeMs,
+      baseline: 'waiting',
+      magnetic: 'waiting',
+      guardedRestart: phase,
+      stopProbability: 0.2,
+      magneticSd: null,
+      vetoEvidence: false,
+    };
+  });
+  const captured: recordingStore.Recording = {
+    schemaVersion: 1,
+    mode: 'imu',
+    appVersion: null,
+    buildNumber: null,
+    platform: 'ios',
+    osVersion: '',
+    startedAtMs: 0,
+    endedAtMs: 1_200,
+    endReason: 'foreground-ended',
+    stops: [],
+    legs: [],
+    motion: [],
+    observations: [],
+    events: [],
+    battery: [],
+  };
+  const captureSpy = jest
+    .spyOn(recordingStore, 'getLastImuShadowRecording')
+    .mockReturnValue(captured);
+  const view = render(
+    <Provider store={store}>
+      <EnabledImuArrival />
+    </Provider>
+  );
+  try {
+    await act(async () => {});
+    // Foreground recording ends before recordedRidePhaseAtom ever became non-null.
+    await act(async () => {
+      AppState.currentState = 'background';
+      DeviceEventEmitter.emit('change', 'background');
+      store.set(backgroundTrialHandoffAtom, trial);
+      store.set(recordedRidePhaseAtom, null);
+      store.set(imuRecordingActiveAtom, false);
+      store.set(backgroundTrialHandoffAtom, null);
+    });
+    await act(async () => {
+      mockListener?.({
+        acceleration: { x: 0, y: 0, z: 0, timestamp: 5 },
+        accelerationIncludingGravity: { x: 0, y: 0, z: 9.81, timestamp: 5 },
+        rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp: 5 },
+      } as DeviceMotionMeasurement);
+    });
+    expect(stepSpy).toHaveBeenCalled();
+    expect(captured.handoffDecisions).toEqual(
+      expect.arrayContaining([expect.objectContaining({ phase: 'running' })])
+    );
+  } finally {
+    view.unmount();
+    captureSpy.mockRestore();
+    stepSpy.mockRestore();
+    mockNextByOrigin = null;
+    mockRoute = priorRoute;
+    AppState.currentState = previous;
+  }
+});
+
+it('uses vibrationStartMs when checking whether a post-stop restart crossed the arrival window', async () => {
+  const previous = AppState.currentState;
+  const priorRoute = mockRoute;
+  const origin = createStation(971, {
+    line: { lineType: LineType.Subway, transportType: TransportType.Rail },
+  });
+  const target = createStation(972, {
+    line: { lineType: LineType.Subway, transportType: TransportType.Rail },
+  });
+  const following = createStation(973, {
+    line: { lineType: LineType.Subway, transportType: TransportType.Rail },
+  });
+  mockRoute = {
+    stops: [
+      {
+        stationId: 971,
+        stopsHere: true,
+        cumulativeMinutes: 0,
+        departureCumulativeMinutes: 0,
+      },
+      {
+        stationId: 972,
+        stopsHere: true,
+        cumulativeMinutes: 2,
+        departureCumulativeMinutes: 2.5,
+      },
+      {
+        stationId: 973,
+        stopsHere: true,
+        cumulativeMinutes: 3.5,
+        departureCumulativeMinutes: 4,
+      },
+    ],
+  };
+  mockNextByOrigin = new Map([
+    [971, target],
+    [972, following],
+  ]);
+  const store = createStore();
+  store.set(imuShadowEnabledAtom, true);
+  store.set(stationsAtom, [origin, target, following]);
+  store.set(stationAtom, origin);
+  store.set(selectedBoundAtom, following);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  store.set(arrivedAtom, true);
+  AppState.currentState = 'active';
+  let phase: StopTrialPhase = 'waiting';
+  const stepSpy = jest
+    .spyOn(ImuStopTrial.prototype, 'step')
+    .mockImplementation((sample) => {
+      const prev = phase;
+      if (sample.timeMs === 1_000) phase = 'running';
+      // False mid-tunnel stop at 62 s (< 72 s = 60% of 120 s ETA).
+      if (sample.timeMs === 62_000) phase = 'stop';
+      // Vibration resumed at 66 s (< 72 s), confirmed 12 s later at 78 s (>= 72 s).
+      if (sample.timeMs === 78_000) phase = 'running';
+      // Real station stop at 125 s.
+      if (sample.timeMs === 125_000) phase = 'stop';
+      if (prev === phase && sample.timeMs !== 125_000) return null;
+      return {
+        timeMs: sample.timeMs,
+        ...(sample.timeMs === 78_000 && { vibrationStartMs: 66_000 }),
+        baseline: 'waiting',
+        magnetic: 'waiting',
+        guardedRestart: phase,
+        stopProbability: 0.8,
+        magneticSd: null,
+        vetoEvidence: false,
+      };
+    });
+  const view = render(
+    <Provider store={store}>
+      <EnabledImuArrival />
+    </Provider>
+  );
+  try {
+    await act(async () => {});
+    const send = (tMs: number) => {
+      const timestamp = tMs / 1000;
+      mockListener?.({
+        acceleration: { x: 0, y: 0, z: 0, timestamp },
+        accelerationIncludingGravity: { x: 0, y: 0, z: 9.81, timestamp },
+        rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp },
+      } as DeviceMotionMeasurement);
+    };
+    await act(async () => {
+      for (let t = 0; t <= 78_000; t += 500) send(t);
+    });
+    const active = store.get(activeImuDepartureAtom);
+    expect(active).not.toBeNull();
+    expect(active?.unresolvedRestart).toBeUndefined();
+    await act(async () => {
+      for (let t = 78_500; t <= 125_000; t += 500) send(t);
+    });
+    expect(store.get(stationAtom)).toBe(target);
+    expect(store.get(displayArrivedAtom)).toBe(true);
+  } finally {
+    view.unmount();
+    stepSpy.mockRestore();
+    mockNextByOrigin = null;
+    mockRoute = priorRoute;
+    AppState.currentState = previous;
+  }
+});

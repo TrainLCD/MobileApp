@@ -492,3 +492,83 @@ describe('underground platform fix releasing fresh-location hold', () => {
     }
   );
 });
+
+it('releases a coarse fix covering only the target stop even when stations includes an earlier visit alias of the same stop', () => {
+  const { store, ctx } = setup();
+  const line = { id: 99301, transportType: TransportType.Rail };
+  // Mimic Toei Oedo Line Tochomae: earlier visit id=9930100 and second visit id=9930101 share groupId=9930100.
+  const firstVisit = {
+    ...ctx.target,
+    id: 9930100,
+    groupId: 9930100,
+    name: '都庁前',
+    latitude: 35.6905,
+    longitude: 139.6928,
+    line,
+  } as Station;
+  Object.assign(ctx.origin, {
+    id: 9930128,
+    groupId: 9930128,
+    name: '新宿',
+    latitude: 35.6889,
+    longitude: 139.6989,
+    line,
+  });
+  Object.assign(ctx.target, {
+    id: 9930101,
+    groupId: 9930100,
+    name: '都庁前',
+    latitude: 35.6905,
+    longitude: 139.6928,
+    line,
+  });
+  ctx.stations = [firstVisit, ctx.origin, ctx.target];
+  store.set(stationsAtom, ctx.stations);
+  store.set(stationAtom, ctx.origin);
+  store.set(selectedBoundAtom, ctx.target);
+  store.set(arrivedAtom, true);
+  const stops = [
+    {
+      cumulativeMinutes: 0,
+      stationId: 9930100,
+      stationGroupId: 9930100,
+      stopsHere: true,
+    },
+    {
+      cumulativeMinutes: 30,
+      stationId: 9930128,
+      stationGroupId: 9930128,
+      stopsHere: true,
+    },
+    {
+      cumulativeMinutes: 32,
+      stationId: 9930101,
+      stationGroupId: 9930100,
+      stopsHere: true,
+    },
+  ];
+  const etaRoute = {
+    stops,
+    targetIndex: 2,
+    service: getTimetableService(stops, ctx.stations, true),
+  };
+  const departedAt = Date.now();
+  store.set(showImuDepartureAtom, {
+    ...ctx,
+    etaRoute,
+    etaDeparture: { observedAtMs: departedAt, clockMs: 0 },
+    leg: {
+      fromId: 9930128,
+      toId: 9930101,
+      etaSeconds: 120,
+      distanceM: 800,
+      missingPairs: [],
+    },
+  });
+  // Coarse fix covering Tochomae (both 9930100 and 9930101) but not Shinjuku (~570 m away).
+  store.set(locationAtom, {
+    timestamp: departedAt + 90_000,
+    coords: { latitude: 35.6905, longitude: 139.6928, accuracy: 300 },
+  } as LocationObject);
+  expect(store.get(holdingImuProgressAtom)).toBe(false);
+});

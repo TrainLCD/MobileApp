@@ -1,4 +1,8 @@
-import { ImuStopTrial, type StopScoreDiagnostic } from './imuStopTrial';
+import {
+  ImuStopTrial,
+  type StopScoreDiagnostic,
+  type StopTrialPhase,
+} from './imuStopTrial';
 
 const sample = (i: number) => {
   const x = i < 40 ? 0 : i < 60 ? 0.5 : Math.sin(i * 1.1) * 0.7;
@@ -928,3 +932,300 @@ test.each([
     expect(phase).toBe(expectedPhase);
   }
 );
+
+test('blocks premature stop confirmation during sustained unidirectional acceleration or braking', () => {
+  const primary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/stop-forest.json'
+    ),
+    'trees',
+    [[[0.8]]]
+  );
+  const trial = new ImuStopTrial();
+  const guardedPhases: StopTrialPhase[] = [];
+  let baselineStopped = false;
+  try {
+    let previous: StopTrialPhase = 'waiting';
+    for (let i = 0; i <= 320; i++) {
+      // Depart at 1–3.5 s, cruise until 22 s, then sustain 0.8 m/s² braking
+      // from 22–28 s before actually coming to rest at 28–32 s.
+      let x = 0;
+      if (i >= 10 && i < 35) x = 0.6;
+      else if (i >= 220 && i < 280) x = -0.8;
+      const result = trial.step(
+        {
+          timeMs: i * 100,
+          acceleration: { x, y: 0, z: 0 },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+          rotationDegPerSecond: 0,
+        },
+        false
+      );
+      if (result?.baseline === 'stop' && i < 280) baselineStopped = true;
+      if (result && result.guardedRestart !== previous) {
+        guardedPhases.push(result.guardedRestart);
+        // Must not stop while sustained -0.8 m/s² braking is still active.
+        if (result.guardedRestart === 'stop') {
+          expect(i).toBeGreaterThanOrEqual(280);
+        }
+        previous = result.guardedRestart;
+      }
+    }
+    expect(baselineStopped).toBe(true);
+    expect(guardedPhases).toEqual(['running', 'stop']);
+  } finally {
+    primary.restore();
+  }
+});
+
+test('corroborates a magnetic-vetoed primary stop with STABLE barometer evidence', () => {
+  const primary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/stop-forest.json'
+    ),
+    'trees',
+    [[[0.75]]]
+  );
+  const { BarometerWindow } =
+    require('./barometerWindow') as typeof import('./barometerWindow');
+  const stableWindow = new BarometerWindow();
+  const variableWindow = new BarometerWindow();
+  const trialStable = new ImuStopTrial();
+  const trialVariable = new ImuStopTrial();
+  let assistedStop = false;
+  let guardedStop = false;
+  let variableAssistedStop = false;
+  try {
+    for (let i = 0; i <= 290; i++) {
+      const t = i * 100;
+      const x = i >= 10 && i < 35 ? 0.6 : 0;
+      if (i % 10 === 0) {
+        stableWindow.add(t, 1020);
+        variableWindow.add(t, 1020 + i / 200);
+      }
+      // Persistent linear-motor magnetic variation even while stopped.
+      const field = 50 + (i % 2) * 12;
+      trialStable.addField(t, field);
+      trialVariable.addField(t, field);
+      const sample = {
+        timeMs: t,
+        acceleration: { x, y: 0, z: 0 },
+        accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+        rotationDegPerSecond: 0,
+      };
+      const rStable = trialStable.step(sample, true, undefined, stableWindow);
+      const rVar = trialVariable.step(sample, true, undefined, variableWindow);
+      if (rStable?.guardedRestart === 'stop') guardedStop = true;
+      if (rStable?.assistedPhase === 'stop' && rStable.pressureReleaseConfirmed)
+        assistedStop = true;
+      if (rVar?.assistedPhase === 'stop') variableAssistedStop = true;
+    }
+    expect(guardedStop).toBe(false);
+    expect(assistedStop).toBe(true);
+    expect(variableAssistedStop).toBe(false);
+  } finally {
+    primary.restore();
+  }
+});
+
+test('bridges brief phone rotation during magnetic-guided running vibration', () => {
+  const primary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/stop-forest.json'
+    ),
+    'trees',
+    [[[0.3]]]
+  );
+  const auxiliary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/brake-release-forest.json'
+    ),
+    'trees',
+    [[[0.35]]]
+  );
+  const trial = new ImuStopTrial();
+  let vibrationStartMs: number | undefined;
+  try {
+    for (let i = 0; i <= 390; i++) {
+      const t = i * 100;
+      trial.addField(t, 50 + (i % 2) * 15);
+      // 2 s phone turn mid-run (29–31 s) while magnetic variation and running vibration persist.
+      const rot = i >= 290 && i < 310 ? 35 : 0;
+      const result = trial.step(
+        {
+          timeMs: t,
+          acceleration: { x: (i % 2 ? 1 : -1) * 0.2, y: 0, z: 0 },
+          accelerationIncludingGravity: {
+            x: (i % 2 ? 1 : -1) * 0.2,
+            y: 0,
+            z: 9.81,
+          },
+          rotationDegPerSecond: rot,
+        },
+        true
+      );
+      if (result?.vibrationStartMs != null)
+        vibrationStartMs = result.vibrationStartMs;
+    }
+    expect(vibrationStartMs).toBe(24_000);
+  } finally {
+    auxiliary.restore();
+    primary.restore();
+  }
+});
+
+test('syncStopped retains the 24-second sensor buffer while resetting live phase to stop', () => {
+  const primary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/stop-forest.json'
+    ),
+    'trees',
+    [[[0.3]]]
+  );
+  const trial = new ImuStopTrial();
+  try {
+    for (let i = 0; i <= 250; i++) {
+      const x = i >= 10 && i < 35 ? 0.6 : 0;
+      trial.step({
+        timeMs: i * 100,
+        acceleration: { x, y: 0, z: 0 },
+        accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+        rotationDegPerSecond: 0,
+      });
+    }
+    trial.syncStopped(25_000);
+    // Immediate next score tick (within 1 s, not after a 24 s warmup) should emit a score in 'stop' phase.
+    let scoredInStop = false;
+    for (let i = 251; i <= 260; i++) {
+      const obs = trial.step({
+        timeMs: i * 100,
+        acceleration: { x: 0, y: 0, z: 0 },
+        accelerationIncludingGravity: { x: 0, y: 0, z: 9.81 },
+        rotationDegPerSecond: 0,
+      });
+      if (obs?.stopProbability != null) {
+        expect(obs.guardedRestart).toBe('stop');
+        scoredInStop = true;
+      }
+    }
+    expect(scoredInStop).toBe(true);
+  } finally {
+    primary.restore();
+  }
+});
+
+test('does not let barometer stop confirmation bypass phone-rotation suppression after a vibration run', () => {
+  const primaryTrees = [[[0.3]]];
+  const primary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/stop-forest.json'
+    ),
+    'trees',
+    primaryTrees
+  );
+  const auxiliary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/brake-release-forest.json'
+    ),
+    'trees',
+    [[[0.15]]]
+  );
+  const { BarometerWindow } =
+    require('./barometerWindow') as typeof import('./barometerWindow');
+  const stableWindow = new BarometerWindow();
+  const trial = new ImuStopTrial();
+  let vibrationRunning = false;
+  let stoppedWhileRotating = false;
+  let guardedStop = false;
+  let assistedStopAfterRotation = false;
+  try {
+    // Seed 24 s buffer, then syncStopped so raw phase is 'stop'.
+    for (let i = 0; i <= 240; i++) {
+      const t = i * 100;
+      if (i % 10 === 0) stableWindow.add(t, 1020);
+      trial.addField(t, 50 + (i % 2) * 12);
+      trial.step(
+        {
+          timeMs: t,
+          acceleration: { x: 0, y: 0, z: 0 },
+          accelerationIncludingGravity: { x: 0, y: 0, z: 9.81 },
+          rotationDegPerSecond: 0,
+        },
+        true,
+        undefined,
+        stableWindow
+      );
+    }
+    trial.syncStopped(24_000);
+    // Confirm a vibration-only run (raw remains 'stop', guidancePhase becomes 'running').
+    for (let i = 241; i <= 380; i++) {
+      const t = i * 100;
+      if (i % 10 === 0) stableWindow.add(t, 1020);
+      trial.addField(t, 50 + (i % 2) * 12);
+      const obs = trial.step(
+        {
+          timeMs: t,
+          acceleration: { x: (i % 2 ? 1 : -1) * 0.2, y: 0, z: 0 },
+          accelerationIncludingGravity: {
+            x: (i % 2 ? 1 : -1) * 0.2,
+            y: 0,
+            z: 9.81,
+          },
+          rotationDegPerSecond: 0,
+        },
+        true,
+        undefined,
+        stableWindow
+      );
+      if (obs?.assistedPhase === 'running') vibrationRunning = true;
+    }
+    expect(vibrationRunning).toBe(true);
+    // Raise primary stop probability above 0.65 while rotating the phone (35 deg/s),
+    // which makes stableRotation false so both fieldVeto and quietField are false.
+    primaryTrees[0][0][0] = 0.75;
+    for (let i = 381; i <= 420; i++) {
+      const t = i * 100;
+      if (i % 10 === 0) stableWindow.add(t, 1020);
+      trial.addField(t, 50 + (i % 2) * 12);
+      const obs = trial.step(
+        {
+          timeMs: t,
+          acceleration: { x: 0, y: 0, z: 0 },
+          accelerationIncludingGravity: { x: 0, y: 0, z: 9.81 },
+          rotationDegPerSecond: 35,
+        },
+        true,
+        undefined,
+        stableWindow
+      );
+      if (obs?.assistedPhase === 'stop') stoppedWhileRotating = true;
+    }
+    expect(stoppedWhileRotating).toBe(false);
+    // Once rotation settles while magnetic variation persists (fieldVeto === true),
+    // STABLE barometer evidence should corroborate the magnetic-vetoed stop.
+    for (let i = 421; i <= 460; i++) {
+      const t = i * 100;
+      if (i % 10 === 0) stableWindow.add(t, 1020);
+      trial.addField(t, 50 + (i % 2) * 12);
+      const obs = trial.step(
+        {
+          timeMs: t,
+          acceleration: { x: 0, y: 0, z: 0 },
+          accelerationIncludingGravity: { x: 0, y: 0, z: 9.81 },
+          rotationDegPerSecond: 0,
+        },
+        true,
+        undefined,
+        stableWindow
+      );
+      if (obs?.guardedRestart === 'stop') guardedStop = true;
+      if (obs?.assistedPhase === 'stop' && obs.pressureReleaseConfirmed)
+        assistedStopAfterRotation = true;
+    }
+    expect(guardedStop).toBe(false);
+    expect(assistedStopAfterRotation).toBe(true);
+  } finally {
+    auxiliary.restore();
+    primary.restore();
+  }
+});
