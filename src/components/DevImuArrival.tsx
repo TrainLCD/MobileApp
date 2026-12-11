@@ -189,6 +189,7 @@ export const DevImuArrival = () => {
     requestedMotionPermission: boolean;
     pendingMotionPermission: Promise<boolean> | null;
     awaitingHandoffSample: boolean;
+    backgroundedWhileRunning: boolean;
     handoffHistory: TimedImuDecision[] | undefined;
     trial: ImuStopTrial | null;
     station: Station;
@@ -379,6 +380,7 @@ export const DevImuArrival = () => {
             requestedMotionPermission: false,
             pendingMotionPermission: null,
             awaitingHandoffSample: false,
+            backgroundedWhileRunning: false,
             handoffHistory: undefined,
             trial: null,
             station: origin,
@@ -584,12 +586,19 @@ export const DevImuArrival = () => {
         record('classifier-comparison', timeMs);
       }
       // Retry an eligible stop while waiting for a fresh GPS fix to expire.
-      if (phase !== 'running') ride.awaitingMovingSpeed = false;
+      if (phase !== 'running') {
+        ride.awaitingMovingSpeed = false;
+        ride.backgroundedWhileRunning = false;
+      }
       if (phase === ride.phase && phase !== 'stop') return;
       const previousPhase = ride.phase;
       ride.phase = phase ?? 'waiting';
       if (previousPhase !== ride.phase) record('phase', timeMs);
       if (phase === 'running') {
+        ride.backgroundedWhileRunning =
+          AppState.currentState !== 'active' &&
+          supportsBackground &&
+          store.get(backgroundLocationTrackingAtom);
         if (
           previousPhase === 'stop' &&
           ride.pendingStopArrival &&
@@ -999,7 +1008,26 @@ export const DevImuArrival = () => {
     const appStateSubscription = AppState.addEventListener(
       'change',
       (state) => {
-        if (state === 'active') void start();
+        if (state !== 'active') {
+          if (
+            supportsBackground &&
+            store.get(backgroundLocationTrackingAtom) &&
+            session.current === ride &&
+            ride.phase === 'running'
+          ) {
+            ride.backgroundedWhileRunning = true;
+          }
+          return;
+        }
+        if (
+          session.current === ride &&
+          ride.phase === 'running' &&
+          ride.backgroundedWhileRunning
+        ) {
+          ride.awaitingHandoffSample = true;
+        }
+        ride.backgroundedWhileRunning = false;
+        void start();
       }
     );
     return () => {

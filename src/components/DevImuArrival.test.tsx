@@ -2176,3 +2176,99 @@ it('measures elapsed leg time from vibrationStartMs when vibration confirms depa
     AppState.currentState = previousAppState;
   }
 });
+
+it('preserves a background-running leg across a >500 ms gap on the first sample after returning to foreground', async () => {
+  const priorRoute = mockRoute;
+  const previous = AppState.currentState;
+  const origin = createStation(941, {
+    line: { lineType: LineType.Subway, transportType: TransportType.Rail },
+  });
+  const target = createStation(942, {
+    line: { lineType: LineType.Subway, transportType: TransportType.Rail },
+  });
+  mockRoute = {
+    stops: [
+      {
+        stationId: 941,
+        stopsHere: true,
+        cumulativeMinutes: 0,
+        departureCumulativeMinutes: 0,
+      },
+      {
+        stationId: 942,
+        stopsHere: true,
+        cumulativeMinutes: 1,
+        departureCumulativeMinutes: 1.5,
+      },
+    ],
+  };
+  mockNextByOrigin = new Map([[941, target]]);
+  const store = createStore();
+  store.set(imuShadowEnabledAtom, true);
+  store.set(backgroundLocationTrackingAtom, true);
+  store.set(stationsAtom, [origin, target]);
+  store.set(stationAtom, origin);
+  store.set(selectedBoundAtom, target);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  store.set(arrivedAtom, true);
+  AppState.currentState = 'active';
+  let phase: StopTrialPhase = 'waiting';
+  const stepSpy = jest
+    .spyOn(ImuStopTrial.prototype, 'step')
+    .mockImplementation((sample) => {
+      const prev = phase;
+      if (sample.timeMs === 1_000) phase = 'running';
+      if (sample.timeMs === 40_000) phase = 'stop';
+      if (prev === phase && sample.timeMs !== 40_000) return null;
+      return {
+        timeMs: sample.timeMs,
+        baseline: 'waiting',
+        magnetic: 'waiting',
+        guardedRestart: phase,
+        stopProbability: 0.8,
+        magneticSd: null,
+        vetoEvidence: false,
+      };
+    });
+  const view = render(
+    <Provider store={store}>
+      <EnabledImuArrival />
+    </Provider>
+  );
+  try {
+    await act(async () => {});
+    const send = (tMs: number) => {
+      const timestamp = tMs / 1000;
+      mockListener?.({
+        acceleration: { x: 0, y: 0, z: 0, timestamp },
+        accelerationIncludingGravity: { x: 0, y: 0, z: 9.81, timestamp },
+        rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp },
+      } as DeviceMotionMeasurement);
+    };
+    await act(async () => {
+      for (let t = 0; t <= 10_000; t += 100) send(t);
+    });
+    expect(store.get(displayArrivedAtom)).toBe(false);
+    // Lock screen while running, then unlock and receive the first sample after a 1.5 s gap.
+    await act(async () => {
+      AppState.currentState = 'background';
+      DeviceEventEmitter.emit('change', 'background');
+    });
+    await act(async () => {
+      AppState.currentState = 'active';
+      DeviceEventEmitter.emit('change', 'active');
+    });
+    await act(async () => {
+      for (let t = 11_500; t <= 40_000; t += 100) send(t);
+    });
+    expect(new Set(stepSpy.mock.instances).size).toBe(1);
+    expect(store.get(stationAtom)).toBe(target);
+    expect(store.get(displayArrivedAtom)).toBe(true);
+  } finally {
+    view.unmount();
+    stepSpy.mockRestore();
+    mockNextByOrigin = null;
+    mockRoute = priorRoute;
+    AppState.currentState = previous;
+  }
+});

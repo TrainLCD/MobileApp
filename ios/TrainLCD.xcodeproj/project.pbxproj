@@ -1460,7 +1460,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "# Keep the intermediate Metro source map in CONFIGURATION_BUILD_DIR (#5226).\n# sentry-xcode.sh uploads the Hermes-composed map from SOURCEMAP_FILE.\nexport EXTRA_PACKAGER_ARGS=\"--sourcemap-output $CONFIGURATION_BUILD_DIR/main.jsbundle.map\"\nexport NODE_BINARY=node\n# xcodebuild archive sets ACTION=install. Profile uses Release with ACTION=build.\nif [ \"${ACTION}\" != \"install\" ]; then\n  export SENTRY_DISABLE_AUTO_UPLOAD=true\nfi\n/bin/sh \"`\"$NODE_BINARY\" --print \"require('path').dirname(require.resolve('@sentry/react-native/package.json')) + '/scripts/sentry-xcode.sh'\"`\" \"../node_modules/react-native/scripts/react-native-xcode.sh\"\n";
+			shellScript = "# Keep the intermediate Metro source map in CONFIGURATION_BUILD_DIR (#5226).\n# sentry-xcode.sh uploads the Hermes-composed map from SOURCEMAP_FILE.\nexport EXTRA_PACKAGER_ARGS=\"--sourcemap-output $CONFIGURATION_BUILD_DIR/main.jsbundle.map\"\nexport NODE_BINARY=node\n# xcodebuild archive sets ACTION=install. Profile uses Release with ACTION=build.\nif [ \"${ACTION}\" != \"install\" ]; then\n  export SENTRY_DISABLE_AUTO_UPLOAD=true\nfi\n/bin/sh \"`\"$NODE_BINARY\" --print \"require('path').dirname(require.resolve('@sentry/react-native/package.json')) + '/scripts/sentry-xcode.sh'\"`\" \"${SRCROOT}/scripts/bundle-react-native-cached.sh\"\n";
 		};
 		1238756A0ACF0943150FA11D /* [CP] Check Pods Manifest.lock */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -1961,7 +1961,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "# Keep the intermediate Metro source map in CONFIGURATION_BUILD_DIR (#5226).\n# sentry-xcode.sh uploads the Hermes-composed map from SOURCEMAP_FILE.\nexport EXTRA_PACKAGER_ARGS=\"--sourcemap-output $CONFIGURATION_BUILD_DIR/main.jsbundle.map\"\nexport NODE_BINARY=node\n# xcodebuild archive sets ACTION=install. Profile uses Release with ACTION=build.\nif [ \"${ACTION}\" != \"install\" ]; then\n  export SENTRY_DISABLE_AUTO_UPLOAD=true\nfi\n/bin/sh \"`\"$NODE_BINARY\" --print \"require('path').dirname(require.resolve('@sentry/react-native/package.json')) + '/scripts/sentry-xcode.sh'\"`\" \"../node_modules/react-native/scripts/react-native-xcode.sh\"\n";
+			shellScript = "# Keep the intermediate Metro source map in CONFIGURATION_BUILD_DIR (#5226).\n# sentry-xcode.sh uploads the Hermes-composed map from SOURCEMAP_FILE.\nexport EXTRA_PACKAGER_ARGS=\"--sourcemap-output $CONFIGURATION_BUILD_DIR/main.jsbundle.map\"\nexport NODE_BINARY=node\n# xcodebuild archive sets ACTION=install. Profile uses Release with ACTION=build.\nif [ \"${ACTION}\" != \"install\" ]; then\n  export SENTRY_DISABLE_AUTO_UPLOAD=true\nfi\n/bin/sh \"`\"$NODE_BINARY\" --print \"require('path').dirname(require.resolve('@sentry/react-native/package.json')) + '/scripts/sentry-xcode.sh'\"`\" \"${SRCROOT}/scripts/bundle-react-native-cached.sh\"\n";
 		};
 		94E2C86C2D64E3230090392E /* Bundle React Native code and images */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -1979,7 +1979,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "# Keep the intermediate Metro source map in CONFIGURATION_BUILD_DIR (#5226).\n# sentry-xcode.sh uploads the Hermes-composed map from SOURCEMAP_FILE.\nexport EXTRA_PACKAGER_ARGS=\"--sourcemap-output $CONFIGURATION_BUILD_DIR/main.jsbundle.map\"\nexport NODE_BINARY=node\n# xcodebuild archive sets ACTION=install. Profile uses Release with ACTION=build.\nif [ \"${ACTION}\" != \"install\" ]; then\n  export SENTRY_DISABLE_AUTO_UPLOAD=true\nfi\n/bin/sh \"`\"$NODE_BINARY\" --print \"require('path').dirname(require.resolve('@sentry/react-native/package.json')) + '/scripts/sentry-xcode.sh'\"`\" \"../node_modules/react-native/scripts/react-native-xcode.sh\"\n";
+			shellScript = "# Keep the intermediate Metro source map in CONFIGURATION_BUILD_DIR (#5226).\n# sentry-xcode.sh uploads the Hermes-composed map from SOURCEMAP_FILE.\nexport EXTRA_PACKAGER_ARGS=\"--sourcemap-output $CONFIGURATION_BUILD_DIR/main.jsbundle.map\"\nexport NODE_BINARY=node\n# xcodebuild archive sets ACTION=install. Profile uses Release with ACTION=build.\nif [ \"${ACTION}\" != \"install\" ]; then\n  export SENTRY_DISABLE_AUTO_UPLOAD=true\nfi\n/bin/sh \"`\"$NODE_BINARY\" --print \"require('path').dirname(require.resolve('@sentry/react-native/package.json')) + '/scripts/sentry-xcode.sh'\"`\" \"${SRCROOT}/scripts/bundle-react-native-cached.sh\"\n";
 		};
 		94E2C86D2D64E3520090392E /* Start Packager */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -2033,7 +2033,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "# Keep the intermediate Metro source map in CONFIGURATION_BUILD_DIR (#5226).\n# sentry-xcode.sh uploads the Hermes-composed map from SOURCEMAP_FILE.\nexport EXTRA_PACKAGER_ARGS=\"--sourcemap-output $CONFIGURATION_BUILD_DIR/main.jsbundle.map\"\nexport NODE_BINARY=node\n# xcodebuild archive sets ACTION=install. Profile uses Release with ACTION=build.\nif [ \"${ACTION}\" != \"install\" ]; then\n  export SENTRY_DISABLE_AUTO_UPLOAD=true\nfi\n/bin/sh \"`\"$NODE_BINARY\" --print \"require('path').dirname(require.resolve('@sentry/react-native/package.json')) + '/scripts/sentry-xcode.sh'\"`\" \"../node_modules/react-native/scripts/react-native-xcode.sh\"\n";
+			shellScript = "# Keep the intermediate Metro source map in CONFIGURATION_BUILD_DIR (#5226).\n# sentry-xcode.sh uploads the Hermes-composed map from SOURCEMAP_FILE.\nexport EXTRA_PACKAGER_ARGS=\"--sourcemap-output $CONFIGURATION_BUILD_DIR/main.jsbundle.map\"\nexport NODE_BINARY=node\n# xcodebuild archive sets ACTION=install. Profile uses Release with ACTION=build.\nif [ \"${ACTION}\" != \"install\" ]; then\n  export SENTRY_DISABLE_AUTO_UPLOAD=true\nfi\n/bin/sh \"`\"$NODE_BINARY\" --print \"require('path').dirname(require.resolve('@sentry/react-native/package.json')) + '/scripts/sentry-xcode.sh'\"`\" \"${SRCROOT}/scripts/bundle-react-native-cached.sh\"\n";
 		};
 		C4E8A17B2D5F4C09A6B3E8D1 /* Upload Debug Symbols to Sentry */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -2463,7 +2463,7 @@
 				CODE_SIGN_ENTITLEMENTS = ProdTrainLCD.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3103;
+				CURRENT_PROJECT_VERSION = 3104;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = E6R2G33Z36;
 				INFOPLIST_FILE = TrainLCD/Schemes/Prod/Info.plist;
@@ -2503,7 +2503,7 @@
 				CODE_SIGN_ENTITLEMENTS = ProdTrainLCD.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3103;
+				CURRENT_PROJECT_VERSION = 3104;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = E6R2G33Z36;
 				INFOPLIST_FILE = TrainLCD/Schemes/Prod/Info.plist;
@@ -2563,7 +2563,7 @@
 				CODE_SIGN_ENTITLEMENTS = TrainLCD/trainlcd.entitlements;
 				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 3103;
+				CURRENT_PROJECT_VERSION = 3104;
 				CXX = "$(REACT_NATIVE_PATH)/scripts/xcode/ccache-clang++.sh";
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -2670,7 +2670,7 @@
 				CODE_SIGN_ENTITLEMENTS = TrainLCD/trainlcd.entitlements;
 				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
 				COPY_PHASE_STRIP = YES;
-				CURRENT_PROJECT_VERSION = 3103;
+				CURRENT_PROJECT_VERSION = 3104;
 				CXX = "$(REACT_NATIVE_PATH)/scripts/xcode/ccache-clang++.sh";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -2751,7 +2751,7 @@
 				CODE_SIGN_ENTITLEMENTS = CanaryTrainLCD.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3103;
+				CURRENT_PROJECT_VERSION = 3104;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = E6R2G33Z36;
 				INFOPLIST_FILE = TrainLCD/Schemes/Dev/Info.plist;
@@ -2791,7 +2791,7 @@
 				CODE_SIGN_ENTITLEMENTS = CanaryTrainLCD.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3103;
+				CURRENT_PROJECT_VERSION = 3104;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = E6R2G33Z36;
 				INFOPLIST_FILE = TrainLCD/Schemes/Dev/Info.plist;
@@ -2916,7 +2916,7 @@
 				CODE_SIGN_ENTITLEMENTS = RideSessionActivity/CanaryRideSessionActivity.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3103;
+				CURRENT_PROJECT_VERSION = 3104;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = E6R2G33Z36;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
@@ -2968,7 +2968,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 3103;
+				CURRENT_PROJECT_VERSION = 3104;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = E6R2G33Z36;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
@@ -3019,7 +3019,7 @@
 				CODE_SIGN_ENTITLEMENTS = WatchWidget/ProdWatchWidget.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3103;
+				CURRENT_PROJECT_VERSION = 3104;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = E6R2G33Z36;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -3077,7 +3077,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 3103;
+				CURRENT_PROJECT_VERSION = 3104;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = E6R2G33Z36;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -3128,7 +3128,7 @@
 				CODE_SIGN_ENTITLEMENTS = WatchWidget/CanaryWatchWidget.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3103;
+				CURRENT_PROJECT_VERSION = 3104;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = E6R2G33Z36;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -3185,7 +3185,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 3103;
+				CURRENT_PROJECT_VERSION = 3104;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = E6R2G33Z36;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -3234,7 +3234,7 @@
 				CODE_SIGN_ENTITLEMENTS = RideSessionActivity/ProdRideSessionActivity.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3103;
+				CURRENT_PROJECT_VERSION = 3104;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = E6R2G33Z36;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
@@ -3286,7 +3286,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 3103;
+				CURRENT_PROJECT_VERSION = 3104;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = E6R2G33Z36;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
@@ -3418,7 +3418,7 @@
 				CODE_SIGN_ENTITLEMENTS = ProdAppClip/ProdAppClip.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3103;
+				CURRENT_PROJECT_VERSION = 3104;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = E6R2G33Z36;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -3474,7 +3474,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 3103;
+				CURRENT_PROJECT_VERSION = 3104;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = E6R2G33Z36;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -3524,7 +3524,7 @@
 				CODE_SIGN_ENTITLEMENTS = CanaryAppClip/CanaryAppClip.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3103;
+				CURRENT_PROJECT_VERSION = 3104;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = E6R2G33Z36;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -3582,7 +3582,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 3103;
+				CURRENT_PROJECT_VERSION = 3104;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = E6R2G33Z36;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;

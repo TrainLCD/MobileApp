@@ -186,6 +186,19 @@ export const useRefreshStation = (): void => {
         Number.isFinite(accuracy) &&
         accuracy > 0 &&
         getDistance(point, center) <= effectiveArrivedThreshold + accuracy;
+      // Keep an IMU arrival through brief positioning jitter during the initial
+      // grace period while the error circle still overlaps the arrival radius
+      // and speed does not indicate motion.
+      const imuAge = visit ? Date.now() - visit.timestamp : -1;
+      if (
+        overlapsStoppedVisit &&
+        visit &&
+        sameStop(visit.station, nearestStation) &&
+        imuAge >= 0 &&
+        imuAge < ARRIVED_GRACE_PERIOD_MS
+      ) {
+        return true;
+      }
       const atSameStop =
         (lastArrivedStationIdRef.current != null &&
           nearestStation.id === lastArrivedStationIdRef.current) ||

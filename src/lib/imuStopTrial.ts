@@ -214,6 +214,9 @@ const departureDetector = () =>
 const STOP_PROBABILITY = 0.65;
 const BRAKE_WINDOW_MS = 2000;
 const BRAKE_MEMORY_MS = 24_000;
+// A slow phone tilt (< 15 deg/s) leaks gravity into linear acceleration.
+// Reject a departure candidate if gravity direction shifts by >= 10 deg.
+const MAX_DEPARTURE_TILT_COS = Math.cos((10 * Math.PI) / 180);
 
 function meanHorizontal(frames: Frame[]) {
   const sum = [0, 0, 0];
@@ -444,6 +447,7 @@ function restScore(frames: Frame[]) {
 class ConfirmedStop {
   phase: StopTrialPhase = 'waiting';
   private detector = departureDetector();
+  private calibrationUp: number[] | null = null;
   private brakeRelease: BrakeReleaseEvidence | null = null;
   private runningSince = 0;
   private highScoreSince: number | null = null;
@@ -472,6 +476,7 @@ class ConfirmedStop {
 
   protected resetDepartureDetector() {
     this.detector = departureDetector();
+    this.calibrationUp = null;
   }
 
   protected canCheckDeparture(sample: MotionSample, gapMs: number) {
@@ -508,19 +513,55 @@ class ConfirmedStop {
     quietField = false
   ) {
     const t = sample.timeMs;
-    if (gapMs > MAX_GAP_SECONDS * 1000) this.brakeRelease = null;
+    if (gapMs > MAX_GAP_SECONDS * 1000) {
+      this.brakeRelease = null;
+      this.calibrationUp = null;
+    }
     if (this.phase !== 'running' && this.canCheckDeparture(sample, gapMs)) {
+      if (up) {
+        const horizontal = horizontalAcceleration(sample);
+        const norm = horizontal
+          ? Math.hypot(horizontal.x, horizontal.y, horizontal.z)
+          : 0;
+        const rotation = sample.rotationDegPerSecond;
+        if (
+          !horizontal ||
+          rotation == null ||
+          rotation > MAX_ROTATION_DEG_PER_SECOND ||
+          norm > MAX_HORIZONTAL_ACCEL ||
+          norm < DEPARTURE_ACCEL
+        ) {
+          this.calibrationUp = null;
+        } else if (this.calibrationUp) {
+          const alignment = up.reduce(
+            (sum, value, i) => sum + value * (this.calibrationUp?.[i] ?? 0),
+            0
+          );
+          if (alignment < MAX_DEPARTURE_TILT_COS) {
+            this.detector = departureDetector();
+            this.calibrationUp = up;
+          }
+        } else {
+          this.calibrationUp = up;
+        }
+      }
       const { phase } = this.detector.step(sample);
-      if (phase === 'invalid') this.detector = departureDetector();
+      if (phase === 'invalid') {
+        this.detector = departureDetector();
+        this.calibrationUp = null;
+      }
       if (phase === 'accelerating') {
         const axis = this.detector.departureAxis;
         this.brakeRelease =
           up && axis
             ? new BrakeReleaseEvidence([axis.x, axis.y, axis.z], up)
             : null;
+        this.calibrationUp = null;
         this.runningSince = t;
         this.phase = 'running';
       }
+    } else {
+      this.calibrationUp = null;
     }
     this.aboveThresholdMs = null;
     if (p == null) return null;
@@ -588,6 +629,7 @@ class ConfirmedStop {
   confirmStop(t: number) {
     this.lastStopFromVibration = false;
     this.phase = 'stop';
+    this.calibrationUp = null;
     this.brakeRelease = null;
     this.highScoreSince = null;
     this.previousVeto = false;
@@ -610,6 +652,9 @@ class GuidedStop extends ConfirmedStop {
   private recentPeak = Number.NEGATIVE_INFINITY;
   private lastScore = Number.NEGATIVE_INFINITY;
   private observedRun = false;
+  private guidanceHighScoreSince: number | null = null;
+  private guidanceAboveSince: number | null = null;
+  private previousGuidanceVeto = false;
 
   constructor() {
     super(true);
@@ -630,6 +675,9 @@ class GuidedStop extends ConfirmedStop {
     this.runningVibrationSince = null;
     this.restSince = null;
     this.recentPeak = Number.NEGATIVE_INFINITY;
+    this.guidanceHighScoreSince = null;
+    this.guidanceAboveSince = null;
+    this.previousGuidanceVeto = false;
   }
 
   updateGuidance(
@@ -646,8 +694,13 @@ class GuidedStop extends ConfirmedStop {
       this.vibrationConfirmedAt = null;
       this.vibrationRunningSince = null;
     }
+    let guidanceFieldSettled = false;
     if (motion != null) {
-      if (t - this.lastScore > 800) this.clearEvidence();
+      const continuous = t - this.lastScore <= 800;
+      guidanceFieldSettled =
+        continuous && this.previousGuidanceVeto && quietField;
+      if (!continuous) this.clearEvidence();
+      this.previousGuidanceVeto = veto === true;
       this.lastScore = t;
       if (motion >= 0.5 && !veto) this.recentPeak = t;
       const vibrating =
@@ -685,11 +738,43 @@ class GuidedStop extends ConfirmedStop {
       this.observedRun = true;
       this.guidancePhase = 'running';
     }
+    // During a vibration-confirmed run the base phase stays waiting/stop, so
+    // ConfirmedStop.step ignores the primary stop model. Allow sustained
+    // primary-model stop evidence to confirm the stop here as well.
+    let primaryModelStop = false;
+    if (
+      motion != null &&
+      this.guidancePhase === 'running' &&
+      this.observedRun &&
+      raw !== 'running'
+    ) {
+      if (motion < STOP_PROBABILITY) {
+        this.guidanceHighScoreSince = null;
+        this.guidanceAboveSince = null;
+      } else {
+        this.guidanceHighScoreSince ??= t;
+        if (veto) {
+          this.guidanceAboveSince = null;
+        } else {
+          if (guidanceFieldSettled && t - this.guidanceHighScoreSince >= 1000)
+            this.guidanceAboveSince = this.guidanceHighScoreSince;
+          this.guidanceAboveSince ??= t;
+          if (
+            t - this.guidanceAboveSince >= 1000 &&
+            (raw !== 'stop' || veto == null || quietField)
+          )
+            primaryModelStop = true;
+        }
+      }
+    } else if (motion != null) {
+      this.guidanceHighScoreSince = null;
+      this.guidanceAboveSince = null;
+    }
     // A smooth section can resemble a stop. If the ordinary detector still
     // reports running, require a full quiet magnetic window as corroboration.
     // After a previously confirmed stop, an observed field must also settle
     // while the primary model still favors a stop before emitting another.
-    if (
+    const restConfirmedStop =
       motion != null &&
       this.guidancePhase === 'running' &&
       this.observedRun &&
@@ -698,8 +783,8 @@ class GuidedStop extends ConfirmedStop {
       t - this.recentPeak <= 10_000 &&
       !veto &&
       (raw !== 'running' || quietField) &&
-      (raw !== 'stop' || veto == null || (quietField && motion >= 0.5))
-    ) {
+      (raw !== 'stop' || veto == null || (quietField && motion >= 0.5));
+    if (primaryModelStop || restConfirmedStop) {
       // Always arm the post-stop restart guard and clear partial departure
       // calibration, even when the run was confirmed by vibration alone.
       this.confirmStop(t);
