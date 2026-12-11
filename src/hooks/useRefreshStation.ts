@@ -83,9 +83,11 @@ export const useRefreshStation = (): void => {
   const arrivedNotifiedIdRef = useRef<number | null>(null);
   const lastArrivedTimeRef = useRef<number>(0);
   const lastArrivedStationIdRef = useRef<number | null>(null);
-  const outsideFix = useRef<{ timestamp: number; distance: number } | null>(
-    null
-  );
+  const outsideFix = useRef<{
+    visitKey: string;
+    timestamp: number;
+    distance: number;
+  } | null>(null);
   const { targetStationIds, wrongDirectionNotifyEnabled } =
     useAtomValue(notifyState);
 
@@ -173,35 +175,30 @@ export const useRefreshStation = (): void => {
       !getIsPass(nearestStation, location?.timestamp)
     ) {
       const speed = freshRailSpeed(location, Date.now());
-      // Keep an IMU arrival through brief positioning jitter during the initial
-      // grace period while the error circle still overlaps the arrival radius
-      // and speed does not indicate motion.
-      const imuAge = visit ? Date.now() - visit.timestamp : -1;
-      const inImuGracePeriod =
+      // A stationary or speedless fix just outside the radius can still overlap
+      // the confirmed IMU arrival. Do not carry that visit to a distant fix.
+      const overlapsStoppedVisit =
         !within &&
         arrived &&
         visit?.source === 'imu' &&
-        sameStop(visit.station, nearestStation) &&
-        imuAge >= 0 &&
-        imuAge < ARRIVED_GRACE_PERIOD_MS &&
         (speed == null || speed <= MAX_STOP_SPEED_MPS) &&
         accuracy != null &&
         Number.isFinite(accuracy) &&
         accuracy > 0 &&
         getDistance(point, center) <= effectiveArrivedThreshold + accuracy;
-      if (inImuGracePeriod) return true;
-      // A stationary fix just outside the radius can still overlap the
-      // confirmed IMU arrival. Do not carry that visit to a distant fix.
-      const overlapsStoppedVisit =
-        !within &&
-        arrived &&
-        visit?.source === 'imu' &&
-        speed != null &&
-        speed <= MAX_STOP_SPEED_MPS &&
-        accuracy != null &&
-        Number.isFinite(accuracy) &&
-        accuracy > 0 &&
-        getDistance(point, center) <= effectiveArrivedThreshold + accuracy;
+      // Keep an IMU arrival through brief positioning jitter during the initial
+      // grace period while the error circle still overlaps the arrival radius
+      // and speed does not indicate motion.
+      const imuAge = visit ? Date.now() - visit.timestamp : -1;
+      if (
+        overlapsStoppedVisit &&
+        visit &&
+        sameStop(visit.station, nearestStation) &&
+        imuAge >= 0 &&
+        imuAge < ARRIVED_GRACE_PERIOD_MS
+      ) {
+        return true;
+      }
       const atSameStop =
         (lastArrivedStationIdRef.current != null &&
           nearestStation.id === lastArrivedStationIdRef.current) ||
@@ -224,13 +221,19 @@ export const useRefreshStation = (): void => {
         if (!Number.isFinite(age) || age < 0 || age > LOCATION_TIME_INTERVAL)
           return true;
         const distance = getDistance(point, center);
-        const previous = outsideFix.current;
+        const visitKey = visit
+          ? `${visit.source}:${visit.station.groupId ?? visit.station.id ?? ''}:${visit.timestamp}`
+          : `gps:${nearestStation.id ?? ''}:${lastArrivedTimeRef.current}`;
+        const previous =
+          outsideFix.current?.visitKey === visitKey ? outsideFix.current : null;
         if (
           !previous ||
           location.timestamp <= previous.timestamp ||
           distance <= previous.distance
         )
-          return { outside: { timestamp: location.timestamp, distance } };
+          return {
+            outside: { visitKey, timestamp: location.timestamp, distance },
+          };
         return false;
       }
     }
@@ -418,6 +421,7 @@ export const useRefreshStation = (): void => {
     if (typeof arrival === 'object' && arrival.outside) {
       if (
         !outsideFix.current ||
+        outsideFix.current.visitKey !== arrival.outside.visitKey ||
         arrival.outside.timestamp > outsideFix.current.timestamp
       )
         outsideFix.current = arrival.outside;

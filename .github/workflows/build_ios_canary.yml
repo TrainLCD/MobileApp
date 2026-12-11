@@ -71,7 +71,7 @@ jobs:
         shell: bash
         run: |
           if ! command -v ccache >/dev/null; then
-            brew install ccache
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ccache
           fi
           echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
           echo "CCACHE_MAXSIZE=1G" >> "$GITHUB_ENV"
@@ -90,8 +90,8 @@ jobs:
             chmod +x "$launcher"
           done
 
-          # Canary promotions bump the build number even when compiler settings are identical.
-          project_hash=$(sed '/^[[:space:]]*CURRENT_PROJECT_VERSION[[:space:]]*=/d' ios/TrainLCD.xcodeproj/project.pbxproj | shasum -a 256)
+          # Promotions and releases bump build/marketing versions even when compiler settings are identical.
+          project_hash=$(sed -E '/^[[:space:]]*(CURRENT_PROJECT_VERSION|MARKETING_VERSION)[[:space:]]*=/d' ios/TrainLCD.xcodeproj/project.pbxproj | shasum -a 256)
           echo "XCODE_PROJECT_HASH=${project_hash%% *}" >> "$GITHUB_ENV"
 
       - name: Cache native compilation results
@@ -102,9 +102,27 @@ jobs:
           restore-keys: |
             ios-canary-ccache-v3-${{ runner.arch }}-${{ env.XCODE_BUILD }}-
 
+      - name: Cache CocoaPods downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods/repos
+          key: ios-cocoapods-v1-${{ runner.arch }}-${{ hashFiles('package-lock.json', 'ios/Podfile', 'ios/Podfile.properties.json') }}
+          restore-keys: |
+            ios-cocoapods-v1-${{ runner.arch }}-
+
+      - name: Cache ExpoModulesJSI framework
+        uses: actions/cache@v4
+        with:
+          path: node_modules/expo-modules-jsi/apple/Products/ExpoModulesJSI.xcframework
+          key: ios-expo-modules-jsi-v1-${{ runner.arch }}-${{ env.XCODE_BUILD }}-${{ hashFiles('package-lock.json', 'patches/**') }}
+          restore-keys: |
+            ios-expo-modules-jsi-v1-${{ runner.arch }}-${{ env.XCODE_BUILD }}-
+
       - name: Install CocoaPods dependencies
         working-directory: ios
-        run: pod install --repo-update
+        run: pod install || pod install --repo-update
 
       - name: Decode Sentry properties
         env:
@@ -221,6 +239,10 @@ jobs:
           API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
         run: |
           ccache --zero-stats
+          rn_bundle_cache_dir="$RUNNER_TEMP/rn-bundle-cache"
+          rm -rf "$rn_bundle_cache_dir"
+          mkdir -p "$rn_bundle_cache_dir"
+          trap 'rm -rf "$rn_bundle_cache_dir"' EXIT
           xcodebuild \
             -workspace ios/TrainLCD.xcworkspace \
             -scheme "CanaryTrainLCD" \
@@ -234,6 +256,9 @@ jobs:
             -showBuildTimingSummary \
             CC="$RUNNER_TEMP/canary-clang" \
             CXX="$RUNNER_TEMP/canary-clang++" \
+            CLANG_ENABLE_EXPLICIT_MODULES=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            TRAINLCD_RN_BUNDLE_CACHE_DIR="$rn_bundle_cache_dir" \
             archive
 
           dsym_path="$RUNNER_TEMP/TrainLCD.xcarchive/dSYMs/CanaryTrainLCD.app.dSYM"

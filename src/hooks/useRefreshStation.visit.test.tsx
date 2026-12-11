@@ -166,6 +166,65 @@ it('departs immediately on a distant speedless fix even within the IMU grace per
   header('NEXT', c);
 });
 
+it.each([null, -1] as const)(
+  'retains an IMU arrival on the first speedless (%s) fix overlapping the radius and departs on a receding second fix',
+  (speed) => {
+    const { b, c, fix, tick, header } = setup('imu');
+    tick(16000);
+    // ~208 m from b with 8 m accuracy overlaps the 200 m radius + accuracy.
+    fix(0.04187, speed, Date.now(), 8);
+    tick(3000);
+    header('CURRENT', b);
+    // A second speedless fix receding further confirms departure.
+    fix(0.0419, speed, Date.now(), 8);
+    tick(3000);
+    header('NEXT', c);
+  }
+);
+
+it('departs immediately on a distant speedless fix that does not overlap the IMU arrival radius', () => {
+  const { c, fix, tick, header } = setup('imu');
+  tick(16000);
+  fix(0.048, null, Date.now(), 8);
+  tick(3000);
+  header('NEXT', c);
+});
+
+it('does not compare the first speedless fix of a new IMU arrival against a previous visit outsideFix', () => {
+  const { store, stations, direction, b, c, fix, tick, header } = setup('imu');
+  tick(16000);
+  // Record a speedless outsideFix at station b (~204 m away, within 200 + 8 m).
+  fix(0.04183, null, Date.now(), 8);
+  tick(1000);
+  header('CURRENT', b);
+  // Advance directly to station c via IMU arrival while holdingProgress skips clearing outsideFix.
+  tick(11000);
+  act(() => {
+    expect(
+      store.set(applyImuArrivalAtom, {
+        origin: b,
+        target: c,
+        stations,
+        direction,
+        bound: c,
+      })
+    ).toBe(true);
+  });
+  header('CURRENT', c);
+  // Advance past the 15 s IMU grace period so departure uses the two-fix outsideFix check.
+  tick(16000);
+  // First speedless fix at station c is farther (~207 m) than b's saved distance (~204 m),
+  // but must be treated as the first outside fix for c and keep arrived=true.
+  fix(0.06186, null, Date.now(), 8);
+  tick(1000);
+  expect(store.get(arrivedAtom)).toBe(true);
+  header('CURRENT', c);
+  // A second speedless fix receding farther from c confirms departure.
+  fix(0.06189, null, Date.now(), 8);
+  tick(1000);
+  expect(store.get(arrivedAtom)).toBe(false);
+});
+
 it.each(['imu', 'gps'] as const)(
   'keeps the confirmed %s visit through one backward fix and then advances normally',
   (source) => {
