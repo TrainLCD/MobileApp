@@ -756,6 +756,103 @@ describe('stop detection after sustained running vibration', () => {
       expect(phases).toEqual(expected);
     }
   );
+
+  test('confirms stop via primary model during a vibration-confirmed run even when rest score stays below 0.7', () => {
+    const primary = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/stop-forest.json'
+      ),
+      'trees',
+      [[[0.3]]]
+    );
+    const auxiliary = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/brake-release-forest.json'
+      ),
+      'trees',
+      [[[0.1]]]
+    );
+    const trial = new ImuStopTrial();
+    let previous = 'waiting';
+    const phases: string[] = [];
+    for (let tick = 0; tick < 520; tick++) {
+      // Switch to primary stop probability >= 0.65 while keeping light
+      // platform vibration so restScore stays at auxiliary (0.5 < 0.7).
+      if (tick === 435) {
+        primary.replaceValue([[[0.8]]]);
+        auxiliary.replaceValue([[[0.5]]]);
+      }
+      const vibrating = tick >= 260 && tick < 435;
+      const x = vibrating
+        ? 0.3 * (-1) ** tick
+        : tick >= 435
+          ? 0.15 * (-1) ** tick
+          : 0;
+      const result = trial.step(
+        {
+          timeMs: tick * 100,
+          acceleration: { x, y: 0, z: 0 },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+          rotationDegPerSecond: 0,
+        },
+        false
+      );
+      if (!result) continue;
+      if (previous !== result.guardedRestart) {
+        phases.push(result.guardedRestart);
+        previous = result.guardedRestart;
+      }
+    }
+    expect(phases).toEqual(['running', 'stop']);
+  });
+
+  test('honors magnetic veto on primary stop model during a vibration-confirmed run', () => {
+    const primary = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/stop-forest.json'
+      ),
+      'trees',
+      [[[0.3]]]
+    );
+    const auxiliary = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/brake-release-forest.json'
+      ),
+      'trees',
+      [[[0.1]]]
+    );
+    const trial = new ImuStopTrial();
+    let previous = 'waiting';
+    const phases: string[] = [];
+    for (let tick = 0; tick < 520; tick++) {
+      if (tick === 435) {
+        primary.replaceValue([[[0.8]]]);
+        auxiliary.replaceValue([[[0.5]]]);
+      }
+      const vibrating = tick >= 260 && tick < 435;
+      const x = vibrating
+        ? 0.3 * (-1) ** tick
+        : tick >= 435
+          ? 0.15 * (-1) ** tick
+          : 0;
+      trial.addField(tick * 100, 40 + 10 * (tick % 2));
+      const result = trial.step(
+        {
+          timeMs: tick * 100,
+          acceleration: { x, y: 0, z: 0 },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+          rotationDegPerSecond: 0,
+        },
+        true
+      );
+      if (!result) continue;
+      if (previous !== result.guardedRestart) {
+        phases.push(result.guardedRestart);
+        previous = result.guardedRestart;
+      }
+    }
+    expect(phases).toEqual(['running']);
+  });
 });
 
 test('keeps braking history across magnetic veto fluctuations during deceleration', () => {
@@ -805,3 +902,29 @@ test('keeps braking history across magnetic veto fluctuations during deceleratio
     primary.restore();
   }
 });
+
+test.each([
+  ['slow phone tilt (12 deg over 1 s)', true, 'waiting'],
+  ['steady phone orientation', false, 'running'],
+] as const)(
+  'rejects false departure during %s',
+  (_, tilting, expectedPhase) => {
+    const trial = new ImuStopTrial();
+    let phase = 'waiting';
+    for (let tick = 0; tick <= 30; tick++) {
+      const active = tick >= 5 && tick <= 20;
+      const angle = tilting && active ? ((tick - 5) * 1.2 * Math.PI) / 180 : 0;
+      const gX = 9.81 * Math.sin(angle);
+      const gZ = 9.81 * Math.cos(angle);
+      const aX = active ? 0.5 : 0;
+      const result = trial.step({
+        timeMs: tick * 100,
+        acceleration: { x: aX, y: 0, z: 0 },
+        accelerationIncludingGravity: { x: aX + gX, y: 0, z: gZ },
+        rotationDegPerSecond: tilting && active ? 12 : 0,
+      });
+      if (result) phase = result.guardedRestart;
+    }
+    expect(phase).toBe(expectedPhase);
+  }
+);
