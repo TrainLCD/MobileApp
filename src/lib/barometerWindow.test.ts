@@ -26,3 +26,23 @@ it('excludes the pre-window sample when readings straddle the 15-second cutoff',
     rangeHpa: 0,
   });
 });
+
+it('tracks steady hardware delivery lag on interleaved streams without excusing stalls or backfilled batches', () => {
+  const live = new BarometerWindow();
+  // Simulate iOS CMAltimeter timestamps trailing CMDeviceMotion by 2.7 s.
+  for (let t = 0; t <= 16_000; t += 1000) {
+    live.observeClock(t + 2700);
+    live.add(t, 1018);
+  }
+  // Just before the next 1 Hz tick (~3.7 s behind motion) stays STABLE.
+  expect(live.evidence(19_700).status).toBe('STABLE');
+  // Once > 3 s passes without a new barometer tick, it becomes STALE.
+  expect(live.evidence(21_701).status).toBe('STALE');
+
+  // A backfilled batch arriving at a single fixed motion clock must not
+  // inflate deliveryLagMs to mask stale evidence.
+  const backfilled = new BarometerWindow();
+  backfilled.observeClock(37_000);
+  for (let t = 19_000; t <= 34_000; t += 1000) backfilled.add(t, 1018);
+  expect(backfilled.evidence(37_500).status).toBe('STALE');
+});

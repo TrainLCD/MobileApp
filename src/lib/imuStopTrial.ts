@@ -444,6 +444,36 @@ function restScore(frames: Frame[]) {
   return releaseProbability(frames);
 }
 
+// Steady train acceleration or braking produces a coherent unidirectional
+// horizontal force that the stop forest can mistake for low-vibration rest.
+const SUSTAINED_ACCEL_MPS2 = 0.55;
+const SUSTAINED_ACCEL_COHERENCE = 0.85;
+// Keep a vibration-confirmed run streak across brief phone rotations while
+// magnetic field variation and running vibration scores continue.
+const MAX_VIBRATION_ROTATION_BRIDGE_MS = 4_000;
+
+function hasSustainedHorizontalAcceleration(frames: Frame[], seconds: number) {
+  const recent = frames.filter((row) => row.seconds >= seconds - 2);
+  if (recent.length < 8) return false;
+  let sx = 0;
+  let sy = 0;
+  let sz = 0;
+  let smag = 0;
+  for (const row of recent) {
+    sx += row.horizontal[0];
+    sy += row.horizontal[1];
+    sz += row.horizontal[2];
+    smag += row.signals[0];
+  }
+  const vec = Math.hypot(sx, sy, sz) / recent.length;
+  const mag = smag / recent.length;
+  return (
+    vec >= SUSTAINED_ACCEL_MPS2 &&
+    mag > 0 &&
+    vec / mag >= SUSTAINED_ACCEL_COHERENCE
+  );
+}
+
 class ConfirmedStop {
   phase: StopTrialPhase = 'waiting';
   private detector = departureDetector();
@@ -510,7 +540,8 @@ class ConfirmedStop {
     veto: boolean | null,
     gapMs: number,
     up?: number[],
-    quietField = false
+    quietField = false,
+    sustainedAccel = false
   ) {
     const t = sample.timeMs;
     if (gapMs > MAX_GAP_SECONDS * 1000) {
@@ -573,7 +604,7 @@ class ConfirmedStop {
       this.aboveSince = null;
     }
     this.lastScoreAt = t;
-    if (this.phase !== 'running' || p < STOP_PROBABILITY) {
+    if (this.phase !== 'running' || p < STOP_PROBABILITY || sustainedAccel) {
       this.highScoreSince = null;
       this.aboveSince = null;
       return null;
@@ -626,6 +657,14 @@ class ConfirmedStop {
     return this.phase === 'running' && this.brakeRelease?.pressureEligible;
   }
 
+  hasSustainedPrimaryStopScore(t: number) {
+    return (
+      this.phase === 'running' &&
+      this.highScoreSince != null &&
+      t - this.highScoreSince >= 1000
+    );
+  }
+
   confirmStop(t: number) {
     this.lastStopFromVibration = false;
     this.phase = 'stop';
@@ -638,6 +677,10 @@ class ConfirmedStop {
     this.aboveSince = null;
     this.detector = departureDetector();
   }
+
+  syncStopped(t: number) {
+    this.confirmStop(t);
+  }
 }
 
 // The departure detector needs a sustained acceleration along one axis. When
@@ -646,6 +689,7 @@ class GuidedStop extends ConfirmedStop {
   guidancePhase: StopTrialPhase = 'waiting';
   private lastRawPhase: StopTrialPhase = 'waiting';
   private runningVibrationSince: number | null = null;
+  private lastStableVibrationAt: number | null = null;
   private vibrationRunningSince: number | null = null;
   private vibrationConfirmedAt: number | null = null;
   private restSince: number | null = null;
@@ -673,11 +717,31 @@ class GuidedStop extends ConfirmedStop {
 
   private clearEvidence() {
     this.runningVibrationSince = null;
+    this.lastStableVibrationAt = null;
     this.restSince = null;
     this.recentPeak = Number.NEGATIVE_INFINITY;
     this.guidanceHighScoreSince = null;
     this.guidanceAboveSince = null;
     this.previousGuidanceVeto = false;
+  }
+
+  override syncStopped(t: number) {
+    super.confirmStop(t);
+    this.lastRawPhase = this.phase;
+    this.guidancePhase = 'stop';
+    this.vibrationConfirmedAt = null;
+    this.vibrationRunningSince = null;
+    this.clearEvidence();
+    this.observedRun = false;
+  }
+
+  canPressureConfirmStop(t: number, sustainedAccel: boolean) {
+    if (this.guidancePhase !== 'running' || sustainedAccel) return false;
+    if (this.hasSustainedPrimaryStopScore(t)) return true;
+    return (
+      this.guidanceHighScoreSince != null &&
+      t - this.guidanceHighScoreSince >= 1000
+    );
   }
 
   updateGuidance(
@@ -686,7 +750,9 @@ class GuidedStop extends ConfirmedStop {
     motion: number | null,
     rest: number | null,
     veto: boolean | null,
-    quietField: boolean
+    quietField: boolean,
+    magneticActive = false,
+    sustainedAccel = false
   ) {
     if (gapMs > MAX_GAP_SECONDS * 1000) {
       this.clearEvidence();
@@ -702,15 +768,30 @@ class GuidedStop extends ConfirmedStop {
       if (!continuous) this.clearEvidence();
       this.previousGuidanceVeto = veto === true;
       this.lastScore = t;
-      if (motion >= 0.5 && !veto) this.recentPeak = t;
-      const vibrating =
+      if (motion >= 0.5 && !sustainedAccel) this.recentPeak = t;
+      const directVibrating =
         rest != null &&
         (rest <= 0.2 || (veto === true && motion < 0.5 && rest < 0.5));
-      this.runningVibrationSince = vibrating
-        ? (this.runningVibrationSince ?? t)
-        : null;
+      const rotationBridged =
+        !directVibrating &&
+        rest != null &&
+        motion < 0.5 &&
+        rest < 0.5 &&
+        magneticActive &&
+        this.runningVibrationSince != null &&
+        this.lastStableVibrationAt != null &&
+        t - this.lastStableVibrationAt <= MAX_VIBRATION_ROTATION_BRIDGE_MS;
+      if (directVibrating) {
+        this.runningVibrationSince ??= t;
+        this.lastStableVibrationAt = t;
+      } else if (!rotationBridged) {
+        this.runningVibrationSince = null;
+        this.lastStableVibrationAt = null;
+      }
       this.restSince =
-        rest != null && rest >= 0.7 ? (this.restSince ?? t) : null;
+        rest != null && rest >= 0.7 && !sustainedAccel
+          ? (this.restSince ?? t)
+          : null;
     }
 
     const raw = this.phase;
@@ -748,7 +829,7 @@ class GuidedStop extends ConfirmedStop {
       this.observedRun &&
       raw !== 'running'
     ) {
-      if (motion < STOP_PROBABILITY) {
+      if (motion < STOP_PROBABILITY || sustainedAccel) {
         this.guidanceHighScoreSince = null;
         this.guidanceAboveSince = null;
       } else {
@@ -787,14 +868,8 @@ class GuidedStop extends ConfirmedStop {
     if (primaryModelStop || restConfirmedStop) {
       // Always arm the post-stop restart guard and clear partial departure
       // calibration, even when the run was confirmed by vibration alone.
-      this.confirmStop(t);
-      this.lastRawPhase = this.phase;
+      this.syncStopped(t);
       this.lastStopFromVibration = true;
-      this.guidancePhase = 'stop';
-      this.vibrationConfirmedAt = null;
-      this.vibrationRunningSince = null;
-      this.clearEvidence();
-      this.observedRun = false;
     }
   }
 }
@@ -832,6 +907,12 @@ export class ImuStopTrial {
     }
   }
 
+  syncStopped(t: number) {
+    this.guardedRestart.syncStopped(t);
+    this.committedGuidance?.syncStopped(t);
+    this.assisted?.syncStopped(t);
+  }
+
   constructor(
     private readonly diagnose?: (entry: StopScoreDiagnostic) => void
   ) {}
@@ -862,6 +943,7 @@ export class ImuStopTrial {
     const t = sample.timeMs;
     if (!Number.isFinite(t) || (this.previous && t <= this.previous.timeMs))
       return null;
+    pressureWindow?.observeClock(t);
     const a = sample.acceleration;
     const total = sample.accelerationIncludingGravity;
     const rotation = sample.rotationDegPerSecond;
@@ -962,13 +1044,18 @@ export class ImuStopTrial {
     this.baseline.step(sample, p, false, gapMs);
     this.magnetic.step(sample, p, veto, gapMs);
     const fieldVeto = useMagneticGuidance && magneticSd != null ? veto : null;
+    const magneticActive =
+      useMagneticGuidance && magneticSd != null && magneticSd > FIELD_CUTOFF;
+    const sustainedAccel =
+      p != null && hasSustainedHorizontalAcceleration(this.frames, seconds);
     const guardedMagneticVeto = this.guardedRestart.step(
       sample,
       p,
       fieldVeto,
       gapMs,
       up,
-      useMagneticGuidance && quietField
+      useMagneticGuidance && quietField,
+      sustainedAccel
     );
     const brakeReleaseConfirmed = this.guardedRestart.confirmBrakeRelease(
       this.frames,
@@ -987,7 +1074,8 @@ export class ImuStopTrial {
         fieldVeto,
         gapMs,
         up,
-        useMagneticGuidance && quietField
+        useMagneticGuidance && quietField,
+        sustainedAccel
       );
       detector.confirmBrakeRelease(
         this.frames,
@@ -998,15 +1086,6 @@ export class ImuStopTrial {
         this.guidanceLeg,
         useMagneticGuidance && quietField
       );
-    }
-    const candidatePressure =
-      p != null && this.liveDetector.pressureEligible
-        ? pressureWindow?.evidence(t)
-        : undefined;
-    const pressureConfirmed = candidatePressure?.status === 'STABLE';
-    if (pressureConfirmed) {
-      this.assisted ??= new GuidedStop();
-      this.assisted.confirmStop(t);
     }
     const rest = p == null ? null : restScore(this.frames);
     for (const detector of [
@@ -1020,8 +1099,21 @@ export class ImuStopTrial {
         p,
         rest,
         fieldVeto,
-        useMagneticGuidance && quietField
+        useMagneticGuidance && quietField,
+        magneticActive,
+        sustainedAccel
       );
+    }
+    const candidatePressure =
+      p != null &&
+      (this.liveDetector.pressureEligible ||
+        this.liveDetector.canPressureConfirmStop(t, sustainedAccel))
+        ? pressureWindow?.evidence(t)
+        : undefined;
+    const pressureConfirmed = candidatePressure?.status === 'STABLE';
+    if (pressureConfirmed) {
+      this.assisted ??= new GuidedStop();
+      this.assisted.syncStopped(t);
     }
     const effectivePhase = this.liveDetector.guidancePhase;
     const guardedPhase = this.guardedRestart.guidancePhase;
