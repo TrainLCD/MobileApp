@@ -342,12 +342,18 @@ class BrakeReleaseEvidence {
     // Require another vote after the last deferral. The first deferral
     // still sets the deadline even if the score remains high.
     const previous = this.deferredStop;
+    if (previous?.departureMs === departureMs) {
+      // Continuing brake force still vetoes a premature stop, but cannot
+      // open another window for the lower score after the deadline.
+      if (t <= previous.expiresAtMs) {
+        previous.lastDeferredMs = t;
+        previous.peakMs = Number.NEGATIVE_INFINITY;
+      }
+      return true;
+    }
     this.deferredStop = {
       departureMs,
-      expiresAtMs:
-        previous?.departureMs === departureMs && t <= previous.expiresAtMs
-          ? previous.expiresAtMs
-          : t + BRAKE_MEMORY_MS,
+      expiresAtMs: t + BRAKE_MEMORY_MS,
       lastDeferredMs: t,
       peakMs: Number.NEGATIVE_INFINITY,
     };
@@ -610,16 +616,24 @@ class BrakeReleaseEvidence {
         recent.map((frame) => frame.signals[2]),
         0.9
       ) <= MAX_ROTATION_DEG_PER_SECOND;
+    const average = meanHorizontal(recent);
+    const along = dot(average, this.axis);
+    const lateral = Math.hypot(
+      ...average.map((v, i) => v - along * this.axis[i])
+    );
+    const braking = stable && along < -DEPARTURE_ACCEL && lateral < -along;
     const deferred = this.deferredStop;
     if (deferred) {
+      // A new brake outside the previous rest window is independent. Keep
+      // the deadline through score dips while the same brake continues.
       if (
         !stable ||
         veto != null ||
-        t > deferred.expiresAtMs ||
+        (braking && t - this.brakeMs > REST_WINDOW_MS) ||
         eligibleDepartureSensorMs(leg, t) !== deferred.departureMs
       ) {
         this.deferredStop = null;
-      } else if (sustainedAccel) {
+      } else if (sustainedAccel || t > deferred.expiresAtMs) {
         deferred.peakMs = Number.NEGATIVE_INFINITY;
       } else {
         // The first peak is spent. Require another majority vote within
@@ -630,12 +644,6 @@ class BrakeReleaseEvidence {
           return true;
       }
     }
-    const average = meanHorizontal(recent);
-    const along = dot(average, this.axis);
-    const lateral = Math.hypot(
-      ...average.map((v, i) => v - along * this.axis[i])
-    );
-    const braking = stable && along < -DEPARTURE_ACCEL && lateral < -along;
     const releasing = stable && along > 0.2 && lateral < along;
     // A changing field vetoes a stop while the train is braking. Keep a
     // separate history for sustained braking with uninterrupted magnetic data.

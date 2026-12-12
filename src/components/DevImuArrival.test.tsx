@@ -1483,6 +1483,89 @@ describe('Canary ETA for a single rail leg', () => {
       if (allowed) expect(store.get(stationForHeaderAtom)).toBe(f);
     });
 
+    it.each([
+      { initial: null, offset: -300, accepted: true },
+      { initial: null, offset: -200, accepted: true },
+      { initial: null, offset: -10_000, accepted: true },
+      { initial: null, offset: -10_001, accepted: false },
+      { initial: null, offset: 1, accepted: false },
+      { initial: -101, offset: -300, accepted: true },
+      { initial: -100, offset: -300, accepted: false },
+      { initial: -99, offset: -300, accepted: false },
+    ])(
+      'rechecks a delayed position at the following stop (first $initial, offset $offset ms)',
+      ({ initial, offset, accepted }) => {
+        const { store, trial, stepBy, stopFix, restartFix, fix, e, f } =
+          begin();
+        stepBy(360, 'stop');
+        stepBy(10);
+        stopFix();
+        stepBy(20, 'running');
+        stepBy(10);
+        restartFix();
+        stepBy(90, 'running', 'stop');
+        expect(store.get(stationAtom)).toBe(e);
+        stepBy(30, 'running');
+        stepBy(100);
+        const pair = { ...f, latitude: 35.045 };
+        if (initial == null) act(() => store.set(locationAtom, null));
+        else fix(800, pair, 8, initial);
+        stepBy(0, 'running', 'stop');
+        expect(store.get(stationAtom)).toBe(e);
+        stepBy(0.2);
+        jest.spyOn(trial, 'lastMotionTimeMs', 'get').mockReturnValue(621_200);
+        fix(800, pair, 0, offset);
+        expect(store.get(stationAtom)).toBe(accepted ? f : e);
+        if (accepted)
+          expect(store.get(currentStationVisitAtom)).toMatchObject({
+            station: f,
+            timestamp: Date.now(),
+            source: 'imu',
+          });
+      }
+    );
+
+    it.each([false, true])(
+      'uses the last fix actually tried for a delayed comparison (newer: %s)',
+      (newer) => {
+        const { store, trial, stepBy, stopFix, restartFix, fix, a, d, e } =
+          begin();
+        stepBy(360, 'stop');
+        stepBy(10);
+        stopFix();
+        stepBy(20, 'running');
+        stepBy(10);
+        restartFix();
+        stepBy(90);
+        fix(1200, d, 8, -500);
+        stepBy(0, 'running', 'stop');
+        stepBy(0.1);
+        const motion = jest.spyOn(trial, 'lastMotionTimeMs', 'get');
+        motion.mockReturnValue(491_100);
+        fix(1200, d, 8, -300);
+        expect(store.get(stationAtom)).toBe(a);
+        stepBy(0.1);
+        motion.mockReturnValue(491_200);
+        fix(1200, e, 0, newer ? -300 : -401);
+        expect(store.get(stationAtom)).toBe(newer ? e : a);
+      }
+    );
+
+    it.each([-300, -200, -199])(
+      'keeps pre-stop positions out of restart history (offset %s ms)',
+      (offset) => {
+        const { store, stepBy, fix, restartFix, a, d, e } = begin();
+        stepBy(360, 'stop');
+        stepBy(0.2);
+        fix(800, { ...d, latitude: 35.025 }, 0, offset);
+        stepBy(29.8, 'running');
+        stepBy(10);
+        restartFix();
+        stepBy(90, 'stop');
+        expect(store.get(stationAtom)).toBe(offset > -200 ? e : a);
+      }
+    );
+
     const motionAt = (timeMs: number, x = 0, gravity = 9.81) => ({
       timeMs,
       acceleration: { x, y: 0, z: 0 },

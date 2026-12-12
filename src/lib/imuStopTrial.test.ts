@@ -288,6 +288,78 @@ test.each([
 });
 
 test.each([
+  'same brake',
+  'same brake after a score dip',
+  'second brake',
+  'different departure',
+] as const)(
+  'keeps the first deadline during continuous braking (%s)',
+  (scenario) => {
+    const primary = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/stop-forest.json'
+      ),
+      'trees',
+      [[[0.1]]]
+    );
+    const auxiliary = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/brake-release-forest.json'
+      ),
+      'trees',
+      [[[0.4]]]
+    );
+    try {
+      const trial = new ImuStopTrial();
+      let departure = 1000;
+      trial.guidanceLeg = {
+        etaSeconds: 50,
+        distanceM: 1000,
+        getDepartureSensorMs: () => departure,
+      };
+      let firstStop: number | undefined;
+      for (let i = 0; i <= 750; i++) {
+        // The first deferral is at 35.5 s and expires at 59.5 s. Braking
+        // continues through 61 s, including a high score after expiry.
+        const second = scenario === 'second brake';
+        const dip = scenario === 'same brake after a score dip';
+        if (i === 345) primary.replaceValue([[[0.7]]]);
+        if (i === 601 && (second || dip)) primary.replaceValue([[[0.1]]]);
+        if (i === 610 && scenario === 'different departure') departure = 2000;
+        if (i === 685 && (second || dip)) primary.replaceValue([[[0.7]]]);
+        if (i === 701) primary.replaceValue([[[0.1]]]);
+        if (i === 710) primary.replaceValue([[[0.5]]]);
+        if (i === 711) primary.replaceValue([[[0.1]]]);
+        let x = 0;
+        if (i >= 10 && i < 35) x = 0.6;
+        if (i >= 290 && i <= 700 && !(second && i > 610 && i < 660)) x = -0.35;
+        const z = i < 710 ? (i % 2 ? 0.2 : -0.2) : 0;
+        const observation = trial.step(
+          {
+            timeMs: i * 100,
+            acceleration: { x, y: 0, z },
+            accelerationIncludingGravity: { x, y: 0, z: 9.81 + z },
+            rotationDegPerSecond: 0,
+          },
+          true
+        );
+        if (i === 355) {
+          expect(observation?.baseline).toBe('stop');
+          expect(observation?.guardedRestart).toBe('running');
+        }
+        if (observation?.guardedRestart === 'stop') firstStop ??= i;
+      }
+      if (scenario === 'second brake' || scenario === 'different departure')
+        expect(firstStop).toBe(735);
+      else expect(firstStop).toBeUndefined();
+    } finally {
+      primary.restore();
+      auxiliary.restore();
+    }
+  }
+);
+
+test.each([
   'release',
   'curve',
   'gap',

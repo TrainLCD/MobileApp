@@ -141,7 +141,7 @@ export class ImuStopRecovery {
     observedAt: number;
     fixes: LocationObject[];
     attempt?: {
-      fixTimestamp: number;
+      fixTimestamp?: number;
       elapsed: number;
       comparison?: Departure;
     };
@@ -207,18 +207,23 @@ export class ImuStopRecovery {
     if (!(age >= 0 && age <= LOCATION_TIME_INTERVAL)) return;
     if (this.stop) {
       const { fixes, observedAt, attempt, sensorMs } = this.stop;
-      if (fix.timestamp <= (fixes.at(-1)?.timestamp ?? observedAt)) return;
-      fixes.push(fix);
-      // Keep the last fix preceding the earliest possible restart as well.
-      if (lookbackMs != null)
-        while (fixes.length > 1 && fixes[1].timestamp <= now - lookbackMs)
-          fixes.shift();
+      // A fix acquired just before the stop may arrive after it. It can
+      // identify this stop, but cannot be evidence for a later restart.
+      if (fix.timestamp > (fixes.at(-1)?.timestamp ?? observedAt)) {
+        fixes.push(fix);
+        // Keep the last fix preceding the earliest possible restart as well.
+        if (lookbackMs != null)
+          while (fixes.length > 1 && fixes[1].timestamp <= now - lookbackMs)
+            fixes.shift();
+      }
       // A comparison is emitted only on the motion transition. Check that
       // samples are still arriving even before the next one can report a gap.
       if (
         this.motionStopped &&
-        attempt?.comparison &&
-        fix.timestamp > attempt.fixTimestamp &&
+        attempt?.comparison?.etaDeparture &&
+        fix.timestamp > attempt.comparison.etaDeparture.observedAtMs &&
+        (attempt.fixTimestamp == null ||
+          fix.timestamp > attempt.fixTimestamp) &&
         motionMs != null &&
         motionMs >= sensorMs &&
         now - observedAt <= motionMs - sensorMs + MAX_GAP_SECONDS * 1000
@@ -315,16 +320,16 @@ export class ImuStopRecovery {
     if (
       previous &&
       (!fix ||
-        fix !== stop.fixes.at(-1) ||
-        fix.timestamp <= previous.fixTimestamp ||
+        (!comparison && fix !== stop.fixes.at(-1)) ||
+        (previous.fixTimestamp != null &&
+          fix.timestamp <= previous.fixTimestamp) ||
         fix.timestamp > now ||
         now - fix.timestamp > LOCATION_TIME_INTERVAL)
     )
       return;
     stop.attempt = {
-      // A future timestamp is not evidence against a later, valid measurement.
-      fixTimestamp:
-        fix && fix.timestamp <= now ? fix.timestamp : stop.observedAt,
+      // Only a timestamp actually evaluated can rule out a delayed fix.
+      fixTimestamp: fix && fix.timestamp <= now ? fix.timestamp : undefined,
       elapsed: observedElapsed,
       comparison,
     };
