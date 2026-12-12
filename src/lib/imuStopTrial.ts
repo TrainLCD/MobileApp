@@ -451,10 +451,28 @@ const SUSTAINED_ACCEL_COHERENCE = 0.85;
 // Keep a vibration-confirmed run streak across brief phone rotations while
 // magnetic field variation and running vibration scores continue.
 const MAX_VIBRATION_ROTATION_BRIDGE_MS = 4_000;
+// Stationary phone handling near car metalwork typically creates 1–15 µT of
+// field variation, whereas traction-motor variation while running exceeds 20 µT.
+const ROTATION_FIELD_CUTOFF = 20;
+// Subway tunnel pressure waves routinely exceed 0.7–5.5 hPa (15 s range),
+// whereas flat surface lines stay below ~0.6 hPa. Requiring a strong tunnel
+// wave before confirming a barometer-assisted stop prevents false stops on
+// surface lines while catching subway stops even during phone handling.
+const TUNNEL_PRESSURE_WAVE_HPA = 0.65;
+const TUNNEL_STOP_STABLE_MS = 5_000;
+// Match BarometerWindow's non-hysteresis STABLE entry threshold (0.08 hPa) so
+// hysteresis drift up to 0.144 hPa cannot accumulate toward the 5 s timer,
+// while still accepting platform settling curves (0.06–0.08 -> <= 0.06 hPa).
+const TUNNEL_STOP_STABLE_HPA = 0.08;
+const TUNNEL_STOP_RANGE_HPA = 0.06;
+const TUNNEL_DEPARTURE_WAVE_HPA = 0.3;
 
-function hasSustainedHorizontalAcceleration(frames: Frame[], seconds: number) {
+function assessSustainedHorizontalAcceleration(
+  frames: Frame[],
+  seconds: number
+): boolean | null {
   const recent = frames.filter((row) => row.seconds >= seconds - 2);
-  if (recent.length < 8) return false;
+  if (recent.length < 8) return null;
   let sx = 0;
   let sy = 0;
   let sz = 0;
@@ -472,6 +490,10 @@ function hasSustainedHorizontalAcceleration(frames: Frame[], seconds: number) {
     mag > 0 &&
     vec / mag >= SUSTAINED_ACCEL_COHERENCE
   );
+}
+
+function hasSustainedHorizontalAcceleration(frames: Frame[], seconds: number) {
+  return assessSustainedHorizontalAcceleration(frames, seconds) === true;
 }
 
 class ConfirmedStop {
@@ -541,7 +563,8 @@ class ConfirmedStop {
     gapMs: number,
     up?: number[],
     quietField = false,
-    sustainedAccel = false
+    sustainedAccel = false,
+    rotationMagneticSuppressed = false
   ) {
     const t = sample.timeMs;
     if (gapMs > MAX_GAP_SECONDS * 1000) {
@@ -598,7 +621,8 @@ class ConfirmedStop {
     if (p == null) return null;
     const continuous = t - this.lastScoreAt <= 800;
     const fieldSettled = continuous && this.previousVeto && quietField;
-    this.previousVeto = veto === true;
+    this.previousVeto =
+      veto === true || (this.guardRestart && rotationMagneticSuppressed);
     if (!continuous) {
       this.highScoreSince = null;
       this.aboveSince = null;
@@ -615,6 +639,12 @@ class ConfirmedStop {
     if (veto && (this.lastStopFromVibration || this.runningSince <= t - 2000)) {
       this.aboveSince = null;
       return true;
+    }
+    // Phone rotation disables the stationary magnetic veto, but active field
+    // variation during handling must not confirm a false mid-run stop.
+    if (this.guardRestart && rotationMagneticSuppressed) {
+      this.aboveSince = null;
+      return false;
     }
     // A complete quiet field window after a veto corroborates a sustained
     // motion score. Missing field or phone rotation cannot supply this evidence.
@@ -663,6 +693,24 @@ class ConfirmedStop {
       this.highScoreSince != null &&
       t - this.highScoreSince >= 1000
     );
+  }
+
+  get runStartMs() {
+    return this.runningSince;
+  }
+
+  protected setRunning(startedAtMs: number) {
+    this.lastStopFromVibration = false;
+    this.phase = 'running';
+    this.runningSince = startedAtMs;
+    this.calibrationUp = null;
+    this.brakeRelease = null;
+    this.highScoreSince = null;
+    this.previousVeto = false;
+    this.stoppedAt = null;
+    this.quietSince = null;
+    this.aboveSince = null;
+    this.detector = departureDetector();
   }
 
   confirmStop(t: number) {
@@ -735,6 +783,25 @@ class GuidedStop extends ConfirmedStop {
     this.observedRun = false;
   }
 
+  override get runStartMs() {
+    const baseStartMs = super.runStartMs;
+    if (this.phase === 'running' && Number.isFinite(baseStartMs)) {
+      return baseStartMs;
+    }
+    return this.vibrationRunningSince ?? baseStartMs;
+  }
+
+  syncRunning(t: number, startedAtMs = t) {
+    const startMs = Number.isFinite(startedAtMs) ? startedAtMs : t;
+    this.setRunning(startMs);
+    this.lastRawPhase = this.phase;
+    this.guidancePhase = 'running';
+    this.vibrationConfirmedAt = t;
+    this.vibrationRunningSince = startMs;
+    this.clearEvidence();
+    this.observedRun = false;
+  }
+
   canPressureConfirmStop(
     t: number,
     sustainedAccel: boolean,
@@ -759,7 +826,8 @@ class GuidedStop extends ConfirmedStop {
     veto: boolean | null,
     quietField: boolean,
     magneticActive = false,
-    sustainedAccel = false
+    sustainedAccel = false,
+    rotationSuppressed = false
   ) {
     if (gapMs > MAX_GAP_SECONDS * 1000) {
       this.clearEvidence();
@@ -773,7 +841,7 @@ class GuidedStop extends ConfirmedStop {
       guidanceFieldSettled =
         continuous && this.previousGuidanceVeto && quietField;
       if (!continuous) this.clearEvidence();
-      this.previousGuidanceVeto = veto === true;
+      this.previousGuidanceVeto = veto === true || rotationSuppressed;
       this.lastScore = t;
       if (motion >= 0.5 && !sustainedAccel) this.recentPeak = t;
       const directVibrating =
@@ -841,7 +909,7 @@ class GuidedStop extends ConfirmedStop {
         this.guidanceAboveSince = null;
       } else {
         this.guidanceHighScoreSince ??= t;
-        if (veto) {
+        if (veto || rotationSuppressed) {
           this.guidanceAboveSince = null;
         } else {
           if (guidanceFieldSettled && t - this.guidanceHighScoreSince >= 1000)
@@ -870,6 +938,7 @@ class GuidedStop extends ConfirmedStop {
       t - this.restSince >= 2000 &&
       t - this.recentPeak <= 10_000 &&
       !veto &&
+      !rotationSuppressed &&
       (raw !== 'running' || quietField) &&
       (raw !== 'stop' || veto == null || (quietField && motion >= 0.5));
     if (primaryModelStop || restConfirmedStop) {
@@ -895,9 +964,20 @@ export class ImuStopTrial {
   // Guidance may have advanced to a station that the reference never detected.
   // Retain that accepted trajectory as the fallback for subsequent live legs.
   private committedGuidance: GuidedStop | null = null;
+  private tunnelPeakRangeHpa = 0;
+  private tunnelStableSinceMs: number | null = null;
+  private baroStableWhileStopped = false;
+  private baroVariableSinceMs: number | null = null;
 
   private get liveDetector() {
     return this.assisted ?? this.committedGuidance ?? this.guardedRestart;
+  }
+
+  private resetTunnelBarometerState() {
+    this.tunnelPeakRangeHpa = 0;
+    this.tunnelStableSinceMs = null;
+    this.baroStableWhileStopped = false;
+    this.baroVariableSinceMs = null;
   }
 
   // Only the live guidance starts from GPS. Reference classifiers observe
@@ -918,6 +998,7 @@ export class ImuStopTrial {
     this.guardedRestart.syncStopped(t);
     this.committedGuidance?.syncStopped(t);
     this.assisted?.syncStopped(t);
+    this.resetTunnelBarometerState();
   }
 
   constructor(
@@ -964,6 +1045,7 @@ export class ImuStopTrial {
       ![norm, rotation, a.x, a.y, a.z].every(Number.isFinite)
     ) {
       this.frames = [];
+      this.tunnelStableSinceMs = null;
       if (this.previous)
         diagnose?.({ kind: 'window', sensorMs: t, reason: 'invalid' });
       this.previous = null;
@@ -979,6 +1061,7 @@ export class ImuStopTrial {
     if (gapMs > MAX_GAP_SECONDS * 1000) {
       // Restart the model window without resetting the confirmed travel phase.
       this.frames = [];
+      this.tunnelStableSinceMs = null;
       diagnose?.({
         kind: 'window',
         sensorMs: t,
@@ -1014,11 +1097,19 @@ export class ImuStopTrial {
 
     let p: number | null = null;
     let magneticSd: number | null = null;
+    let stableRotation = true;
     let veto = false;
     let quietField = false;
     if (seconds >= this.nextScoreSeconds) {
       this.nextScoreSeconds = seconds + 0.45;
       p = probability(this.frames, seconds);
+      const recent = this.frames.filter((row) => row.seconds >= seconds - 2);
+      stableRotation =
+        recent.length >= 8 &&
+        quantile(
+          recent.map((row) => row.signals[2]),
+          0.9
+        ) <= MAX_ROTATION_DEG_PER_SECOND;
       const field = this.field.filter(
         (f) => f.timeMs >= t - 2000 && f.timeMs <= t
       );
@@ -1030,13 +1121,6 @@ export class ImuStopTrial {
         )
       ) {
         magneticSd = sd(field.map((f) => f.magnitude));
-        const recent = this.frames.filter((row) => row.seconds >= seconds - 2);
-        const stableRotation =
-          recent.length >= 8 &&
-          quantile(
-            recent.map((row) => row.signals[2]),
-            0.9
-          ) <= MAX_ROTATION_DEG_PER_SECOND;
         veto = stableRotation && magneticSd > FIELD_CUTOFF;
         quietField = stableRotation && magneticSd <= FIELD_CUTOFF;
       }
@@ -1044,6 +1128,7 @@ export class ImuStopTrial {
     const baseline = this.baseline.phase;
     const magnetic = this.magnetic.phase;
     const previousAssisted = this.liveDetector.guidancePhase;
+    const priorRunStartMs = this.liveDetector.runStartMs;
     const resumedUnassisted =
       this.assisted != null && pressureWindow === undefined;
     if (resumedUnassisted) this.assisted = null;
@@ -1053,6 +1138,22 @@ export class ImuStopTrial {
     const fieldVeto = useMagneticGuidance && magneticSd != null ? veto : null;
     const magneticActive =
       useMagneticGuidance && magneticSd != null && magneticSd > FIELD_CUTOFF;
+    const rotationMagneticSuppressed =
+      useMagneticGuidance &&
+      magneticSd != null &&
+      magneticSd > ROTATION_FIELD_CUTOFF &&
+      fieldVeto === false;
+    const baroEvidence = pressureWindow
+      ? pressureWindow.evidence(t)
+      : undefined;
+    const baroTunnelRunning =
+      baroEvidence?.status === 'VARIABLE' &&
+      baroEvidence.rangeHpa != null &&
+      (baroEvidence.rangeHpa >= TUNNEL_DEPARTURE_WAVE_HPA ||
+        this.tunnelPeakRangeHpa >= TUNNEL_PRESSURE_WAVE_HPA);
+    const assistedRotationSuppressed =
+      rotationMagneticSuppressed ||
+      (p != null && baroTunnelRunning && !stableRotation);
     const sustainedAccel =
       p != null && hasSustainedHorizontalAcceleration(this.frames, seconds);
     const guardedMagneticVeto = this.guardedRestart.step(
@@ -1062,7 +1163,8 @@ export class ImuStopTrial {
       gapMs,
       up,
       useMagneticGuidance && quietField,
-      sustainedAccel
+      sustainedAccel,
+      rotationMagneticSuppressed
     );
     const brakeReleaseConfirmed = this.guardedRestart.confirmBrakeRelease(
       this.frames,
@@ -1082,7 +1184,10 @@ export class ImuStopTrial {
         gapMs,
         up,
         useMagneticGuidance && quietField,
-        sustainedAccel
+        sustainedAccel,
+        detector === this.assisted
+          ? assistedRotationSuppressed
+          : rotationMagneticSuppressed
       );
       detector.confirmBrakeRelease(
         this.frames,
@@ -1108,19 +1213,102 @@ export class ImuStopTrial {
         fieldVeto,
         useMagneticGuidance && quietField,
         magneticActive,
-        sustainedAccel
+        sustainedAccel,
+        detector === this.assisted
+          ? assistedRotationSuppressed
+          : rotationMagneticSuppressed
       );
+    }
+    // If the unassisted detector falsely stopped mid-tunnel during phone
+    // rotation, fork the pressure-assisted trajectory so it stays running.
+    if (
+      this.assisted == null &&
+      previousAssisted === 'running' &&
+      this.liveDetector.guidancePhase === 'stop' &&
+      p != null &&
+      baroTunnelRunning &&
+      !stableRotation
+    ) {
+      this.assisted = new GuidedStop();
+      this.assisted.syncRunning(t, priorRunStartMs);
     }
     const candidatePressure =
       p != null &&
       (this.liveDetector.pressureEligible ||
         this.liveDetector.canPressureConfirmStop(t, sustainedAccel, fieldVeto))
-        ? pressureWindow?.evidence(t)
+        ? baroEvidence
         : undefined;
-    const pressureConfirmed = candidatePressure?.status === 'STABLE';
+    let tunnelStopConfirmed = false;
+    let tunnelDepartureConfirmed = false;
+    let tunnelDepartureStartMs: number | null = null;
+    if (
+      !baroEvidence ||
+      baroEvidence.status === 'MISSING' ||
+      baroEvidence.status === 'STALE' ||
+      baroEvidence.status === 'WARMING'
+    ) {
+      this.resetTunnelBarometerState();
+    } else if (this.liveDetector.guidancePhase === 'running') {
+      this.baroStableWhileStopped = false;
+      this.baroVariableSinceMs = null;
+      if (baroEvidence.status === 'VARIABLE' && baroEvidence.rangeHpa != null) {
+        this.tunnelPeakRangeHpa = Math.max(
+          this.tunnelPeakRangeHpa,
+          baroEvidence.rangeHpa
+        );
+        this.tunnelStableSinceMs = null;
+      } else if (
+        baroEvidence.status === 'STABLE' &&
+        baroEvidence.rangeHpa != null
+      ) {
+        if (
+          this.tunnelPeakRangeHpa >= TUNNEL_PRESSURE_WAVE_HPA &&
+          baroEvidence.rangeHpa <= TUNNEL_STOP_STABLE_HPA
+        ) {
+          this.tunnelStableSinceMs ??= t;
+          if (
+            t - this.tunnelStableSinceMs >= TUNNEL_STOP_STABLE_MS &&
+            baroEvidence.rangeHpa <= TUNNEL_STOP_RANGE_HPA &&
+            assessSustainedHorizontalAcceleration(this.frames, seconds) ===
+              false
+          ) {
+            tunnelStopConfirmed = true;
+            this.tunnelPeakRangeHpa = 0;
+            this.tunnelStableSinceMs = null;
+          }
+        } else {
+          this.tunnelStableSinceMs = null;
+        }
+      }
+    } else {
+      this.tunnelPeakRangeHpa = 0;
+      this.tunnelStableSinceMs = null;
+      if (baroEvidence.status === 'STABLE') {
+        this.baroStableWhileStopped = true;
+        this.baroVariableSinceMs = null;
+      } else if (
+        baroEvidence.status === 'VARIABLE' &&
+        baroEvidence.rangeHpa != null &&
+        this.baroStableWhileStopped
+      ) {
+        this.baroVariableSinceMs ??= t;
+        if (baroEvidence.rangeHpa >= TUNNEL_DEPARTURE_WAVE_HPA) {
+          tunnelDepartureConfirmed = true;
+          tunnelDepartureStartMs = this.baroVariableSinceMs;
+          this.baroStableWhileStopped = false;
+          this.baroVariableSinceMs = null;
+          this.tunnelPeakRangeHpa = baroEvidence.rangeHpa;
+        }
+      }
+    }
+    const pressureConfirmed =
+      candidatePressure?.status === 'STABLE' || tunnelStopConfirmed;
     if (pressureConfirmed) {
       this.assisted ??= new GuidedStop();
       this.assisted.syncStopped(t);
+    } else if (tunnelDepartureConfirmed) {
+      this.assisted ??= new GuidedStop();
+      this.assisted.syncRunning(t, tunnelDepartureStartMs ?? t);
     }
     const effectivePhase = this.liveDetector.guidancePhase;
     const guardedPhase = this.guardedRestart.guidancePhase;
@@ -1170,7 +1358,7 @@ export class ImuStopTrial {
       ...(comparisonChanged && {
         comparisonChanged: true,
         pressureAssistEnabled: pressureWindow !== undefined,
-        barometer: candidatePressure ?? pressureWindow?.evidence(t),
+        barometer: candidatePressure ?? baroEvidence,
       }),
       ...(pressureConfirmed && { pressureReleaseConfirmed: true }),
       stopProbability: p,
