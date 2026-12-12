@@ -33,6 +33,10 @@ type Frame = {
 };
 type Field = { timeMs: number; magnitude: number };
 export type StopTrialPhase = 'waiting' | 'running' | 'stop';
+export type StopTrialLeg = Pick<Leg, 'distanceM' | 'etaSeconds'> & {
+  /** Departure used by ride guidance, on the motion sensor's clock. */
+  getDepartureSensorMs?: () => number | null;
+};
 export type StopTrialObservation = {
   timeMs: number;
   accelerationStartMs?: number;
@@ -213,6 +217,7 @@ const departureDetector = () =>
   });
 
 const STOP_PROBABILITY = 0.65;
+const MAX_SCORE_GAP_MS = 800;
 const BRAKE_WINDOW_MS = 2000;
 const BRAKE_MEMORY_MS = 24_000;
 // A slow phone tilt (< 15 deg/s) leaks gravity into linear acceleration.
@@ -620,7 +625,7 @@ class ConfirmedStop {
     }
     this.aboveThresholdMs = null;
     if (p == null) return null;
-    const continuous = t - this.lastScoreAt <= 800;
+    const continuous = t - this.lastScoreAt <= MAX_SCORE_GAP_MS;
     const fieldSettled = continuous && this.previousVeto && quietField;
     this.previousVeto =
       veto === true || (this.guardRestart && rotationMagneticSuppressed);
@@ -838,7 +843,7 @@ class GuidedStop extends ConfirmedStop {
     }
     let guidanceFieldSettled = false;
     if (motion != null) {
-      const continuous = t - this.lastScore <= 800;
+      const continuous = t - this.lastScore <= MAX_SCORE_GAP_MS;
       guidanceFieldSettled =
         continuous && this.previousGuidanceVeto && quietField;
       if (!continuous) this.clearEvidence();
@@ -952,7 +957,7 @@ class GuidedStop extends ConfirmedStop {
 }
 
 export class ImuStopTrial {
-  guidanceLeg?: Pick<Leg, 'distanceM' | 'etaSeconds'>;
+  guidanceLeg?: StopTrialLeg;
   private frames: Frame[] = [];
   private field: Field[] = [];
   private previous: MotionSample | null = null;
@@ -967,6 +972,10 @@ export class ImuStopTrial {
   private committedGuidance: GuidedStop | null = null;
   private tunnelPeakRangeHpa = 0;
   private tunnelStableSinceMs: number | null = null;
+  private shortPressureScore: {
+    timeMs: number;
+    departureSensorMs: number;
+  } | null = null;
   private baroStableWhileStopped = false;
   private baroVariableSinceMs: number | null = null;
 
@@ -977,6 +986,7 @@ export class ImuStopTrial {
   private resetTunnelBarometerState() {
     this.tunnelPeakRangeHpa = 0;
     this.tunnelStableSinceMs = null;
+    this.shortPressureScore = null;
     this.baroStableWhileStopped = false;
     this.baroVariableSinceMs = null;
   }
@@ -1047,6 +1057,7 @@ export class ImuStopTrial {
     ) {
       this.frames = [];
       this.tunnelStableSinceMs = null;
+      this.shortPressureScore = null;
       if (this.previous)
         diagnose?.({ kind: 'window', sensorMs: t, reason: 'invalid' });
       this.previous = null;
@@ -1063,6 +1074,7 @@ export class ImuStopTrial {
       // Restart the model window without resetting the confirmed travel phase.
       this.frames = [];
       this.tunnelStableSinceMs = null;
+      this.shortPressureScore = null;
       diagnose?.({
         kind: 'window',
         sensorMs: t,
@@ -1101,7 +1113,8 @@ export class ImuStopTrial {
     let stableRotation = true;
     let veto = false;
     let quietField = false;
-    if (seconds >= this.nextScoreSeconds) {
+    const scoreDue = seconds >= this.nextScoreSeconds;
+    if (scoreDue) {
       this.nextScoreSeconds = seconds + 0.45;
       p = probability(this.frames, seconds);
       const recent = this.frames.filter((row) => row.seconds >= seconds - 2);
@@ -1130,7 +1143,6 @@ export class ImuStopTrial {
     const magnetic = this.magnetic.phase;
     const previousAssisted = this.liveDetector.guidancePhase;
     const priorRunStartMs = this.liveDetector.runStartMs;
-    const priorRunHadKnownStart = this.liveDetector.phase === 'running';
     const resumedUnassisted =
       this.assisted != null && pressureWindow === undefined;
     if (resumedUnassisted) this.assisted = null;
@@ -1278,30 +1290,49 @@ export class ImuStopTrial {
       // Guidance freezes ETA eligibility at the stop edge, so accelerate
       // confirmation only after a known departure has opened that window.
       const etaSeconds = this.guidanceLeg?.etaSeconds;
-      const corroboratedStop =
+      const departureSensorMs =
         observedTunnelWave &&
         p != null &&
         p >= STOP_PROBABILITY &&
         useMagneticGuidance &&
-        quietField &&
-        priorRunHadKnownStart &&
+        quietField
+          ? this.guidanceLeg?.getDepartureSensorMs?.()
+          : null;
+      const corroboratedStop =
+        departureSensorMs != null &&
         etaSeconds != null &&
         etaSeconds > 0 &&
-        hasReachedImuArrivalTime(etaSeconds, (t - priorRunStartMs) / 1000) &&
+        hasReachedImuArrivalTime(etaSeconds, (t - departureSensorMs) / 1000) &&
         (settled ||
           (pressureWindow?.recentRangeHpa(t) ?? Number.POSITIVE_INFINITY) <=
             TUNNEL_STOP_RANGE_HPA);
+      const priorShortScore = this.shortPressureScore;
+      // Replace the candidate on model ticks, including unscorable ones.
+      if (scoreDue || !useMagneticGuidance) this.shortPressureScore = null;
       if (
         (stableLongEnough || corroboratedStop) &&
         assessSustainedHorizontalAcceleration(this.frames, seconds) === false
       ) {
-        tunnelStopConfirmed = true;
+        if (settled) {
+          tunnelStopConfirmed = true;
+        } else if (departureSensorMs != null) {
+          // A brief quiet patch in the tunnel can pass the short pressure
+          // window once. Require agreement on consecutive scores of this leg.
+          tunnelStopConfirmed =
+            priorShortScore?.departureSensorMs === departureSensorMs &&
+            t - priorShortScore.timeMs <= MAX_SCORE_GAP_MS;
+          if (!tunnelStopConfirmed)
+            this.shortPressureScore = { timeMs: t, departureSensorMs };
+        }
+      }
+      if (tunnelStopConfirmed) {
         this.tunnelPeakRangeHpa = 0;
         this.tunnelStableSinceMs = null;
       }
     } else {
       this.tunnelPeakRangeHpa = 0;
       this.tunnelStableSinceMs = null;
+      this.shortPressureScore = null;
       if (baroEvidence.status === 'STABLE') {
         this.baroStableWhileStopped = true;
         this.baroVariableSinceMs = null;

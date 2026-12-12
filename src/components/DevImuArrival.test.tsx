@@ -413,8 +413,13 @@ it.each([
         } else {
           await send(anchorSpeed != null ? 'running' : 'stop', 900);
         }
-        if (anchorSpeed != null)
-          expect(seed).toHaveBeenCalledWith(refreshBeforeSample ? 1000 : 900);
+        if (anchorSpeed != null) {
+          const firstSampleMs = refreshBeforeSample ? 1000 : 900;
+          expect(seed).toHaveBeenCalledWith(firstSampleMs);
+          expect(
+            step.mock.contexts.at(-1)?.guidanceLeg?.getDepartureSensorMs?.()
+          ).toBe(firstSampleMs - (Date.now() - (departureWallMs - 9900)));
+        }
         expect(store.get(stationAtom)).toBe(stops[0]);
         if (stoppedBeforeSample) {
           expect(store.get(activeImuDepartureAtom)).toBeNull();
@@ -761,6 +766,8 @@ it.each([
         store.set(backgroundTrialHandoffAtom, null);
       });
       expect(store.get(displayArrivedAtom)).toBe(false);
+      await send('running', 22_100);
+      expect(trial.guidanceLeg?.getDepartureSensorMs?.()).toBe(6000);
       // The fix is observed after departure, even on a fast test runner.
       const fixTime = Date.now() + 1;
       jest.spyOn(Date, 'now').mockReturnValue(fixTime);
@@ -1046,6 +1053,42 @@ describe('Canary ETA for a single rail leg', () => {
       );
     return { store, send, fix };
   };
+
+  it.each(['recording gap', 'manual correction'])(
+    'uses the republished departure for the recorded guidance leg after a %s',
+    (change) => {
+      const { store, send, fix } = start();
+      const departure = () =>
+        store.get(recordedGuidanceLegAtom)?.getDepartureSensorMs?.();
+      expect(departure()).toBeNull();
+      send('running', 2000);
+      expect(departure()).toBe(2000);
+      if (change === 'recording gap') {
+        act(() => store.set(recordedRidePhaseAtom, null));
+      } else {
+        const previousLeg = store.get(recordedGuidanceLegAtom);
+        act(() => {
+          store.set(manualStationCorrectionAtom, {
+            station: target,
+            stations: stops,
+            location: null,
+          });
+          store.set(stationAtom, target);
+          expect(previousLeg?.getDepartureSensorMs?.()).toBeNull();
+        });
+        fix(30, target);
+      }
+      expect(departure()).toBeNull();
+      send('running', 36_000);
+      expect(departure()).toBe(36_000);
+      advance(72_000);
+      send('stop', 108_000);
+      expect(store.get(stationForHeaderAtom)).toBe(
+        change === 'recording gap' ? target : terminus
+      );
+      expect(store.get(displayArrivedAtom)).toBe(true);
+    }
+  );
 
   it('withdraws the elapsed-time approach when a rejected stop spans the arrival window', () => {
     const { store, send } = start();
@@ -2082,7 +2125,11 @@ it('measures elapsed leg time from vibrationStartMs when vibration confirms depa
       // Confirmed running at 38 s (vibration started at 26 s), stopped at 65 s.
       // Elapsed from confirmation is only 27 s (< 36 s = 60% of 60 s ETA),
       // while elapsed from vibrationStartMs is 39 s (>= 36 s).
-      for (let t = 0; t <= 65_000; t += 100) send(t);
+      for (let t = 0; t < 65_000; t += 100) send(t);
+      expect(
+        stepSpy.mock.contexts.at(-1)?.guidanceLeg?.getDepartureSensorMs?.()
+      ).toBe(26_000);
+      send(65_000);
     });
     expect(store.get(stationAtom)).toBe(target);
     expect(store.get(displayArrivedAtom)).toBe(true);

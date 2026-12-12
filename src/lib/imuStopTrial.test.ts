@@ -665,6 +665,59 @@ describe('stop detection after sustained running vibration', () => {
     expect(vibrationStartMs).toBeLessThanOrEqual(27000);
   });
 
+  test('uses the observed vibration departure for an early pressure-assisted stop', () => {
+    const primary = jest.replaceProperty(
+      jest.requireActual('../../assets/imu/stop-forest.json'),
+      'trees',
+      [[[0.3]]]
+    );
+    jest.replaceProperty(
+      jest.requireActual('../../assets/imu/brake-release-forest.json'),
+      'trees',
+      [[[0.1]]]
+    );
+    const trial = new ImuStopTrial();
+    const barometer = new BarometerWindow();
+    let departureSensorMs: number | null = null;
+    for (let tick = 0; tick <= 750; tick++) {
+      const t = tick * 100;
+      if (tick % 10 === 0)
+        barometer.add(t, tick >= 470 && tick < 600 ? 1021 : 1020);
+      trial.addField(t, 50);
+      if (tick === 750) primary.replaceValue([[[0.7]]]);
+      const x = tick >= 260 && tick < 750 ? 0.3 * (-1) ** tick : 0;
+      const observation = trial.step(
+        {
+          timeMs: t,
+          acceleration: { x, y: 0, z: 0 },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+          rotationDegPerSecond: 0,
+        },
+        true,
+        undefined,
+        barometer
+      );
+      if (observation?.vibrationStartMs != null) {
+        departureSensorMs = observation.vibrationStartMs;
+        trial.guidanceLeg = {
+          distanceM: null,
+          etaSeconds: 60,
+          getDepartureSensorMs: () => departureSensorMs,
+        };
+      }
+      if (tick < 750) expect(observation?.assistedPhase).not.toBe('stop');
+      else
+        expect(observation).toMatchObject({
+          baseline: 'waiting',
+          guardedRestart: 'running',
+          assistedPhase: 'stop',
+          pressureReleaseConfirmed: true,
+        });
+    }
+    expect(departureSensorMs).toBeGreaterThanOrEqual(26000);
+    expect(departureSensorMs).toBeLessThanOrEqual(27000);
+  });
+
   test('arms the post-stop restart guard after a vibration-only stop', () => {
     const primary = jest.replaceProperty(
       jest.requireActual<{ trees: number[][][] }>(
@@ -1391,22 +1444,27 @@ test('confirms subway station stop from tunnel pressure wave settling even when 
   }
 });
 
-test.each([
-  'all sensors agree',
-  'fresh short pressure window',
-  'lagged short pressure window',
-  'gap in short pressure window',
-  'missing magnetic samples',
-  'changing magnetic field',
-  'phone rotation',
-  'braking',
-  'weak pressure wave',
-  'pressure still settling',
-  'before the arrival window',
-  'missing ETA',
+test.each<[string, number, boolean]>([
+  ['all sensors agree', 35_000, true],
+  ['fresh short pressure window', 35_500, true],
+  ['interrupted score in short pressure window', 36_500, true],
+  ['braking onset in short pressure window', 35_500, false],
+  ['changed departure in short pressure window', 35_500, false],
+  ['lagged short pressure window', 35_500, false],
+  ['gap in short pressure window', 35_500, false],
+  ['missing magnetic samples', 35_000, false],
+  ['changing magnetic field', 35_000, false],
+  ['phone rotation', 35_000, false],
+  ['braking', 35_000, false],
+  ['weak pressure wave', 35_000, false],
+  ['pressure still settling', 35_000, false],
+  ['before the arrival window', 35_000, false],
+  ['before the corrected arrival window', 35_500, true],
+  ['missing guidance departure', 35_000, false],
+  ['missing ETA', 35_000, false],
 ])(
   'only skips the tunnel pressure timer with corroboration (%s)',
-  (scenario) => {
+  (scenario, lastTickMs, expectedStop) => {
     const primary = jest.replaceProperty(
       jest.requireActual<{ trees: number[][][] }>(
         '../../assets/imu/stop-forest.json'
@@ -1418,6 +1476,11 @@ test.each([
     const trial = new ImuStopTrial();
     trial.guidanceLeg = {
       distanceM: null,
+      getDepartureSensorMs: () => {
+        if (scenario === 'missing guidance departure') return null;
+        if (scenario === 'before the corrected arrival window') return 5500;
+        return 2000;
+      },
       etaSeconds:
         scenario === 'missing ETA'
           ? null
@@ -1426,12 +1489,9 @@ test.each([
             : 50,
     };
     const shortWindow = scenario.endsWith('short pressure window');
-    const expectedStop =
-      scenario === 'all sensors agree' ||
-      scenario === 'fresh short pressure window';
     let decision: ReturnType<ImuStopTrial['step']> = null;
     try {
-      for (let t = 0; t <= 35_000; t += 100) {
+      for (let t = 0; t <= lastTickMs; t += 100) {
         if (
           t % 1000 === 0 &&
           !(scenario === 'lagged short pressure window' && t >= 34_000) &&
@@ -1459,7 +1519,25 @@ test.each([
         }
         let x = t >= 1000 && t < 3500 ? 0.6 : 0;
         if (scenario === 'braking' && t >= 33_000) x = -0.7;
+        if (
+          scenario === 'braking onset in short pressure window' &&
+          t >= 34_000
+        )
+          x = -0.9;
         if (t === 35_000) primary.replaceValue([[[0.7]]]);
+        if (scenario === 'interrupted score in short pressure window') {
+          if (t === 35_500) primary.replaceValue([[[0.2]]]);
+          if (t === 36_000) primary.replaceValue([[[0.7]]]);
+        }
+        if (
+          scenario === 'changed departure in short pressure window' &&
+          t === 35_500
+        ) {
+          trial.guidanceLeg = {
+            ...trial.guidanceLeg,
+            getDepartureSensorMs: () => 3000,
+          };
+        }
         decision = trial.step(
           {
             timeMs: t,
@@ -1472,10 +1550,10 @@ test.each([
           undefined,
           barometer
         );
-        if (t < 35_000) expect(decision?.assistedPhase).not.toBe('stop');
+        if (t < lastTickMs) expect(decision?.assistedPhase).not.toBe('stop');
       }
       expect(decision).toMatchObject({
-        timeMs: 35_000,
+        timeMs: lastTickMs,
         guardedRestart: 'running',
         assistedPhase: expectedStop ? 'stop' : 'running',
       });
