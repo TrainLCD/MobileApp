@@ -19,7 +19,7 @@ import {
   heldEtaArrivalStationAtom,
   holdingImuProgressAtom,
 } from '~/store/atoms/imuArrival';
-import { locationAtom } from '~/store/atoms/location';
+import { locationAtom, supersededLocationAtom } from '~/store/atoms/location';
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
 import {
   activeImuDepartureAtom,
@@ -130,6 +130,8 @@ export const useRefreshStation = (): void => {
   const holdingProgress = imuHold || held;
   const visit = useAtomValue(currentStationVisitAtom);
   const arrived = useAtomValue(displayArrivedAtom);
+  const autoModeEnabled = useAtomValue(autoModeEnabledAtom);
+  const supersededLocation = useAtomValue(supersededLocationAtom);
   // GPS精度に応じた実効閾値を算出する。補正の式はDevOverlayの診断表示と共有する
   // (呼び出し側で組み直すと、持ち出した実効閾値が実際の判定と食い違う)
   const accuracyBonus = useMemo(() => getAccuracyBonus(accuracy), [accuracy]);
@@ -143,7 +145,12 @@ export const useRefreshStation = (): void => {
   );
   const effectiveApproachingThreshold = approachingThreshold + accuracyBonus;
 
-  const [expiredSpeedFix, setExpiredSpeedFix] = useState<typeof location>(null);
+  // iOSの到着判定では測位を受け取った時点の速度を使う。駅情報の更新だけで
+  // 走行中の速度が失効したり、低速時の再判定を迂回したりしないようにする。
+  const speedAtReceipt = useMemo(
+    () => freshRailSpeed(location, Date.now()),
+    [location]
+  );
   const arrival = useMemo(() => {
     if (holdingProgress) return false;
     if (latitude == null || longitude == null || !nearestStation) {
@@ -186,8 +193,8 @@ export const useRefreshStation = (): void => {
       !getIsPass(nearestStation, location?.timestamp)
     ) {
       const speed =
-        location === expiredSpeedFix
-          ? null
+        within && NEEDS_LOCATION_HEARTBEAT
+          ? speedAtReceipt
           : freshRailSpeed(location, Date.now());
       // A stationary or speedless fix just outside the radius can still overlap
       // the confirmed IMU arrival. Do not carry that visit to a distant fix.
@@ -264,7 +271,7 @@ export const useRefreshStation = (): void => {
     return within ? { observedAtMs: Date.now() } : false;
   }, [
     location,
-    expiredSpeedFix,
+    speedAtReceipt,
     recoveryVisit,
     arrived,
     visit,
@@ -275,12 +282,26 @@ export const useRefreshStation = (): void => {
     nearestStation,
     holdingProgress,
   ]);
+  const [speedExpiry, setSpeedExpiry] = useState<{
+    fix: NonNullable<typeof location>;
+    observedAtMs: number;
+  } | null>(null);
   const waitingForSpeedExpiry = arrival === 'waiting-for-speed-expiry';
-  const isArrived = !waitingForSpeedExpiry && Boolean(arrival);
+  const canRecheckSpeed =
+    waitingForSpeedExpiry &&
+    !autoModeEnabled &&
+    location !== supersededLocation;
+  // タイマー発火と同じ描画で棄却やモード変更が反映される場合もある。
+  const expiredArrival =
+    canRecheckSpeed && speedExpiry?.fix === location ? speedExpiry : null;
+  const isArrived = waitingForSpeedExpiry ? !!expiredArrival : Boolean(arrival);
+  const observedAtMs =
+    typeof arrival === 'object'
+      ? arrival.observedAtMs
+      : expiredArrival?.observedAtMs;
 
   useEffect(() => {
-    if (!waitingForSpeedExpiry || !location || store.get(autoModeEnabledAtom))
-      return;
+    if (!canRecheckSpeed || !location) return;
     // 測位から10秒ちょうどまでは有効。遅延配信でも受信時刻から待ち直さない。
     const expiresAt = Math.floor(railSpeedValidUntil(location)) + 1;
     let timer: ReturnType<typeof setTimeout>;
@@ -295,16 +316,17 @@ export const useRefreshStation = (): void => {
       const correction = store.get(manualStationCorrectionAtom);
       if (
         store.get(locationAtom) !== location ||
+        store.get(supersededLocationAtom) === location ||
         store.get(autoModeEnabledAtom) ||
         (correction?.location === location &&
           correction.stations === store.get(stationsAtom))
       )
         return;
-      setExpiredSpeedFix(location);
+      setSpeedExpiry({ fix: location, observedAtMs: now });
     };
     check();
     return () => clearTimeout(timer);
-  }, [waitingForSpeedExpiry, location, store]);
+  }, [canRecheckSpeed, location, store]);
 
   const isApproaching = useMemo((): boolean => {
     if (
@@ -483,8 +505,8 @@ export const useRefreshStation = (): void => {
       outsideFix.current = null;
     }
     if (!isArrived) lastArrivedStationIdRef.current = null;
-    if (typeof arrival === 'object' && arrival.observedAtMs != null) {
-      lastArrivedTimeRef.current = arrival.observedAtMs;
+    if (observedAtMs != null) {
+      lastArrivedTimeRef.current = observedAtMs;
       lastArrivedStationIdRef.current = nearestStation.id ?? null;
     }
     const observedStation = isArrived ? nearestStation : passedStation;
@@ -568,6 +590,7 @@ export const useRefreshStation = (): void => {
     correctedStation,
     approachingStation,
     arrival,
+    observedAtMs,
     holdingProgress,
     visit,
     location,

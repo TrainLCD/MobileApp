@@ -2,10 +2,14 @@ import { act, renderHook } from '@testing-library/react-native';
 import { useLowPowerMode } from 'expo-battery';
 import { createStore, Provider } from 'jotai';
 import { TransportType } from '~/@types/graphql';
-import { LOCATION_DISTANCE_INTERVAL } from '~/constants/location';
+import {
+  LOCATION_DISTANCE_INTERVAL,
+  MAX_PERMIT_ACCURACY,
+} from '~/constants/location';
+import { store as appStore } from '~/store';
 import { powerSavingLocationEnabledAtom } from '~/store/atoms/battery';
 import { selectedLineAtom } from '~/store/atoms/line';
-import { locationAtom } from '~/store/atoms/location';
+import { locationAtom, resetLocationState } from '~/store/atoms/location';
 import {
   autoModeEnabledAtom,
   enabledLanguagesAtom,
@@ -22,6 +26,10 @@ import {
   stationsAtom,
 } from '~/store/atoms/station';
 import { setI18nConfig, translate } from '~/translation';
+import {
+  handleTrackingLocation,
+  resetTrackingLocationDedup,
+} from '~/utils/handleTrackingLocation';
 import { getLocationHeartbeatStats } from '~/utils/locationHeartbeatStats';
 import sendNotificationAsync from '~/utils/native/ios/sensitiveNotificationMoudle';
 import { createStation } from '~/utils/test/factories';
@@ -45,8 +53,7 @@ afterEach(() => {
   jest.mocked(useLowPowerMode).mockReturnValue(false);
 });
 
-function setup() {
-  const store = createStore();
+function setup(store = createStore()) {
   const stations = [1, 2, 3].map((id) =>
     createStation(id, {
       latitude: id / 50,
@@ -159,6 +166,133 @@ it('圏内で減速が続く間は最新の測位から10秒を超えるまで�
   expect(store.get(arrivedAtom)).toBe(true);
 });
 
+it.each([
+  ['rejectedByAccuracy', 3000],
+  ['rejectedBySpeed', 3000],
+  ['rejectedByAccuracy', 10_001],
+] as const)(
+  '新しい測位を棄却したら古い位置で到着せず、次の有効な測位で判定する（%s、%dms後）',
+  (reason, elapsed) => {
+    resetTrackingLocationDedup();
+    resetLocationState();
+    const { store, origin, stop, tick, arrivals } = setup(appStore);
+    const coords = {
+      latitude: 0.03997,
+      longitude: 0,
+      accuracy: 8,
+      speed: 3,
+      altitude: null,
+      altitudeAccuracy: null,
+      heading: null,
+    };
+    const receive = (changes: Partial<typeof coords>, timestamp = Date.now()) =>
+      handleTrackingLocation({ timestamp, coords: { ...coords, ...changes } });
+    act(() => {
+      expect(receive({})).toBe('accepted');
+    });
+    const pending = store.get(locationAtom);
+    act(() => {
+      // 期限を迎えたタイマーの更新と棄却が同じ描画にまとまる場合も含む。
+      jest.advanceTimersByTime(elapsed);
+      expect(
+        receive({
+          speed: 10,
+          latitude: 0.05,
+          accuracy:
+            reason === 'rejectedByAccuracy' ? MAX_PERMIT_ACCURACY + 1 : 8,
+        })
+      ).toBe(reason);
+    });
+    expect(store.get(locationAtom)).toBe(pending);
+    tick(10_001 - elapsed);
+    expect(store.get(arrivedAtom)).toBe(false);
+    expect(store.get(stationAtom)).toBe(origin);
+    expect(store.get(stationForHeaderAtom)).not.toBe(stop);
+    expect(arrivals()).toHaveLength(0);
+
+    // 駅情報を再取得して到着判定をやり直しても、棄却前の位置は使わない。
+    act(() =>
+      store.set(stationsAtom, (stations) =>
+        stations.map((s) => (s === stop ? { ...s } : s))
+      )
+    );
+    expect(store.get(arrivedAtom)).toBe(false);
+    expect(arrivals()).toHaveLength(0);
+
+    tick(1000);
+    const timestamp = Date.now();
+    act(() => {
+      expect(receive({})).toBe('accepted');
+    });
+    tick(3000);
+    act(() => {
+      expect(receive({ speed: 10 }, timestamp)).toBe('rejectedAsDuplicate');
+      expect(receive({ speed: 10 }, timestamp - 1)).toBe('rejectedAsDuplicate');
+    });
+    tick(7001);
+    expect(store.get(arrivedAtom)).toBe(true);
+    expect(store.get(currentStationVisitAtom)?.timestamp).toBe(timestamp);
+    expect(arrivals()).toHaveLength(1);
+
+    // 到着確定後の棄却では停車を取り消さず、発車の猶予も延ばさない。
+    tick(16_000);
+    act(() => {
+      expect(receive({ accuracy: MAX_PERMIT_ACCURACY + 1 })).toBe(
+        'rejectedByAccuracy'
+      );
+    });
+    expect(store.get(arrivedAtom)).toBe(true);
+    tick(1000);
+    act(() => {
+      expect(receive({ latitude: 0.048, speed: 10 })).toBe('accepted');
+    });
+    expect(store.get(arrivedAtom)).toBe(false);
+    expect(arrivals()).toHaveLength(1);
+  }
+);
+
+it('オートモード中の測位は解除後も元の測位時刻から10秒を超えるまで待つ', () => {
+  const { store, fix, tick, arrivals } = setup();
+  act(() => store.set(autoModeEnabledAtom, true));
+  fix(0.03997, 3);
+  tick(4000);
+  act(() => store.set(autoModeEnabledAtom, false));
+  tick(6000);
+  expect(store.get(arrivedAtom)).toBe(false);
+  expect(arrivals()).toHaveLength(0);
+  tick(1);
+  expect(store.get(arrivedAtom)).toBe(true);
+  expect(arrivals()).toHaveLength(1);
+});
+
+it('予約後にオートモードへ切り替えて期限を過ぎたら、解除時に一度だけ到着する', () => {
+  const { store, stop, fix, tick, arrivals } = setup();
+  fix(0.03997, 3);
+  tick(4000);
+  act(() => store.set(autoModeEnabledAtom, true));
+  tick(7000);
+  expect(store.get(arrivedAtom)).toBe(false);
+  expect(arrivals()).toHaveLength(0);
+  act(() => store.set(autoModeEnabledAtom, false));
+  expect(store.get(arrivedAtom)).toBe(true);
+  expect(store.get(stationForHeaderAtom)).toBe(stop);
+  expect(arrivals()).toHaveLength(1);
+});
+
+it('期限の到来とオートモードへの切り替えが重なっても解除まで到着しない', () => {
+  const { store, fix, arrivals } = setup();
+  fix(0.03997, 3);
+  act(() => {
+    jest.advanceTimersByTime(10_001);
+    store.set(autoModeEnabledAtom, true);
+  });
+  expect(store.get(arrivedAtom)).toBe(false);
+  expect(arrivals()).toHaveLength(0);
+  act(() => store.set(autoModeEnabledAtom, false));
+  expect(store.get(arrivedAtom)).toBe(true);
+  expect(arrivals()).toHaveLength(1);
+});
+
 it('停車速度の測位が先に届いたら即座に到着し、古い期限で停車の猶予を延ばさない', () => {
   const { store, fix, tick, arrivals } = setup();
   fix(0.0398, 3);
@@ -179,6 +313,10 @@ it('走行中の測位で保留を更新した後は配信が途絶えても到�
   tick(2000);
   fix(0.0395, 14.63);
   tick(19_000);
+  expect(store.get(arrivedAtom)).toBe(false);
+  act(() =>
+    store.set(stationsAtom, (stations) => stations.map((s) => ({ ...s })))
+  );
   expect(store.get(arrivedAtom)).toBe(false);
   fix(0.0398, 5);
   tick(17_000);
