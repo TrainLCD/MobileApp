@@ -3,6 +3,7 @@ import type { BarometerEvidence, BarometerWindow } from './barometerWindow';
 import {
   DEPARTURE_ACCEL,
   DEPARTURE_SECONDS,
+  hasReachedImuArrivalTime,
   horizontalAcceleration,
   ImuShadowEstimator,
   type Leg,
@@ -1129,6 +1130,7 @@ export class ImuStopTrial {
     const magnetic = this.magnetic.phase;
     const previousAssisted = this.liveDetector.guidancePhase;
     const priorRunStartMs = this.liveDetector.runStartMs;
+    const priorRunHadKnownStart = this.liveDetector.phase === 'running';
     const resumedUnassisted =
       this.assisted != null && pressureWindow === undefined;
     if (resumedUnassisted) this.assisted = null;
@@ -1256,29 +1258,46 @@ export class ImuStopTrial {
           this.tunnelPeakRangeHpa,
           baroEvidence.rangeHpa
         );
-        this.tunnelStableSinceMs = null;
-      } else if (
-        baroEvidence.status === 'STABLE' &&
-        baroEvidence.rangeHpa != null
+      }
+      const observedTunnelWave =
+        this.tunnelPeakRangeHpa >= TUNNEL_PRESSURE_WAVE_HPA;
+      const stableRange =
+        baroEvidence.status === 'STABLE' ? baroEvidence.rangeHpa : null;
+      this.tunnelStableSinceMs =
+        observedTunnelWave &&
+        stableRange != null &&
+        stableRange <= TUNNEL_STOP_STABLE_HPA
+          ? (this.tunnelStableSinceMs ?? t)
+          : null;
+      const settled =
+        stableRange != null && stableRange <= TUNNEL_STOP_RANGE_HPA;
+      const stableLongEnough =
+        settled &&
+        this.tunnelStableSinceMs != null &&
+        t - this.tunnelStableSinceMs >= TUNNEL_STOP_STABLE_MS;
+      // Guidance freezes ETA eligibility at the stop edge, so accelerate
+      // confirmation only after a known departure has opened that window.
+      const etaSeconds = this.guidanceLeg?.etaSeconds;
+      const corroboratedStop =
+        observedTunnelWave &&
+        p != null &&
+        p >= STOP_PROBABILITY &&
+        useMagneticGuidance &&
+        quietField &&
+        priorRunHadKnownStart &&
+        etaSeconds != null &&
+        etaSeconds > 0 &&
+        hasReachedImuArrivalTime(etaSeconds, (t - priorRunStartMs) / 1000) &&
+        (settled ||
+          (pressureWindow?.recentRangeHpa(t) ?? Number.POSITIVE_INFINITY) <=
+            TUNNEL_STOP_RANGE_HPA);
+      if (
+        (stableLongEnough || corroboratedStop) &&
+        assessSustainedHorizontalAcceleration(this.frames, seconds) === false
       ) {
-        if (
-          this.tunnelPeakRangeHpa >= TUNNEL_PRESSURE_WAVE_HPA &&
-          baroEvidence.rangeHpa <= TUNNEL_STOP_STABLE_HPA
-        ) {
-          this.tunnelStableSinceMs ??= t;
-          if (
-            t - this.tunnelStableSinceMs >= TUNNEL_STOP_STABLE_MS &&
-            baroEvidence.rangeHpa <= TUNNEL_STOP_RANGE_HPA &&
-            assessSustainedHorizontalAcceleration(this.frames, seconds) ===
-              false
-          ) {
-            tunnelStopConfirmed = true;
-            this.tunnelPeakRangeHpa = 0;
-            this.tunnelStableSinceMs = null;
-          }
-        } else {
-          this.tunnelStableSinceMs = null;
-        }
+        tunnelStopConfirmed = true;
+        this.tunnelPeakRangeHpa = 0;
+        this.tunnelStableSinceMs = null;
       }
     } else {
       this.tunnelPeakRangeHpa = 0;

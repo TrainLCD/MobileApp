@@ -1,3 +1,4 @@
+import { BarometerWindow } from './barometerWindow';
 import {
   ImuStopTrial,
   type StopScoreDiagnostic,
@@ -1389,6 +1390,103 @@ test('confirms subway station stop from tunnel pressure wave settling even when 
     primary.restore();
   }
 });
+
+test.each([
+  'all sensors agree',
+  'fresh short pressure window',
+  'lagged short pressure window',
+  'gap in short pressure window',
+  'missing magnetic samples',
+  'changing magnetic field',
+  'phone rotation',
+  'braking',
+  'weak pressure wave',
+  'pressure still settling',
+  'before the arrival window',
+  'missing ETA',
+])(
+  'only skips the tunnel pressure timer with corroboration (%s)',
+  (scenario) => {
+    const primary = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/stop-forest.json'
+      ),
+      'trees',
+      [[[0.2]]]
+    );
+    const barometer = new BarometerWindow();
+    const trial = new ImuStopTrial();
+    trial.guidanceLeg = {
+      distanceM: null,
+      etaSeconds:
+        scenario === 'missing ETA'
+          ? null
+          : scenario === 'before the arrival window'
+            ? 60
+            : 50,
+    };
+    const shortWindow = scenario.endsWith('short pressure window');
+    const expectedStop =
+      scenario === 'all sensors agree' ||
+      scenario === 'fresh short pressure window';
+    let decision: ReturnType<ImuStopTrial['step']> = null;
+    try {
+      for (let t = 0; t <= 35_000; t += 100) {
+        if (
+          t % 1000 === 0 &&
+          !(scenario === 'lagged short pressure window' && t >= 34_000) &&
+          !(scenario === 'gap in short pressure window' && t === 33_000)
+        ) {
+          let pressure = 1020;
+          const waveEnd = shortWindow
+            ? scenario === 'lagged short pressure window'
+              ? 30_000
+              : 32_000
+            : 20_000;
+          if (t >= 10_000 && t < waveEnd) {
+            pressure += scenario === 'weak pressure wave' ? 0.3 : 1;
+            if (shortWindow && t % 2000 === 0) pressure += 0.2;
+          }
+          if (t === 35_000 && scenario === 'pressure still settling')
+            pressure += 0.07;
+          barometer.add(t, pressure);
+        }
+        if (scenario !== 'missing magnetic samples') {
+          trial.addField(
+            t,
+            scenario === 'changing magnetic field' && t % 200 === 0 ? 70 : 50
+          );
+        }
+        let x = t >= 1000 && t < 3500 ? 0.6 : 0;
+        if (scenario === 'braking' && t >= 33_000) x = -0.7;
+        if (t === 35_000) primary.replaceValue([[[0.7]]]);
+        decision = trial.step(
+          {
+            timeMs: t,
+            acceleration: { x, y: 0, z: 0 },
+            accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+            rotationDegPerSecond:
+              scenario === 'phone rotation' && t >= 33_000 ? 60 : 0,
+          },
+          true,
+          undefined,
+          barometer
+        );
+        if (t < 35_000) expect(decision?.assistedPhase).not.toBe('stop');
+      }
+      expect(decision).toMatchObject({
+        timeMs: 35_000,
+        guardedRestart: 'running',
+        assistedPhase: expectedStop ? 'stop' : 'running',
+      });
+      expect(decision?.pressureReleaseConfirmed).toBe(
+        expectedStop ? true : undefined
+      );
+    } finally {
+      primary.restore();
+    }
+  }
+);
 
 test('does not confirm tunnel barometer stop while sustained horizontal acceleration is active', () => {
   const primary = jest.replaceProperty(
