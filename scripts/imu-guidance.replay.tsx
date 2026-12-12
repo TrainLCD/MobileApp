@@ -439,6 +439,14 @@ it.each(
     expect(
       rows.filter((row) => row.duringDwell).map((row) => row.expected)
     ).toEqual(names.slice(1));
+    // A correct dwell alone can hide a skipped station followed by a rollback.
+    expect(updates.map((u) => u.name)).toEqual(names.slice(1));
+    expect(updates.map((u) => u.header)).toEqual(names.slice(1));
+    if (folder === 'marked-namboku-replay') {
+      // The first brake easing used to advance the header 12 seconds early.
+      expect(rows[0].currentStartedDuringRun).toBe(false);
+      expect(rows[0].firstOffsetMs).toBeGreaterThanOrEqual(0);
+    }
     if (schedule === 'route') {
       if (folder === 'handoff-2026-11-28/shinjuku') {
         expect(summarizeDwells(rows).runsWithCurrentOnset).toBeLessThanOrEqual(
@@ -477,8 +485,6 @@ it.each(
         samples[samples.length - 1].observedAtMs
       );
     }
-    expect(updates.map((u) => u.name)).toEqual(names.slice(1));
-    expect(updates.map((u) => u.header)).toEqual(names.slice(1));
     const terminal = rows[rows.length - 1];
     expect(terminal.appliedSeconds).toBeGreaterThanOrEqual(
       terminal.markedSeconds
