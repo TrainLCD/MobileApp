@@ -27,6 +27,18 @@ it('excludes the pre-window sample when readings straddle the 15-second cutoff',
   });
 });
 
+it('uses continuous, fresh readings for the short pressure range without future or pre-window readings', () => {
+  const window = new BarometerWindow();
+  window.add(0, 999);
+  window.add(1100, 1000);
+  window.add(2200, 1000.03);
+  expect(window.recentRangeHpa(2200)).toBeNull();
+
+  window.add(3300, 1000);
+  window.add(4400, 1002);
+  expect(window.recentRangeHpa(4300)).toBeCloseTo(0.03);
+});
+
 it('tracks steady hardware delivery lag on interleaved streams without excusing stalls or backfilled batches', () => {
   const live = new BarometerWindow();
   // Simulate iOS CMAltimeter timestamps trailing CMDeviceMotion by 2.7 s.
@@ -36,6 +48,7 @@ it('tracks steady hardware delivery lag on interleaved streams without excusing 
   }
   // Just before the next 1 Hz tick (~3.7 s behind motion) stays STABLE.
   expect(live.evidence(19_700).status).toBe('STABLE');
+  expect(live.recentRangeHpa(19_700)).toBeNull();
   // Once > 3 s passes without a new barometer tick, it becomes STALE.
   expect(live.evidence(21_701).status).toBe('STALE');
 

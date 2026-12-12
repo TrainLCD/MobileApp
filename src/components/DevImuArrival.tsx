@@ -468,6 +468,16 @@ export const DevImuArrival = () => {
       store.get(selectedDirectionAtom) === direction &&
       store.get(selectedBoundAtom) === bound &&
       store.get(manualStationCorrectionAtom) === ride.correction;
+    // Both sensor owners read the departure used to accept a stop in this visit.
+    // The recording trial can outlive the visit or its departure after a gap.
+    const guidanceLeg = {
+      ...leg,
+      getDepartureSensorMs() {
+        return ride.firstDeparture && session.current === ride && matchesVisit()
+          ? ride.firstDeparture.sensorMs
+          : null;
+      },
+    };
     // Reuse only the moving fix that stamped this visit's GPS departure.
     const movingDeparture = () => {
       const anchor = store.get(etaAnchorAtom);
@@ -736,7 +746,7 @@ export const DevImuArrival = () => {
       }
     };
     if (recording) {
-      store.set(recordedGuidanceLegAtom, leg);
+      store.set(recordedGuidanceLegAtom, guidanceLeg);
       const applyRecordedPhase = () => {
         if (!ride.recording || session.current !== ride) return;
         const change = store.get(recordedRidePhaseAtom);
@@ -782,7 +792,7 @@ export const DevImuArrival = () => {
       return () => {
         unsubscribePhase();
         unsubscribeHandoff();
-        if (store.get(recordedGuidanceLegAtom) === leg)
+        if (store.get(recordedGuidanceLegAtom) === guidanceLeg)
           store.set(recordedGuidanceLegAtom, undefined);
       };
     }
@@ -913,7 +923,7 @@ export const DevImuArrival = () => {
             ride.firstDeparture = null;
           }
         }
-        if (ride.trial) ride.trial.guidanceLeg = leg;
+        if (ride.trial) ride.trial.guidanceLeg = guidanceLeg;
         ride.awaitingHandoffSample = false;
         ride.timeMs = sample.timeMs;
         store.get(barometerWindowAtom)?.observeClock(sample.timeMs);

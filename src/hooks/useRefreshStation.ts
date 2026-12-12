@@ -2,10 +2,13 @@ import * as Notifications from 'expo-notifications';
 import getDistance from 'geolib/es/getDistance';
 import isPointWithinRadius from 'geolib/es/isPointWithinRadius';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type Station, TransportType } from '~/@types/graphql';
 import { ARRIVED_GRACE_PERIOD_MS } from '~/constants';
-import { LOCATION_TIME_INTERVAL } from '~/constants/location';
+import {
+  LOCATION_TIME_INTERVAL,
+  NEEDS_LOCATION_HEARTBEAT,
+} from '~/constants/location';
 import {
   lastUsableRecoveryFixAtom,
   resolveRecoveryPlatform,
@@ -16,7 +19,7 @@ import {
   heldEtaArrivalStationAtom,
   holdingImuProgressAtom,
 } from '~/store/atoms/imuArrival';
-import { locationAtom } from '~/store/atoms/location';
+import { locationAtom, supersededLocationAtom } from '~/store/atoms/location';
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
 import {
   activeImuDepartureAtom,
@@ -30,8 +33,15 @@ import {
   observeStationVisitAtom,
   stationsAtom,
 } from '~/store/atoms/station';
-import { freshRailSpeed, MAX_STOP_SPEED_MPS } from '~/utils/railStopSpeed';
-import navigationState from '../store/atoms/navigation';
+import {
+  freshRailSpeed,
+  MAX_STOP_SPEED_MPS,
+  MIN_RAIL_MOVING_SPEED_MPS,
+  railSpeedValidUntil,
+} from '~/utils/railStopSpeed';
+import navigationState, {
+  autoModeEnabledAtom,
+} from '../store/atoms/navigation';
 import notifyState from '../store/atoms/notify';
 import stationState from '../store/atoms/station';
 import { isJapanese, translate } from '../translation';
@@ -120,6 +130,8 @@ export const useRefreshStation = (): void => {
   const holdingProgress = imuHold || held;
   const visit = useAtomValue(currentStationVisitAtom);
   const arrived = useAtomValue(displayArrivedAtom);
+  const autoModeEnabled = useAtomValue(autoModeEnabledAtom);
+  const supersededLocation = useAtomValue(supersededLocationAtom);
   // GPS精度に応じた実効閾値を算出する。補正の式はDevOverlayの診断表示と共有する
   // (呼び出し側で組み直すと、持ち出した実効閾値が実際の判定と食い違う)
   const accuracyBonus = useMemo(() => getAccuracyBonus(accuracy), [accuracy]);
@@ -133,6 +145,12 @@ export const useRefreshStation = (): void => {
   );
   const effectiveApproachingThreshold = approachingThreshold + accuracyBonus;
 
+  // iOSの到着判定では測位を受け取った時点の速度を使う。駅情報の更新だけで
+  // 走行中の速度が失効したり、低速時の再判定を迂回したりしないようにする。
+  const speedAtReceipt = useMemo(
+    () => freshRailSpeed(location, Date.now()),
+    [location]
+  );
   const arrival = useMemo(() => {
     if (holdingProgress) return false;
     if (latitude == null || longitude == null || !nearestStation) {
@@ -174,7 +192,10 @@ export const useRefreshStation = (): void => {
         TransportType.Rail &&
       !getIsPass(nearestStation, location?.timestamp)
     ) {
-      const speed = freshRailSpeed(location, Date.now());
+      const speed =
+        within && NEEDS_LOCATION_HEARTBEAT
+          ? speedAtReceipt
+          : freshRailSpeed(location, Date.now());
       // A stationary or speedless fix just outside the radius can still overlap
       // the confirmed IMU arrival. Do not carry that visit to a distant fix.
       const overlapsStoppedVisit =
@@ -206,8 +227,18 @@ export const useRefreshStation = (): void => {
           arrived &&
           visit?.source === 'imu' &&
           sameStop(visit.station, nearestStation));
-      if (within && !atSameStop && speed != null && speed > MAX_STOP_SPEED_MPS)
-        return false;
+      if (
+        within &&
+        !atSameStop &&
+        speed != null &&
+        speed > MAX_STOP_SPEED_MPS
+      ) {
+        // iOSでは停止までの移動が10mに満たないと次の測位が届かない。
+        // 明らかな走行中の測位は、配信が途絶えただけで到着に変えない (#7675)。
+        return NEEDS_LOCATION_HEARTBEAT && speed < MIN_RAIL_MOVING_SPEED_MPS
+          ? 'waiting-for-speed-expiry'
+          : false;
+      }
       // 地下で駅の取りこぼしを復元した区間には、復元側の測位判定を使う。
       if (
         !within &&
@@ -240,6 +271,7 @@ export const useRefreshStation = (): void => {
     return within ? { observedAtMs: Date.now() } : false;
   }, [
     location,
+    speedAtReceipt,
     recoveryVisit,
     arrived,
     visit,
@@ -250,7 +282,51 @@ export const useRefreshStation = (): void => {
     nearestStation,
     holdingProgress,
   ]);
-  const isArrived = Boolean(arrival);
+  const [speedExpiry, setSpeedExpiry] = useState<{
+    fix: NonNullable<typeof location>;
+    observedAtMs: number;
+  } | null>(null);
+  const waitingForSpeedExpiry = arrival === 'waiting-for-speed-expiry';
+  const canRecheckSpeed =
+    waitingForSpeedExpiry &&
+    !autoModeEnabled &&
+    location !== supersededLocation;
+  // タイマー発火と同じ描画で棄却やモード変更が反映される場合もある。
+  const expiredArrival =
+    canRecheckSpeed && speedExpiry?.fix === location ? speedExpiry : null;
+  const isArrived = waitingForSpeedExpiry ? !!expiredArrival : Boolean(arrival);
+  const observedAtMs =
+    typeof arrival === 'object'
+      ? arrival.observedAtMs
+      : expiredArrival?.observedAtMs;
+
+  useEffect(() => {
+    if (!canRecheckSpeed || !location) return;
+    // 測位から10秒ちょうどまでは有効。遅延配信でも受信時刻から待ち直さない。
+    const expiresAt = Math.floor(railSpeedValidUntil(location)) + 1;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = () => {
+      const now = Date.now();
+      if (now < location.timestamp) return;
+      const remaining = expiresAt - now;
+      if (remaining > 0) {
+        timer = setTimeout(check, remaining);
+        return;
+      }
+      const correction = store.get(manualStationCorrectionAtom);
+      if (
+        store.get(locationAtom) !== location ||
+        store.get(supersededLocationAtom) === location ||
+        store.get(autoModeEnabledAtom) ||
+        (correction?.location === location &&
+          correction.stations === store.get(stationsAtom))
+      )
+        return;
+      setSpeedExpiry({ fix: location, observedAtMs: now });
+    };
+    check();
+    return () => clearTimeout(timer);
+  }, [canRecheckSpeed, location, store]);
 
   const isApproaching = useMemo((): boolean => {
     if (
@@ -429,8 +505,8 @@ export const useRefreshStation = (): void => {
       outsideFix.current = null;
     }
     if (!isArrived) lastArrivedStationIdRef.current = null;
-    if (typeof arrival === 'object' && arrival.observedAtMs != null) {
-      lastArrivedTimeRef.current = arrival.observedAtMs;
+    if (observedAtMs != null) {
+      lastArrivedTimeRef.current = observedAtMs;
       lastArrivedStationIdRef.current = nearestStation.id ?? null;
     }
     const observedStation = isArrived ? nearestStation : passedStation;
@@ -514,6 +590,7 @@ export const useRefreshStation = (): void => {
     correctedStation,
     approachingStation,
     arrival,
+    observedAtMs,
     holdingProgress,
     visit,
     location,
