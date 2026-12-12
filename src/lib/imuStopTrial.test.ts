@@ -180,6 +180,94 @@ test.each([
 );
 
 test.each([
+  'settled',
+  'no second vote',
+  'still vibrating',
+  'changed departure',
+  'expired',
+  'gap',
+  'field returns',
+  'phone turns',
+  'quiet field',
+  'before arrival window',
+  'forward force',
+  'rest agrees',
+] as const)('a stop score during brake easing (%s)', (scenario) => {
+  const primary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/stop-forest.json'
+    ),
+    'trees',
+    [[[0.1]]]
+  );
+  const auxiliary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/brake-release-forest.json'
+    ),
+    'trees',
+    [[[scenario === 'rest agrees' ? 0.5 : 0.4]]]
+  );
+  const trial = new ImuStopTrial();
+  let departure = 1000;
+  trial.guidanceLeg = {
+    etaSeconds: scenario === 'before arrival window' ? 90 : 50,
+    distanceM: 1000,
+    getDepartureSensorMs: () => departure,
+  };
+  const early = [
+    'quiet field',
+    'before arrival window',
+    'forward force',
+    'rest agrees',
+  ].includes(scenario);
+  const second = scenario === 'expired' ? 620 : 400;
+  let firstStop: number | undefined;
+  try {
+    for (let i = 0; i <= second + 40; i++) {
+      if (scenario === 'gap' && i >= 370 && i < 380) continue;
+      if (i === 370 && scenario === 'changed departure') departure = 2000;
+      if (i === 345) primary.replaceValue([[[0.7]]]);
+      if (i === 356) primary.replaceValue([[[0.1]]]);
+      if (i === second && scenario !== 'no second vote')
+        primary.replaceValue([[[0.5]]]);
+      if (i === second + 1) primary.replaceValue([[[0.1]]]);
+      if (
+        scenario === 'quiet field' ||
+        (scenario === 'field returns' && i >= 370)
+      )
+        trial.addField(i * 100, 45);
+      let x = 0;
+      if (i >= 10 && i < 35) x = 0.6;
+      if (i >= 290 && i < 340) x = -0.5;
+      if (i >= 340 && i < 360) x = scenario === 'forward force' ? 0.25 : -0.15;
+      const z =
+        i < second || scenario === 'still vibrating' ? (i % 2 ? 0.2 : -0.2) : 0;
+      const observation = trial.step(
+        {
+          timeMs: i * 100,
+          acceleration: { x, y: 0, z },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 + z },
+          rotationDegPerSecond:
+            scenario === 'phone turns' && i >= 370 && i < 380 ? 60 : 0,
+        },
+        true
+      );
+      if (i === 355) {
+        expect(observation?.baseline).toBe('stop');
+        expect(observation?.guardedRestart).toBe(early ? 'stop' : 'running');
+      }
+      if (observation?.guardedRestart === 'stop') firstStop ??= i;
+    }
+    if (early) expect(firstStop).toBe(355);
+    else if (scenario === 'settled') expect(firstStop).toBe(second + 25);
+    else expect(firstStop).toBeUndefined();
+  } finally {
+    primary.restore();
+    auxiliary.restore();
+  }
+});
+
+test.each([
   'release',
   'curve',
   'gap',
@@ -1508,6 +1596,51 @@ test('keeps pressure-assisted trajectory running during mid-tunnel phone rotatio
     primary.restore();
   }
 });
+
+test.each([true, false])(
+  'only flags a divergent motion stop for recovery when the latest pressure readings agree (quiet: %s)',
+  (quiet) => {
+    const primary = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/stop-forest.json'
+      ),
+      'trees',
+      [[[0.8]]]
+    );
+    const pressure = new BarometerWindow();
+    const trial = new ImuStopTrial();
+    let candidates = 0;
+    try {
+      for (let i = 0; i <= 280; i++) {
+        const timeMs = i * 100;
+        const x = i >= 10 && i < 35 ? 0.6 : 0;
+        trial.addField(timeMs, 50 + (i % 2) * 20);
+        if (i % 10 === 0)
+          pressure.add(timeMs, 1020 + (quiet && i >= 200 ? 0 : (i % 20) / 10));
+        const obs = trial.step(
+          {
+            timeMs,
+            acceleration: { x, y: 0, z: 0 },
+            accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+            rotationDegPerSecond: i >= 220 ? 45 : 0,
+          },
+          true,
+          undefined,
+          pressure
+        );
+        if (obs?.recoveryStopCandidate) {
+          candidates++;
+          expect(obs.guardedRestart).toBe('stop');
+          expect(obs.comparisonChanged).toBe(true);
+        }
+        expect(obs?.assistedPhase).not.toBe('stop');
+      }
+      expect(candidates).toBe(quiet ? 1 : 0);
+    } finally {
+      primary.restore();
+    }
+  }
+);
 
 test('confirms subway station stop from tunnel pressure wave settling even when phone handling suppresses IMU stop probability', () => {
   const primary = jest.replaceProperty(

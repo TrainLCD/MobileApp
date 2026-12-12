@@ -88,6 +88,11 @@ import {
   type ImuTelemetryStop,
   scheduleImuDecision,
 } from '~/utils/imuDecisionTelemetry';
+import {
+  ImuStopRecovery,
+  matchesRecoveredLeg,
+  type RecoveryRun,
+} from '~/utils/imuStopRecovery';
 import { getTimetableService } from '~/utils/isPass';
 import { monotonicNow } from '~/utils/monotonicNow';
 import { freshRailSpeed, MAX_STOP_SPEED_MPS } from '~/utils/railStopSpeed';
@@ -214,6 +219,7 @@ export const DevImuArrival = () => {
     pendingStopArrival: boolean;
     heldAtTarget: boolean;
     stopElapsedSeconds?: number;
+    recovery: ImuStopRecovery;
     distanceInterrupted: boolean;
     distanceEstimator: ImuShadowEstimator | null;
   } | null>(null);
@@ -410,6 +416,7 @@ export const DevImuArrival = () => {
           pendingMovingAnchor: null,
           awaitingMovingSpeed: false,
           phase: (carryTrial ? 'stop' : 'waiting') as StopTrialPhase,
+          recovery: new ImuStopRecovery(),
           firstDeparture: null,
           heldAtTarget: false,
           telemetryStop: {},
@@ -517,7 +524,9 @@ export const DevImuArrival = () => {
       const added = recordImuDecision(
         {
           originId: comparison ? comparison.originId : (origin.id ?? null),
-          targetId: comparison ? comparison.targetId : (target.id ?? null),
+          targetId: comparison
+            ? comparison.targetId
+            : (decision?.recovered?.target.id ?? target.id ?? null),
           source: recording ? 'recording' : 'sensor',
           sensorMs,
           phase:
@@ -536,7 +545,9 @@ export const DevImuArrival = () => {
             }),
           ...(decision && { fixSpeedMps: decision.fixSpeedMps }),
           ...(decision?.holdReason && { holdReason: decision.holdReason }),
-          etaSeconds: comparison ? comparison.etaSeconds : leg.etaSeconds,
+          etaSeconds: comparison
+            ? comparison.etaSeconds
+            : (decision?.recovered?.etaSeconds ?? leg.etaSeconds),
           elapsedSeconds:
             departureMs != null ? (sensorMs - departureMs) / 1000 : null,
           observation: observation?.timeMs === sensorMs ? observation : null,
@@ -561,16 +572,36 @@ export const DevImuArrival = () => {
     };
     const applyArrival = (
       timeMs: number,
-      distance = false,
-      earlyFix?: LocationObject
+      {
+        distance,
+        earlyFix,
+        run,
+        comparisonSeconds,
+      }: {
+        distance?: boolean;
+        earlyFix?: LocationObject;
+        run?: RecoveryRun;
+        comparisonSeconds?: number;
+      } = {}
     ) => {
       const decision = store.set(
         applyImuArrivalWithReasonAtom,
         context,
-        distance ? undefined : ride.stopElapsedSeconds,
-        earlyFix
+        distance ? undefined : (comparisonSeconds ?? ride.stopElapsedSeconds),
+        earlyFix,
+        run
       );
       const applied = decision.holdReason === null;
+      if (applied) {
+        ride.recovery = new ImuStopRecovery(
+          !!decision.recovered,
+          comparisonSeconds != null
+        );
+        if (comparisonSeconds != null) {
+          ride.phase = 'stop';
+          record('phase', timeMs, decision);
+        }
+      }
       record(
         distance
           ? applied
@@ -584,12 +615,33 @@ export const DevImuArrival = () => {
       );
       return applied;
     };
+    const acceptStop = (timeMs: number, fromComparison = false) => {
+      const trial = recording
+        ? store.get(recordedRidePhaseAtom)?.trial
+        : ride.trial;
+      if (fromComparison) trial?.syncStopped(timeMs);
+      trial?.markArrivalApplied();
+      // Keep the 24-second sensor history and restart guard across the station change.
+      session.current = {
+        ...ride,
+        phase: 'stop',
+        station: store.get(stationAtom) ?? target,
+        target: null,
+        firstDeparture: null,
+        heldAtTarget: false,
+        telemetryStop: {},
+        pendingStopArrival: false,
+        distanceInterrupted: false,
+        distanceEstimator: null,
+      };
+    };
     const applyPhase = (phase: StopTrialPhase | null, timeMs: number) => {
       if (session.current !== ride) return;
       // A settings change is not a train restart. Discard a held assisted
       // arrival before normal motion can retry it after the fix expires.
       if (observation?.resumedUnassisted) {
         ride.comparisonStop = undefined;
+        ride.recovery = new ImuStopRecovery();
         if (ride.phase === 'stop' && phase === 'running') {
           ride.pendingStopArrival = false;
           ride.heldAtTarget = false;
@@ -616,6 +668,41 @@ export const DevImuArrival = () => {
       if (phase !== 'running') {
         ride.awaitingMovingSpeed = false;
         ride.backgroundedWhileRunning = false;
+      }
+      if (ride.phase === 'running') {
+        if (ride.recovery.waitForMotion(phase, observation?.guardedRestart))
+          return;
+        ride.recovery.observeStop(
+          phase === 'stop' || observation?.guardedRestart === 'stop',
+          timeMs
+        );
+        if (
+          phase === 'running' &&
+          observation?.recoveryStopCandidate &&
+          ride.firstDeparture &&
+          matchesVisit()
+        ) {
+          const run = ride.recovery.takeRun();
+          const active = store.get(activeImuDepartureAtom);
+          if (!active || active.etaDeparture !== ride.firstDeparture) return;
+          const elapsed = (timeMs - ride.firstDeparture.sensorMs) / 1000;
+          if (
+            (run?.kind !== 'held-stop' || run.departure !== active) &&
+            !(
+              ride.recovery.followingRecovery &&
+              matchesRecoveredLeg(
+                active,
+                store.get(locationAtom),
+                elapsed,
+                Date.now()
+              )
+            )
+          )
+            return;
+          if (applyArrival(timeMs, { run, comparisonSeconds: elapsed }))
+            acceptStop(timeMs, true);
+          return;
+        }
       }
       if (phase === ride.phase && phase !== 'stop') return;
       const previousPhase = ride.phase;
@@ -650,21 +737,27 @@ export const DevImuArrival = () => {
           };
           return;
         }
+        const restartMs =
+          observation?.accelerationStartMs ??
+          observation?.vibrationStartMs ??
+          timeMs;
         if (
           previousPhase === 'stop' &&
           !ride.pendingStopArrival &&
           ride.firstDeparture &&
           leg.etaSeconds != null
         ) {
-          const restartSensorMs =
-            observation?.accelerationStartMs ??
-            observation?.vibrationStartMs ??
-            timeMs;
-          const elapsed =
-            (restartSensorMs - ride.firstDeparture.sensorMs) / 1000;
+          const elapsed = (restartMs - ride.firstDeparture.sensorMs) / 1000;
           if (hasReachedImuArrivalTime(leg.etaSeconds, elapsed))
             store.set(recordUnresolvedImuRestartAtom, elapsed);
         }
+        ride.recovery.restart(
+          previousPhase === 'stop' ? store.get(activeImuDepartureAtom) : null,
+          ride.firstDeparture,
+          store.get(locationAtom),
+          timeMs,
+          restartMs
+        );
         ride.telemetryStop = {};
         ride.pendingStopArrival = false;
         ride.firstDeparture ??= observeDeparture(
@@ -676,6 +769,7 @@ export const DevImuArrival = () => {
         showDeparture();
       } else if (phase === 'stop' && previousPhase !== 'waiting') {
         if (ride.correction !== store.get(manualStationCorrectionAtom)) return;
+        const heldRun = ride.recovery.takeRun();
         if (previousPhase === 'running') {
           const coords = store.get(locationAtom)?.coords;
           ride.heldAtTarget =
@@ -718,34 +812,30 @@ export const DevImuArrival = () => {
             : undefined;
         if (
           (ride.pendingStopArrival || earlyFix) &&
-          applyArrival(timeMs, false, earlyFix)
+          applyArrival(timeMs, {
+            earlyFix,
+            run: ride.pendingStopArrival ? heldRun : undefined,
+          })
         ) {
-          const trial = recording
-            ? store.get(recordedRidePhaseAtom)?.trial
-            : ride.trial;
-          trial?.markArrivalApplied();
-          // Keep the 24-second sensor history and restart guard across the station change.
-          session.current = {
-            ...ride,
-            station: target,
-            target: null,
-            firstDeparture: null,
-            heldAtTarget: false,
-            telemetryStop: {},
-            pendingStopArrival: false,
-            distanceInterrupted: false,
-            distanceEstimator: null,
-          };
+          acceptStop(timeMs);
         }
       } else if (phase == null || phase === 'waiting') {
         ride.pendingStopArrival = false;
+        ride.recovery = new ImuStopRecovery();
         ride.firstDeparture = null;
         if (displayedLeg.current)
           store.set(resetImuSensorDepartureAtom, displayedLeg.current);
         if (!store.get(activeImuDepartureAtom)) displayedLeg.current = null;
       }
     };
+    // The recorder publishes phase changes, not every running sample. Capture
+    // the first fresh measurement here for both sensor owners.
+    const observeRecoveryFix = () => {
+      if (session.current === ride)
+        ride.recovery.observeFix(store.get(locationAtom));
+    };
     if (recording) {
+      const unsubscribeFix = store.sub(locationAtom, observeRecoveryFix);
       store.set(recordedGuidanceLegAtom, guidanceLeg);
       const applyRecordedPhase = () => {
         if (!ride.recording || session.current !== ride) return;
@@ -765,6 +855,7 @@ export const DevImuArrival = () => {
           ) {
             ride.handoffHistory = captured.handoffDecisions ??= [];
           }
+          ride.recovery = new ImuStopRecovery();
           ride.recording = false;
           ride.awaitingHandoffSample = true;
           ride.trial = handoff;
@@ -790,6 +881,7 @@ export const DevImuArrival = () => {
         applyRecordedPhase
       );
       return () => {
+        unsubscribeFix();
         unsubscribePhase();
         unsubscribeHandoff();
         if (store.get(recordedGuidanceLegAtom) === guidanceLeg)
@@ -906,6 +998,7 @@ export const DevImuArrival = () => {
           ride.timeMs != null &&
           sample.timeMs - ride.timeMs > MAX_GAP_SECONDS * 1000
         ) {
+          ride.recovery = new ImuStopRecovery();
           // Distance integration needs uninterrupted motion.
           ride.distanceEstimator = null;
           ride.distanceInterrupted = true;
@@ -943,7 +1036,7 @@ export const DevImuArrival = () => {
           session.current === ride &&
           ride.distanceEstimator?.step(sample, performance.now())
             .arrivalCandidate &&
-          applyArrival(sample.timeMs, true)
+          applyArrival(sample.timeMs, { distance: true })
         )
           session.current = null;
         // React Native Android pauses Choreographer-driven JS timers while backgrounded.
@@ -1038,6 +1131,7 @@ export const DevImuArrival = () => {
     void start();
     const unsubscribe = store.sub(arrivedAtom, () => void start());
     const unsubscribeSpeed = store.sub(locationAtom, () => {
+      observeRecoveryFix();
       if (
         ride.awaitingMovingSpeed &&
         session.current === ride &&

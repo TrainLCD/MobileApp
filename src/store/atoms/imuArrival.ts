@@ -10,6 +10,12 @@ import {
 } from '~/constants/threshold';
 import { hasReachedImuArrivalTime, nextScheduledVisit } from '~/lib/imuShadow';
 import { getAccuracyBonus } from '~/utils/accuracyBonus';
+import {
+  fixCoversStation,
+  type RecoveryRun,
+  recoverStopPair,
+  restartedFromOrigin,
+} from '~/utils/imuStopRecovery';
 import { getIsHoliday } from '~/utils/isHoliday';
 import { freshRailSpeed, MAX_STOP_SPEED_MPS } from '~/utils/railStopSpeed';
 import { sameStop } from '~/utils/stationVisits';
@@ -39,62 +45,7 @@ import stationState, {
   stationsAtom,
 } from './station';
 
-const fixCoversStation = (fix: LocationObject, station: Station) => {
-  const { latitude, longitude } = station;
-  const accuracy = fix.coords?.accuracy;
-  return (
-    accuracy != null &&
-    Number.isFinite(accuracy) &&
-    accuracy > 0 &&
-    latitude != null &&
-    longitude != null &&
-    getDistance(fix.coords, { latitude, longitude }) <= accuracy
-  );
-};
-
-// For an early physical stop, require the entire reported error circle inside
-// the smallest arrival radius. Nearby platforms must be outside that circle
-// even after allowing for their own arrival radius.
-export const fixConfirmsEarlyStop = (
-  fix: LocationObject | null,
-  ctx: ImuLegContext,
-  departureMs: number,
-  now: number
-) => {
-  const accuracy = fix?.coords?.accuracy;
-  if (
-    !fix ||
-    accuracy == null ||
-    !Number.isFinite(accuracy) ||
-    accuracy <= 0 ||
-    accuracy >= ARRIVED_MIN_THRESHOLD ||
-    !(
-      fix.timestamp > departureMs &&
-      fix.timestamp <= now &&
-      now - fix.timestamp <= LOCATION_TIME_INTERVAL
-    ) ||
-    !Number.isFinite(fix.coords.latitude) ||
-    !Number.isFinite(fix.coords.longitude)
-  )
-    return false;
-  const distance = (station: Station) =>
-    station.latitude == null || station.longitude == null
-      ? Number.NaN
-      : getDistance(fix.coords, {
-          latitude: station.latitude,
-          longitude: station.longitude,
-        });
-  return (
-    !sameStop(ctx.origin, ctx.target) &&
-    distance(ctx.target) + accuracy < ARRIVED_MIN_THRESHOLD &&
-    ctx.stations.every(
-      (station) =>
-        sameStop(station, ctx.target) ||
-        distance(station) >
-          ARRIVED_MAX_THRESHOLD + accuracy + getAccuracyBonus(accuracy)
-    )
-  );
-};
+export { fixConfirmsEarlyStop } from '~/utils/imuStopRecovery';
 
 // Fresh underground fixes can cover both ends of the active leg.
 const coversBothStops = (
@@ -271,6 +222,7 @@ const classifyCoarseFix = (
 };
 
 type Departure = NonNullable<ExtractAtomValue<typeof activeImuDepartureAtom>>;
+
 // Compare the two scheduled arrivals on the same departure clock. Time can
 // disqualify a unique station assignment, but never selects the later station.
 const couldHaveMissedTarget = (
@@ -556,7 +508,8 @@ export const applyImuArrivalWithReasonAtom = atom(
     set,
     ctx: ImuLegContext,
     elapsedSeconds?: number,
-    earlyFix?: LocationObject
+    earlyFix?: LocationObject,
+    run?: RecoveryRun
   ) => {
     const arrivedAtMs = Date.now();
     const departure = get(activeImuDepartureAtom);
@@ -577,6 +530,15 @@ export const applyImuArrivalWithReasonAtom = atom(
     );
     if (holdReason === 'fresh-location' && earlyFix && fix === earlyFix)
       holdReason = null;
+    // A GPS approach replaces the departure object while preserving the
+    // leg, the first departure and the unresolved restart it corroborates.
+    const sameRun =
+      run &&
+      matchingDeparture?.leg === run.departure.leg &&
+      matchingDeparture.etaDeparture === run.departure.etaDeparture &&
+      matchingDeparture.unresolvedRestart === run.departure.unresolvedRestart &&
+      matchingDeparture.ambiguousStopAt === run.departure.ambiguousStopAt &&
+      ctx.etaRoute?.service === matchingDeparture.etaRoute?.service;
     if (
       (holdReason == null ||
         (holdReason === 'fresh-location' &&
@@ -590,31 +552,50 @@ export const applyImuArrivalWithReasonAtom = atom(
             elapsedSeconds,
             fix,
             arrivedAtMs
+          ) &&
+          !(
+            sameRun &&
+            run.kind === 'unresolved-restart' &&
+            matchingDeparture.etaApproaching &&
+            restartedFromOrigin(run, fix, elapsedSeconds, arrivedAtMs)
           )))
     ) {
       set(holdAmbiguousStopAtom, arrivedAtMs);
       holdReason ??= 'ambiguous-stop';
     }
+    const recovered =
+      holdReason === 'ambiguous-stop' &&
+      sameRun &&
+      run.kind === 'held-stop' &&
+      fix &&
+      elapsedSeconds != null
+        ? recoverStopPair(run, fix, elapsedSeconds, arrivedAtMs)
+        : undefined;
+    if (recovered) holdReason = null;
     const decision = {
+      ...(recovered && { recovered }),
       holdReason,
       fixSpeedMps,
       fixAgeMs,
       fixAccuracy: fix?.coords?.accuracy ?? null,
     };
     if (holdReason) return decision;
+    const arrival = recovered
+      ? { ...ctx, target: recovered.target, etaRoute: recovered.etaRoute }
+      : ctx;
     set(lastGpsRecoveryAtom, null);
     set(lastImuArrivalAtom, {
-      ...ctx,
+      ...arrival,
       arrivedAtMs,
       usedLegEta: matchingDeparture?.etaDeparture != null,
       correction: get(manualStationCorrectionAtom),
     });
-    set(observeStationVisitAtom, ctx.target, arrivedAtMs, 'imu');
-    set(stationAtom, ctx.target);
+    set(observeStationVisitAtom, arrival.target, arrivedAtMs, 'imu');
+    set(stationAtom, arrival.target);
     set(approachingAtom, false);
     set(confirmedApproachingStationAtom, null);
     set(arrivedAtom, true);
-    set(stationForHeaderAtom, ctx.target);
+    set(stationForHeaderAtom, arrival.target);
     return decision;
   }
 );

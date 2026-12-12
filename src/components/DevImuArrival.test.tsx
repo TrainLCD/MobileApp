@@ -38,9 +38,12 @@ import stationState, {
   activeImuDepartureAtom,
   ambiguousImuStopAtom,
   arrivedAtom,
+  currentStationVisitAtom,
   displayApproachingAtom,
   displayArrivedAtom,
   imuEtaTargetAtom,
+  lastImuArrivalAtom,
+  markImuEtaApproachAtom,
   observeStationVisitAtom,
   selectedBoundAtom,
   selectedDirectionAtom,
@@ -1119,6 +1122,428 @@ describe('Canary ETA for a single rail leg', () => {
       expect(store.get(stationAtom)).toBe(ambiguous ? origin : target);
     }
   );
+
+  describe('recovering a stop after missed arrivals', () => {
+    // A -> B is still on screen. C and D are within the first error circle.
+    // Only after restarting does the centre move to D and the circle reach E.
+    const begin = (
+      reverse = false,
+      configure?: (route: Station[], rows: RouteStop[]) => void
+    ) => {
+      jest.setSystemTime(new Date('2026-12-08T03:00:00Z'));
+      const route = Array.from({ length: 6 }, (_, i) =>
+        createStation(i + 1, {
+          latitude: 35 + i * 0.01,
+          longitude: 139,
+          line: { transportType: TransportType.Rail },
+        })
+      );
+      const [a, b, c, d, e, f] = route;
+      mockRoute.stops = route.map((s, i) => ({
+        stationId: s.id,
+        stopsHere: true,
+        cumulativeMinutes: [0, 100, 230, 360, 490, 620][i] / 60,
+        departureCumulativeMinutes: [0, 130, 260, 390, 520, 650][i] / 60,
+      }));
+      configure?.(route, mockRoute.stops);
+      mockNextByOrigin = new Map(
+        route.slice(0, -1).map((_, i) => [i + 1, route[i + 1]])
+      );
+      const { store, send, fix } = start(true, route);
+      if (reverse) {
+        mockTravelsInStoredOrder = false;
+        act(() => {
+          store.set(stationsAtom, route.slice().reverse());
+          store.set(selectedDirectionAtom, 'OUTBOUND');
+        });
+      }
+      let timeMs = 1000;
+      const trial = new ImuStopTrial();
+      const stepBy = (
+        seconds: number,
+        phase?: StopTrialPhase,
+        guardedRestart?: StopTrialPhase
+      ) => {
+        advance(seconds * 1000);
+        timeMs += seconds * 1000;
+        if (!phase) return;
+        if (!guardedRestart) return send(phase, timeMs);
+        act(() =>
+          store.set(recordedRidePhaseAtom, {
+            phase,
+            timeMs,
+            trial,
+            observation: {
+              timeMs,
+              baseline: guardedRestart,
+              magnetic: guardedRestart,
+              guardedRestart,
+              assistedPhase: phase,
+              comparisonChanged: true,
+              recoveryStopCandidate:
+                phase === 'running' && guardedRestart === 'stop',
+              stopProbability: 0.8,
+              magneticSd: 1,
+              vetoEvidence: false,
+            },
+          })
+        );
+      };
+      send('running', timeMs);
+      const stopFix = () => fix(800, { ...d, latitude: 35.025 });
+      const restartFix = () => fix(1200, d);
+      return {
+        store,
+        stepBy,
+        fix,
+        stopFix,
+        restartFix,
+        trial,
+        a,
+        b,
+        c,
+        d,
+        e,
+        f,
+        route,
+      };
+    };
+
+    it.each([false, true])(
+      'resumes at E only on the next stop, then departs for F (reverse: %s)',
+      (reverse) => {
+        const { store, stepBy, fix, stopFix, restartFix, a, b, e, f } =
+          begin(reverse);
+        stepBy(360, 'stop');
+        expect(store.get(ambiguousImuStopAtom)).toBe(true);
+        stepBy(10);
+        stopFix();
+        stepBy(1, 'stop');
+        stepBy(19, 'running');
+        stepBy(10);
+        restartFix();
+        stepBy(90);
+        expect(store.get(stationAtom)).toBe(a);
+        expect(store.get(imuEtaTargetAtom)).toBe(b);
+        expect(store.get(displayArrivedAtom)).toBe(false);
+        const historicalFix = store.get(locationAtom);
+        stepBy(0, 'stop');
+        expect(store.get(stationAtom)).toBe(e);
+        expect(store.get(stationForHeaderAtom)).toBe(e);
+        expect(store.get(displayArrivedAtom)).toBe(true);
+        expect(store.get(ambiguousImuStopAtom)).toBe(false);
+        expect(store.get(currentStationVisitAtom)).toMatchObject({
+          station: e,
+          timestamp: Date.now(),
+          source: 'imu',
+        });
+        expect(store.get(lastImuArrivalAtom)?.etaRoute?.targetIndex).toBe(4);
+        expect(store.get(locationAtom)).toBe(historicalFix);
+        expect(getImuDecisionDiagnostics().recent.at(-1)).toMatchObject({
+          outcome: 'arrival-applied',
+          targetId: e.id,
+          etaSeconds: 490,
+        });
+        stepBy(2);
+        fix(1200, b);
+        expect(store.get(holdingImuArrivalAtom)).toBe(true);
+        stepBy(28, 'running');
+        expect(store.get(imuEtaTargetAtom)).toBe(f);
+        expect(store.get(displayArrivedAtom)).toBe(false);
+        stepBy(100, 'stop');
+        expect(store.get(stationForHeaderAtom)).toBe(f);
+      }
+    );
+
+    it.each([
+      { drift: 40, age: 10, recover: true },
+      { drift: 40, age: 10.001, recover: false },
+      { drift: 65, age: 1, recover: false },
+    ])(
+      'requires new fixes at both stops for a drifting clock (drift $drift s, age $age s)',
+      ({ drift, age, recover }) => {
+        const { store, stepBy, restartFix, fix, a, e } = begin();
+        stepBy(360 - drift, 'stop');
+        stepBy(10);
+        restartFix();
+        stepBy(20, 'running');
+        stepBy(10);
+        restartFix();
+        stepBy(90 - age);
+        fix(1200, e);
+        stepBy(age, 'stop');
+        expect(store.get(stationAtom)).toBe(recover ? e : a);
+      }
+    );
+
+    it.each(['pair', 'third platform', 'near target', 'stale', 'early'])(
+      'corroborates a motion stop only for the recovered leg (%s)',
+      (condition) => {
+        const { store, stepBy, stopFix, restartFix, fix, a, e, f, trial } =
+          begin();
+        const synced = jest.spyOn(trial, 'syncStopped');
+        stepBy(360, 'running', 'stop');
+        expect(store.get(stationAtom)).toBe(a);
+        expect(synced).not.toHaveBeenCalled();
+        stepBy(10);
+        stopFix();
+        stepBy(15, 'stop', 'stop');
+        stepBy(5, 'running');
+        stepBy(10);
+        restartFix();
+        stepBy(90, 'running', 'stop');
+        expect(store.get(stationAtom)).toBe(e);
+        expect(synced).toHaveBeenCalledTimes(1);
+        stepBy(30, 'running');
+        stepBy(70, 'stop', 'running');
+        expect(store.get(displayArrivedAtom)).toBe(false);
+        stepBy(condition === 'early' ? 10 : 19, 'running', 'running');
+        if (condition === 'near target') fix(2400, f);
+        else
+          fix(condition === 'third platform' ? 1800 : 800, {
+            ...f,
+            latitude: 35.045,
+          });
+        stepBy(condition === 'stale' ? 11 : 1, 'running', 'stop');
+        const confirmed = condition === 'pair' || condition === 'near target';
+        expect(store.get(stationAtom)).toBe(confirmed ? f : e);
+        expect(synced).toHaveBeenCalledTimes(confirmed ? 2 : 1);
+      }
+    );
+
+    it('waits only for the first pressure disagreement after a motion recovery', () => {
+      const { store, stepBy, stopFix, restartFix, e, f } = begin();
+      stepBy(360, 'stop');
+      stepBy(10);
+      stopFix();
+      stepBy(20, 'running');
+      stepBy(10);
+      restartFix();
+      stepBy(90, 'running', 'stop');
+      expect(store.get(stationAtom)).toBe(e);
+      stepBy(30, 'running');
+      stepBy(75, 'stop', 'running');
+      stepBy(5, 'stop', 'running');
+      expect(store.get(displayArrivedAtom)).toBe(false);
+      stepBy(5, 'running', 'running');
+      stepBy(15, 'stop', 'running');
+      expect(store.get(stationAtom)).toBe(f);
+      expect(store.get(displayArrivedAtom)).toBe(true);
+    });
+
+    it.each([
+      'departed from origin',
+      'departed from target',
+      'late origin fix',
+      'missing speed',
+      'no GPS approach',
+      'wrong direction',
+      'before midpoint',
+      'off route',
+      'too late',
+      'gap',
+    ])(
+      'checks the original platform after an unresolved restart (%s)',
+      (condition) => {
+        const { store, stepBy, fix, a, b, c } = begin();
+        stepBy(5, 'stop');
+        stepBy(65, 'running');
+        expect(
+          store.get(activeImuDepartureAtom)?.unresolvedRestart
+        ).toBeDefined();
+        const delay = condition === 'late origin fix' ? 11 : 5;
+        stepBy(delay);
+        fix(15, condition === 'departed from target' ? b : a);
+        stepBy(40 - delay);
+        const latitude =
+          condition === 'wrong direction'
+            ? 34.994
+            : condition === 'before midpoint'
+              ? 35.004
+              : 35.006;
+        act(() =>
+          store.set(locationAtom, {
+            timestamp: Date.now(),
+            coords: {
+              latitude,
+              longitude: condition === 'off route' ? 139.01 : 139,
+              accuracy: 10,
+              speed: condition === 'missing speed' ? null : 15,
+            },
+          } as LocationObject)
+        );
+        const active = store.get(activeImuDepartureAtom);
+        if (active && condition !== 'no GPS approach')
+          act(() => store.set(markImuEtaApproachAtom, active));
+        if (condition === 'gap')
+          act(() => store.set(recordedRidePhaseAtom, null));
+        stepBy(condition === 'too late' ? 76 : 60, 'stop');
+        if (condition === 'departed from origin') {
+          expect(store.get(stationAtom)).toBe(b);
+          expect(store.get(stationForHeaderAtom)).toBe(b);
+          expect(store.get(displayArrivedAtom)).toBe(true);
+          stepBy(30, 'running');
+          expect(store.get(imuEtaTargetAtom)).toBe(c);
+        } else {
+          expect(store.get(stationAtom)).toBe(a);
+          if (condition !== 'gap')
+            expect(store.get(ambiguousImuStopAtom)).toBe(true);
+        }
+      }
+    );
+
+    it.each(['junction', 'timetable alias', 'distinct stops'])(
+      'checks both platforms of the original target before recovery (%s)',
+      (condition) => {
+        const { store, stepBy, stopFix, restartFix, a, e } = begin(
+          false,
+          (route, rows) => {
+            // B is outside the circle, but C in the same group is inside.
+            rows[1].stationGroupId = route[1].groupId;
+            rows[2].stationGroupId = route[1].groupId;
+            if (condition !== 'timetable alias')
+              route[2].groupId = route[1].groupId;
+            if (condition === 'distinct stops') {
+              route[1].stationNumbers = [createStationNumber('X', '02')];
+              route[2].stationNumbers = [createStationNumber('X', '03')];
+            }
+          }
+        );
+        stepBy(360, 'stop');
+        stepBy(10);
+        stopFix();
+        stepBy(20, 'running');
+        stepBy(10);
+        restartFix();
+        stepBy(90, 'stop');
+        expect(store.get(stationAtom)).toBe(
+          condition === 'distinct stops' ? e : a
+        );
+      }
+    );
+
+    it.each([
+      'missing coordinate',
+      'ambiguous platform',
+      'unknown stop',
+      'unmapped visit',
+      'missing time',
+      'passed platform',
+      'holiday-only stop',
+      'non-rail target',
+    ])('rejects a route with a %s', (condition) => {
+      const { store, stepBy, stopFix, restartFix, a } = begin(
+        false,
+        (route, rows) => {
+          if (condition === 'missing coordinate') route[2].latitude = null;
+          if (condition === 'ambiguous platform')
+            route[2].latitude = route[3].latitude;
+          if (condition === 'unknown stop') rows[2].stopsHere = null;
+          if (condition === 'unmapped visit') rows[2].stationId = 900;
+          if (condition === 'missing time')
+            rows[3].departureCumulativeMinutes = null;
+          if (condition === 'passed platform')
+            route[3].stopCondition = StopCondition.Not;
+          if (condition === 'holiday-only stop')
+            route[3].stopCondition = StopCondition.Holiday;
+          if (condition === 'non-rail target') route[4].line = null;
+        }
+      );
+      stepBy(360, 'stop');
+      stepBy(10);
+      stopFix();
+      stepBy(20, 'running');
+      stepBy(10);
+      restartFix();
+      stepBy(90, 'stop');
+      expect(store.get(stationAtom)).toBe(a);
+    });
+
+    it.each([
+      'no location',
+      'before stop',
+      'old target',
+      'moving during stop',
+      'stale restart',
+      'future restart',
+      'no shift',
+      'too late',
+      'short run',
+      'long dwell',
+      'gap',
+      'manual correction',
+      'direction change',
+      'contradictory fix',
+      'moving',
+    ])('does not infer a later visit with %s', (condition) => {
+      const { store, stepBy, stopFix, restartFix, fix, route, a, d } = begin();
+      if (condition === 'before stop') stopFix();
+      stepBy(360, 'stop');
+      stepBy(10);
+      if (condition === 'old target') fix(2500, d);
+      else if (condition === 'moving during stop')
+        act(() =>
+          store.set(locationAtom, {
+            timestamp: Date.now(),
+            coords: {
+              latitude: 35.025,
+              longitude: 139,
+              accuracy: 800,
+              speed: 8,
+            },
+          } as LocationObject)
+        );
+      else if (condition === 'no shift') restartFix();
+      else if (condition !== 'no location' && condition !== 'before stop')
+        stopFix();
+      stepBy(condition === 'long dwell' ? 35 : 20, 'running');
+      const delay = condition === 'too late' ? 50 : 12;
+      stepBy(delay);
+      if (condition === 'stale restart' || condition === 'future restart') {
+        act(() =>
+          store.set(locationAtom, {
+            timestamp:
+              Date.now() + (condition === 'stale restart' ? -10_001 : 1),
+            coords: {
+              latitude: d.latitude,
+              longitude: d.longitude,
+              accuracy: 1200,
+            },
+          } as LocationObject)
+        );
+      } else if (condition !== 'no location') restartFix();
+      if (condition === 'gap')
+        act(() => store.set(recordedRidePhaseAtom, null));
+      if (condition === 'manual correction')
+        act(() =>
+          store.set(manualStationCorrectionAtom, {
+            station: a,
+            stations: route,
+            location: store.get(locationAtom),
+          })
+        );
+      if (condition === 'direction change')
+        act(() => store.set(selectedDirectionAtom, 'OUTBOUND'));
+      stepBy((condition === 'short run' ? 85 : 100) - delay);
+      if (condition === 'contradictory fix') fix(3000, a);
+      if (condition === 'moving')
+        act(() =>
+          store.set(locationAtom, {
+            timestamp: Date.now(),
+            coords: {
+              latitude: d.latitude,
+              longitude: d.longitude,
+              accuracy: 1200,
+              speed: 8,
+            },
+          } as LocationObject)
+        );
+      stepBy(0, 'stop');
+      stepBy(20, 'stop');
+      expect(store.get(stationAtom)).toBe(a);
+      expect(store.get(lastImuArrivalAtom)).toBeNull();
+    });
+  });
 
   const startLastFourStops = () => {
     const route = ['練馬', '豊島園', '練馬春日町', '光が丘'].map((name, i) =>

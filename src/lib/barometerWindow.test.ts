@@ -49,6 +49,12 @@ it('tracks steady hardware delivery lag on interleaved streams without excusing 
   // Just before the next 1 Hz tick (~3.7 s behind motion) stays STABLE.
   expect(live.evidence(19_700).status).toBe('STABLE');
   expect(live.recentRangeHpa(19_700)).toBeNull();
+  // The delivered window can only corroborate a completed motion stop.
+  expect(live.lastDeliveredRangeHpa(15_999)).toBeNull();
+  expect(live.lastDeliveredRangeHpa(18_699)).toBeNull();
+  expect(live.lastDeliveredRangeHpa(18_700)).toBe(0);
+  expect(live.lastDeliveredRangeHpa(20_200)).toBe(0);
+  expect(live.lastDeliveredRangeHpa(20_201)).toBeNull();
   // Once > 3 s passes without a new barometer tick, it becomes STALE.
   expect(live.evidence(21_701).status).toBe('STALE');
 
@@ -58,4 +64,5 @@ it('tracks steady hardware delivery lag on interleaved streams without excusing 
   backfilled.observeClock(37_000);
   for (let t = 19_000; t <= 34_000; t += 1000) backfilled.add(t, 1018);
   expect(backfilled.evidence(37_500).status).toBe('STALE');
+  expect(backfilled.lastDeliveredRangeHpa(37_000)).toBeNull();
 });

@@ -62,6 +62,7 @@ export type StopTrialObservation = {
   // guardedRestart remains the synchronized classifier without pressure.
   assistedPhase?: StopTrialPhase;
   pressureReleaseConfirmed?: boolean;
+  recoveryStopCandidate?: boolean;
   comparisonChanged?: boolean;
   resumedUnassisted?: boolean;
   pressureAssistEnabled?: boolean;
@@ -232,6 +233,7 @@ const STOP_PROBABILITY = 0.65;
 const MAX_SCORE_GAP_MS = 800;
 const BRAKE_WINDOW_MS = 2000;
 const BRAKE_MEMORY_MS = 24_000;
+const REST_WINDOW_MS = 3000;
 // A slow phone tilt (< 15 deg/s) leaks gravity into linear acceleration.
 // Reject a departure candidate if gravity direction shifts by >= 10 deg.
 const MAX_DEPARTURE_TILT_COS = Math.cos((10 * Math.PI) / 180);
@@ -282,6 +284,12 @@ function hasIndependentRebound(
 class BrakeReleaseEvidence {
   pressureEligible = false;
   private brakeMs = Number.NEGATIVE_INFINITY;
+  private deferredStop: {
+    departureMs: number;
+    atMs: number;
+    peakMs: number;
+  } | null = null;
+
   private scoredBrake: {
     startMs: number;
     endMs: number;
@@ -314,6 +322,26 @@ class BrakeReleaseEvidence {
     private readonly axis: number[],
     private readonly up: number[]
   ) {}
+
+  // A score peak during brake easing can precede the platform. Wait only
+  // while braking still overlaps the three-second rest window.
+  deferStop(t: number, up: number[], frames: Frame[], leg: StopTrialLeg) {
+    if (t - this.brakeMs > REST_WINDOW_MS || dot(up, this.up) < 0.85)
+      return false;
+    const departureMs = eligibleDepartureSensorMs(leg, t);
+    if (departureMs == null || departureMs > this.brakeMs) return false;
+    const recent = frames.filter(
+      (row) => row.seconds >= (t - BRAKE_WINDOW_MS) / 1000
+    );
+    // Keep the original confirmation time once the force has reversed.
+    if (dot(meanHorizontal(recent), this.axis) >= 0) return false;
+    this.deferredStop = {
+      departureMs,
+      atMs: t,
+      peakMs: Number.NEGATIVE_INFINITY,
+    };
+    return true;
+  }
 
   private keptBrakeAxes(recent: Frame[]) {
     if (!this.vetoedBrake?.attitude || recent.length < 8) return false;
@@ -571,6 +599,25 @@ class BrakeReleaseEvidence {
         recent.map((frame) => frame.signals[2]),
         0.9
       ) <= MAX_ROTATION_DEG_PER_SECOND;
+    const deferred = this.deferredStop;
+    if (deferred) {
+      if (
+        !stable ||
+        veto != null ||
+        t - deferred.atMs > BRAKE_MEMORY_MS ||
+        eligibleDepartureSensorMs(leg, t) !== deferred.departureMs
+      ) {
+        this.deferredStop = null;
+      } else if (sustainedAccel) {
+        deferred.peakMs = Number.NEGATIVE_INFINITY;
+      } else {
+        // The first peak is spent. Require another majority vote within
+        // the quiet window, even if the primary score has since fallen.
+        if (t > deferred.atMs && probability >= 0.5) deferred.peakMs = t;
+        if (t - deferred.peakMs <= REST_WINDOW_MS && hasLowVibration(frames))
+          return true;
+      }
+    }
     const average = meanHorizontal(recent);
     const along = dot(average, this.axis);
     const lateral = Math.hypot(
@@ -710,7 +757,7 @@ class BrakeReleaseEvidence {
 // The low-vibration branch uses the last three seconds of motion. Preserve the
 // exact 30-sample 10 Hz path and fall back to a 3-second time window for
 // slightly slower or faster real-device rates.
-function restScore(frames: Frame[]) {
+function hasLowVibration(frames: Frame[]) {
   const recent = frames.slice(-30);
   const exactTenHz =
     recent.length === 30 &&
@@ -725,13 +772,15 @@ function restScore(frames: Frame[]) {
         if (now - rows[0].seconds < 3 - MAX_GAP_SECONDS - 0.1) return null;
         return rows;
       })();
-  if (
-    window &&
+  return (
+    !!window &&
     mean(window.map((frame) => frame.signals[0])) < 0.0865 &&
     sd(window.map((frame) => frame.vertical)) < 0.0865
-  )
-    return 1;
-  return releaseProbability(frames);
+  );
+}
+
+function restScore(frames: Frame[]) {
+  return hasLowVibration(frames) ? 1 : releaseProbability(frames);
 }
 
 // Steady train acceleration or braking produces a coherent unidirectional
@@ -875,7 +924,8 @@ class ConfirmedStop {
     up?: number[],
     quietField = false,
     sustainedAccel = false,
-    rotationMagneticSuppressed = false
+    rotationMagneticSuppressed = false,
+    checkBrake?: { frames: Frame[]; leg: StopTrialLeg }
   ) {
     const t = sample.timeMs;
     if (gapMs > MAX_GAP_SECONDS * 1000) {
@@ -964,6 +1014,12 @@ class ConfirmedStop {
     this.aboveSince ??= t;
     this.aboveThresholdMs = t - this.aboveSince;
     if (t - this.aboveSince >= 1000) {
+      if (
+        checkBrake &&
+        up &&
+        this.brakeRelease?.deferStop(t, up, checkBrake.frames, checkBrake.leg)
+      )
+        return null;
       this.confirmStop(t);
     }
     return veto == null ? null : false;
@@ -1486,6 +1542,17 @@ export class ImuStopTrial {
       (p != null && baroTunnelRunning && !stableRotation);
     const sustainedAccel =
       p != null && hasSustainedHorizontalAcceleration(this.frames, seconds);
+    const rest = p == null ? null : restScore(this.frames);
+    const checkBrake =
+      this.guidanceLeg &&
+      p != null &&
+      p >= STOP_PROBABILITY &&
+      fieldVeto == null &&
+      stableRotation &&
+      rest != null &&
+      rest < 0.5
+        ? { frames: this.frames, leg: this.guidanceLeg }
+        : undefined;
     const guardedMagneticVeto = this.guardedRestart.step(
       sample,
       p,
@@ -1494,7 +1561,8 @@ export class ImuStopTrial {
       up,
       useMagneticGuidance && quietField,
       sustainedAccel,
-      rotationMagneticSuppressed
+      rotationMagneticSuppressed,
+      checkBrake
     );
     const brakeReleaseConfirmed = this.guardedRestart.confirmBrakeRelease(
       this.frames,
@@ -1518,7 +1586,8 @@ export class ImuStopTrial {
         sustainedAccel,
         detector === this.assisted
           ? assistedRotationSuppressed
-          : rotationMagneticSuppressed
+          : rotationMagneticSuppressed,
+        checkBrake
       );
       detector.confirmBrakeRelease(
         this.frames,
@@ -1531,7 +1600,6 @@ export class ImuStopTrial {
         sustainedAccel
       );
     }
-    const rest = p == null ? null : restScore(this.frames);
     for (const detector of [
       this.guardedRestart,
       this.committedGuidance,
@@ -1722,6 +1790,21 @@ export class ImuStopTrial {
         pressureAssistEnabled: pressureWindow !== undefined,
         barometer: candidatePressure ?? baroEvidence,
       }),
+      // This signal cannot change the live phase by itself. Guidance can
+      // check it against an independently located *previous* stop and run.
+      ...(guardedRestart === 'running' &&
+        guardedPhase === 'stop' &&
+        effectivePhase === 'running' &&
+        p != null &&
+        p >= STOP_PROBABILITY &&
+        fieldVeto === false &&
+        !rotationMagneticSuppressed &&
+        !sustainedAccel &&
+        baroEvidence?.status === 'VARIABLE' &&
+        (pressureWindow?.lastDeliveredRangeHpa(t) ??
+          Number.POSITIVE_INFINITY) <= TUNNEL_STOP_RANGE_HPA && {
+          recoveryStopCandidate: true,
+        }),
       ...(pressureConfirmed && { pressureReleaseConfirmed: true }),
       stopProbability: p,
       magneticSd,
