@@ -118,6 +118,16 @@ export class BarometerWindow {
     };
   }
 
+  // Historical corroboration of an already detected stop only. Keep the
+  // strict sensor-clock cutoff for early arrivals on the current leg.
+  lastDeliveredRangeHpa(timeMs: number): number | null {
+    const latest = this.samples.at(-1);
+    if (!latest) return null;
+    const age = timeMs - (latest.timeMs + latest.deliveryLagMs);
+    if (!(age >= 0 && age <= RECENT_MAX_GAP_MS)) return null;
+    return this.recentRangeHpa(latest.timeMs);
+  }
+
   recentRangeHpa(timeMs: number): number | null {
     const latestIndex = this.samples.findLastIndex((s) => s.timeMs <= timeMs);
     const latest = this.samples[latestIndex];

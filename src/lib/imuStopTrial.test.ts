@@ -180,6 +180,186 @@ test.each([
 );
 
 test.each([
+  'settled',
+  'no second vote',
+  'still vibrating',
+  'changed departure',
+  'expired',
+  'repeated deferral expires',
+  'repeated deferral at deadline',
+  'repeated deferral without new vote',
+  'gap',
+  'field returns',
+  'phone turns',
+  'quiet field',
+  'before arrival window',
+  'forward force',
+  'rest agrees',
+] as const)('a stop score during brake easing (%s)', (scenario) => {
+  const primary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/stop-forest.json'
+    ),
+    'trees',
+    [[[0.1]]]
+  );
+  const auxiliary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/brake-release-forest.json'
+    ),
+    'trees',
+    [[[scenario === 'rest agrees' ? 0.5 : 0.4]]]
+  );
+  const trial = new ImuStopTrial();
+  let departure = 1000;
+  trial.guidanceLeg = {
+    etaSeconds: scenario === 'before arrival window' ? 90 : 50,
+    distanceM: 1000,
+    getDepartureSensorMs: () => departure,
+  };
+  const early = [
+    'quiet field',
+    'before arrival window',
+    'forward force',
+    'rest agrees',
+  ].includes(scenario);
+  // First deferred at 35.5 s, condition still holds at 36 s. Rest takes
+  // another 2.5 s after the second vote. The original deadline is 59.5 s.
+  const repeated = scenario.startsWith('repeated deferral');
+  const secondByScenario: Partial<Record<typeof scenario, number>> = {
+    expired: 620,
+    'repeated deferral expires': 575,
+    'repeated deferral at deadline': 570,
+    'repeated deferral without new vote': 360,
+  };
+  const second = secondByScenario[scenario] ?? 400;
+  let firstStop: number | undefined;
+  try {
+    for (let i = 0; i <= second + 40; i++) {
+      if (scenario === 'gap' && i >= 370 && i < 380) continue;
+      if (i === 370 && scenario === 'changed departure') departure = 2000;
+      if (i === 345) primary.replaceValue([[[0.7]]]);
+      if (i === (repeated ? 361 : 356)) primary.replaceValue([[[0.1]]]);
+      if (
+        i === second &&
+        scenario !== 'no second vote' &&
+        scenario !== 'repeated deferral without new vote'
+      )
+        primary.replaceValue([[[0.5]]]);
+      if (i === second + 1) primary.replaceValue([[[0.1]]]);
+      if (
+        scenario === 'quiet field' ||
+        (scenario === 'field returns' && i >= 370)
+      )
+        trial.addField(i * 100, 45);
+      let x = 0;
+      if (i >= 10 && i < 35) x = 0.6;
+      if (i >= 290 && i < 340) x = -0.5;
+      if (i >= 340 && i < 360) x = scenario === 'forward force' ? 0.25 : -0.15;
+      const z =
+        i < second || scenario === 'still vibrating' ? (i % 2 ? 0.2 : -0.2) : 0;
+      const observation = trial.step(
+        {
+          timeMs: i * 100,
+          acceleration: { x, y: 0, z },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 + z },
+          rotationDegPerSecond:
+            scenario === 'phone turns' && i >= 370 && i < 380 ? 60 : 0,
+        },
+        true
+      );
+      if (i === 355) {
+        expect(observation?.baseline).toBe('stop');
+        expect(observation?.guardedRestart).toBe(early ? 'stop' : 'running');
+      }
+      if (observation?.guardedRestart === 'stop') firstStop ??= i;
+    }
+    if (early) expect(firstStop).toBe(355);
+    else if (
+      scenario === 'settled' ||
+      scenario === 'repeated deferral at deadline'
+    )
+      expect(firstStop).toBe(second + 25);
+    else expect(firstStop).toBeUndefined();
+  } finally {
+    primary.restore();
+    auxiliary.restore();
+  }
+});
+
+test.each([
+  'same brake',
+  'same brake after a score dip',
+  'second brake',
+  'different departure',
+] as const)(
+  'keeps the first deadline during continuous braking (%s)',
+  (scenario) => {
+    const primary = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/stop-forest.json'
+      ),
+      'trees',
+      [[[0.1]]]
+    );
+    const auxiliary = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/brake-release-forest.json'
+      ),
+      'trees',
+      [[[0.4]]]
+    );
+    try {
+      const trial = new ImuStopTrial();
+      let departure = 1000;
+      trial.guidanceLeg = {
+        etaSeconds: 50,
+        distanceM: 1000,
+        getDepartureSensorMs: () => departure,
+      };
+      let firstStop: number | undefined;
+      for (let i = 0; i <= 750; i++) {
+        // The first deferral is at 35.5 s and expires at 59.5 s. Braking
+        // continues through 61 s, including a high score after expiry.
+        const second = scenario === 'second brake';
+        const dip = scenario === 'same brake after a score dip';
+        if (i === 345) primary.replaceValue([[[0.7]]]);
+        if (i === 601 && (second || dip)) primary.replaceValue([[[0.1]]]);
+        if (i === 610 && scenario === 'different departure') departure = 2000;
+        if (i === 685 && (second || dip)) primary.replaceValue([[[0.7]]]);
+        if (i === 701) primary.replaceValue([[[0.1]]]);
+        if (i === 710) primary.replaceValue([[[0.5]]]);
+        if (i === 711) primary.replaceValue([[[0.1]]]);
+        let x = 0;
+        if (i >= 10 && i < 35) x = 0.6;
+        if (i >= 290 && i <= 700 && !(second && i > 610 && i < 660)) x = -0.35;
+        const z = i < 710 ? (i % 2 ? 0.2 : -0.2) : 0;
+        const observation = trial.step(
+          {
+            timeMs: i * 100,
+            acceleration: { x, y: 0, z },
+            accelerationIncludingGravity: { x, y: 0, z: 9.81 + z },
+            rotationDegPerSecond: 0,
+          },
+          true
+        );
+        if (i === 355) {
+          expect(observation?.baseline).toBe('stop');
+          expect(observation?.guardedRestart).toBe('running');
+        }
+        if (observation?.guardedRestart === 'stop') firstStop ??= i;
+      }
+      if (scenario === 'second brake' || scenario === 'different departure')
+        expect(firstStop).toBe(735);
+      else expect(firstStop).toBeUndefined();
+    } finally {
+      primary.restore();
+      auxiliary.restore();
+    }
+  }
+);
+
+test.each([
   'release',
   'curve',
   'gap',
@@ -1508,6 +1688,118 @@ test('keeps pressure-assisted trajectory running during mid-tunnel phone rotatio
     primary.restore();
   }
 });
+
+test.each([true, false])(
+  'only flags a divergent motion stop for recovery when the latest pressure readings agree (quiet: %s)',
+  (quiet) => {
+    const primary = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/stop-forest.json'
+      ),
+      'trees',
+      [[[0.8]]]
+    );
+    const pressure = new BarometerWindow();
+    const trial = new ImuStopTrial();
+    let candidates = 0;
+    try {
+      for (let i = 0; i <= 280; i++) {
+        const timeMs = i * 100;
+        const x = i >= 10 && i < 35 ? 0.6 : 0;
+        trial.addField(timeMs, 50 + (i % 2) * 20);
+        if (i % 10 === 0)
+          pressure.add(timeMs, 1020 + (quiet && i >= 200 ? 0 : (i % 20) / 10));
+        const obs = trial.step(
+          {
+            timeMs,
+            acceleration: { x, y: 0, z: 0 },
+            accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+            rotationDegPerSecond: i >= 220 ? 45 : 0,
+          },
+          true,
+          undefined,
+          pressure
+        );
+        if (obs?.recoveryStopCandidate) {
+          candidates++;
+          expect(obs.guardedRestart).toBe('stop');
+          expect(obs.comparisonChanged).toBe(true);
+        }
+        expect(obs?.assistedPhase).not.toBe('stop');
+      }
+      expect(candidates).toBe(quiet ? 1 : 0);
+    } finally {
+      primary.restore();
+    }
+  }
+);
+
+test.each([
+  { delay: 100, lead: 0, restarts: false },
+  { delay: 1200, lead: 0, restarts: true },
+  { delay: 3000, lead: 700, restarts: true },
+])(
+  'preserves the motion restart guard and acceleration across a delayed comparison ($delay ms, lead $lead ms)',
+  ({ delay, lead, restarts }) => {
+    const primary = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/stop-forest.json'
+      ),
+      'trees',
+      [[[0.8]]]
+    );
+    const pressure = new BarometerWindow();
+    const trial = new ImuStopTrial();
+    let observedMs: number | undefined;
+    const starts: number[] = [];
+    try {
+      for (let i = 0; i <= 360; i++) {
+        const timeMs = i * 100;
+        const elapsed = observedMs != null ? timeMs - observedMs : null;
+        // Keep pressure running past a motion stop. Follow it with a
+        // 1.5-second pulse, possibly already underway when the fix arrives.
+        const accelerating =
+          elapsed != null &&
+          elapsed > delay - lead &&
+          elapsed <= delay - lead + 1500;
+        const x = accelerating ? 0.8 : i >= 10 && i < 35 ? 0.6 : 0;
+        trial.addField(timeMs, 50 + (i % 2) * 20);
+        if (i % 10 === 0)
+          pressure.add(timeMs, 1020 + (i >= 200 ? 0 : (i % 20) / 10));
+        const obs = trial.step(
+          {
+            timeMs,
+            acceleration: { x, y: 0, z: 0 },
+            accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+            rotationDegPerSecond: i >= 220 && observedMs == null ? 45 : 0,
+          },
+          true,
+          undefined,
+          pressure
+        );
+        if (obs?.recoveryStopCandidate) observedMs ??= timeMs;
+        if (elapsed === delay && observedMs != null) {
+          trial.markArrivalApplied({ observedMs, acceptedMs: timeMs });
+        }
+        if (
+          elapsed != null &&
+          elapsed > delay &&
+          obs?.accelerationStartMs != null
+        ) {
+          expect(obs.assistedPhase ?? obs.guardedRestart).toBe('running');
+          starts.push(Math.round(obs.accelerationStartMs - (observedMs ?? 0)));
+        }
+        if (elapsed != null && elapsed >= delay + 1600) break;
+      }
+      expect(observedMs).toBeDefined();
+      // The first acceleration sample covers the interval from the previous
+      // sample, just as it does for a departure without a pending fix.
+      expect(starts).toEqual(restarts ? [delay - lead] : []);
+    } finally {
+      primary.restore();
+    }
+  }
+);
 
 test('confirms subway station stop from tunnel pressure wave settling even when phone handling suppresses IMU stop probability', () => {
   const primary = jest.replaceProperty(
