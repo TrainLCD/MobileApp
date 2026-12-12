@@ -1229,3 +1229,297 @@ test('does not let barometer stop confirmation bypass phone-rotation suppression
     primary.restore();
   }
 });
+
+test('suppresses guided mid-run stop during phone rotation only above strong traction-field threshold', () => {
+  const primary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/stop-forest.json'
+    ),
+    'trees',
+    [[[0.8]]]
+  );
+  const strongFieldTrial = new ImuStopTrial();
+  const surfaceNoiseTrial = new ImuStopTrial();
+  let strongGuardedStopped = false;
+  let strongMagneticRefStopped = false;
+  let surfaceGuardedStopped = false;
+  try {
+    for (let i = 0; i <= 320; i++) {
+      const t = i * 100;
+      // Depart cleanly at 1–3.5 s, then rotate the phone while scoring begins (24–32 s).
+      const x = i >= 10 && i < 35 ? 0.6 : 0;
+      const rot = i >= 220 ? 45 : 0;
+      // 25 µT SD (traction motor) vs 10 µT SD (stationary rotation noise near car metalwork).
+      strongFieldTrial.addField(t, 50 + (i % 2) * 50);
+      surfaceNoiseTrial.addField(t, 50 + (i % 2) * 20);
+      const sample = {
+        timeMs: t,
+        acceleration: { x, y: 0, z: 0 },
+        accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+        rotationDegPerSecond: rot,
+      };
+      const rStrong = strongFieldTrial.step(sample, true);
+      const rSurface = surfaceNoiseTrial.step(sample, true);
+      if (rStrong?.guardedRestart === 'stop') strongGuardedStopped = true;
+      if (rStrong?.magnetic === 'stop') strongMagneticRefStopped = true;
+      if (rSurface?.guardedRestart === 'stop') surfaceGuardedStopped = true;
+    }
+    expect(strongGuardedStopped).toBe(false);
+    // Reference magnetic classifier remains unchanged (guardRestart = false).
+    expect(strongMagneticRefStopped).toBe(true);
+    // Surface-level rotation noise (<= 20 µT) still allows stop confirmation.
+    expect(surfaceGuardedStopped).toBe(true);
+  } finally {
+    primary.restore();
+  }
+});
+
+test('keeps pressure-assisted trajectory running during mid-tunnel phone rotation when barometer is variable', () => {
+  const primary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/stop-forest.json'
+    ),
+    'trees',
+    [[[0.8]]]
+  );
+  const { BarometerWindow } =
+    require('./barometerWindow') as typeof import('./barometerWindow');
+  const tunnelWindow = new BarometerWindow();
+  const trial = new ImuStopTrial();
+  let guardedStopped = false;
+  let assistedStopped = false;
+  try {
+    for (let i = 0; i <= 320; i++) {
+      const t = i * 100;
+      const x = i >= 10 && i < 35 ? 0.6 : 0;
+      const rot = i >= 220 ? 45 : 0;
+      // Moderate magnetic variation (10 µT <= 20 µT), but active tunnel pressure wave (>= 0.30 hPa).
+      trial.addField(t, 50 + (i % 2) * 20);
+      if (i % 10 === 0) {
+        const pressure = 1020 + Math.sin(i / 40) * 0.4;
+        tunnelWindow.add(t, pressure);
+      }
+      const obs = trial.step(
+        {
+          timeMs: t,
+          acceleration: { x, y: 0, z: 0 },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+          rotationDegPerSecond: rot,
+        },
+        true,
+        undefined,
+        tunnelWindow
+      );
+      if (obs?.guardedRestart === 'stop') guardedStopped = true;
+      if (obs?.assistedPhase === 'stop') assistedStopped = true;
+    }
+    expect(guardedStopped).toBe(true);
+    expect(assistedStopped).toBe(false);
+  } finally {
+    primary.restore();
+  }
+});
+
+test('confirms subway station stop from tunnel pressure wave settling even when phone handling suppresses IMU stop probability', () => {
+  const primary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/stop-forest.json'
+    ),
+    'trees',
+    [[[0.2]]]
+  );
+  const { BarometerWindow } =
+    require('./barometerWindow') as typeof import('./barometerWindow');
+  const subwayWindow = new BarometerWindow();
+  const surfaceWindow = new BarometerWindow();
+  const subwayTrial = new ImuStopTrial();
+  const surfaceTrial = new ImuStopTrial();
+  let subwayAssistedStopAt: number | null = null;
+  let subwayPressureRelease = false;
+  let subwayGuardedStopped = false;
+  let surfaceAssistedStopped = false;
+  try {
+    for (let i = 0; i <= 600; i++) {
+      const t = i * 100;
+      const x = i >= 10 && i < 35 ? 0.6 : 0;
+      // Continuous phone handling keeps stop-forest probability low (0.2) and rotation high.
+      const rot = i >= 250 ? 60 : 0;
+      if (i % 10 === 0) {
+        // Subway: 1.2 hPa tunnel wave between 10–30 s, then flat 1020.0 hPa at platform (30–60 s).
+        const subwayP =
+          i >= 100 && i < 300
+            ? 1020 + Math.sin(((i - 100) / 200) * Math.PI) * 1.2
+            : 1020;
+        subwayWindow.add(t, subwayP);
+        // Surface: mild 0.35 hPa drift (< 0.65 hPa) then flat 1020.0 hPa.
+        const surfaceP =
+          i >= 100 && i < 300
+            ? 1020 + Math.sin(((i - 100) / 200) * Math.PI) * 0.35
+            : 1020;
+        surfaceWindow.add(t, surfaceP);
+      }
+      const sample = {
+        timeMs: t,
+        acceleration: { x, y: 0, z: 0 },
+        accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+        rotationDegPerSecond: rot,
+      };
+      const rSubway = subwayTrial.step(sample, true, undefined, subwayWindow);
+      const rSurface = surfaceTrial.step(
+        sample,
+        true,
+        undefined,
+        surfaceWindow
+      );
+      if (rSubway?.guardedRestart === 'stop') subwayGuardedStopped = true;
+      if (rSubway?.assistedPhase === 'stop' && subwayAssistedStopAt == null) {
+        subwayAssistedStopAt = t;
+        subwayPressureRelease = Boolean(rSubway.pressureReleaseConfirmed);
+      }
+      if (rSurface?.assistedPhase === 'stop') surfaceAssistedStopped = true;
+    }
+    expect(subwayGuardedStopped).toBe(false);
+    expect(subwayAssistedStopAt).not.toBeNull();
+    // Must wait for the 15 s barometer window to settle after 30 s plus 5 s stable confirmation.
+    expect(subwayAssistedStopAt).toBeGreaterThanOrEqual(45_000);
+    expect(subwayPressureRelease).toBe(true);
+    // Surface rides (< 0.65 hPa wave) must not trigger tunnel stop confirmation.
+    expect(surfaceAssistedStopped).toBe(false);
+  } finally {
+    primary.restore();
+  }
+});
+
+test('does not confirm tunnel barometer stop while sustained horizontal acceleration is active', () => {
+  const primary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/stop-forest.json'
+    ),
+    'trees',
+    [[[0.2]]]
+  );
+  const { BarometerWindow } =
+    require('./barometerWindow') as typeof import('./barometerWindow');
+  const subwayWindow = new BarometerWindow();
+  const trial = new ImuStopTrial();
+  let stoppedDuringAccel = false;
+  let stoppedAfterAccel = false;
+  try {
+    for (let i = 0; i <= 560; i++) {
+      const t = i * 100;
+      let x = 0;
+      if (i >= 10 && i < 35) x = 0.6;
+      // Sustained braking (-0.7 m/s²) between 43–52 s while barometer settles.
+      else if (i >= 430 && i < 520) x = -0.7;
+      if (i % 10 === 0) {
+        const p =
+          i >= 100 && i < 300
+            ? 1020 + Math.sin(((i - 100) / 200) * Math.PI) * 1.2
+            : 1020;
+        subwayWindow.add(t, p);
+      }
+      const obs = trial.step(
+        {
+          timeMs: t,
+          acceleration: { x, y: 0, z: 0 },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+          rotationDegPerSecond: 0,
+        },
+        true,
+        undefined,
+        subwayWindow
+      );
+      if (obs?.assistedPhase === 'stop') {
+        if (i < 520) stoppedDuringAccel = true;
+        else stoppedAfterAccel = true;
+      }
+    }
+    expect(stoppedDuringAccel).toBe(false);
+    expect(stoppedAfterAccel).toBe(true);
+  } finally {
+    primary.restore();
+  }
+});
+
+test('recovers tunnel departure from barometer wave when phone rotation blocks IMU departure', () => {
+  const primary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/stop-forest.json'
+    ),
+    'trees',
+    [[[0.2]]]
+  );
+  const { BarometerWindow } =
+    require('./barometerWindow') as typeof import('./barometerWindow');
+  const subwayWindow = new BarometerWindow();
+  const trial = new ImuStopTrial();
+  let departureAt: number | null = null;
+  let departureVibrationStartMs: number | null = null;
+  let nextStopAt: number | null = null;
+  let guardedRestarted = false;
+  try {
+    // Dwell at platform (0–25 s) with stable barometer, then syncStopped.
+    for (let i = 0; i <= 250; i++) {
+      const t = i * 100;
+      if (i % 10 === 0) subwayWindow.add(t, 1020);
+      trial.step(
+        {
+          timeMs: t,
+          acceleration: { x: 0, y: 0, z: 0 },
+          accelerationIncludingGravity: { x: 0, y: 0, z: 9.81 },
+          rotationDegPerSecond: 0,
+        },
+        true,
+        undefined,
+        subwayWindow
+      );
+    }
+    trial.syncStopped(25_000);
+    // Keep stopped with stable barometer for 5 s, then depart into tunnel (30–50 s)
+    // while continuously rotating the phone (60 deg/s) with no clean axial acceleration.
+    // Finally arrive at the next station (50–80 s) with flat barometer.
+    for (let i = 251; i <= 800; i++) {
+      const t = i * 100;
+      if (i % 10 === 0) {
+        const p =
+          i >= 300 && i < 500
+            ? 1020 + Math.sin(((i - 300) / 200) * Math.PI) * 1.1
+            : 1020;
+        subwayWindow.add(t, p);
+      }
+      const obs = trial.step(
+        {
+          timeMs: t,
+          acceleration: { x: 0, y: 0, z: 0 },
+          accelerationIncludingGravity: { x: 0, y: 0, z: 9.81 },
+          rotationDegPerSecond: 60,
+        },
+        true,
+        undefined,
+        subwayWindow
+      );
+      if (obs?.guardedRestart === 'running') guardedRestarted = true;
+      if (obs?.assistedPhase === 'running' && departureAt == null) {
+        departureAt = t;
+        departureVibrationStartMs = obs.vibrationStartMs ?? null;
+      }
+      if (
+        departureAt != null &&
+        obs?.assistedPhase === 'stop' &&
+        nextStopAt == null
+      ) {
+        nextStopAt = t;
+      }
+    }
+    expect(guardedRestarted).toBe(false);
+    expect(departureAt).not.toBeNull();
+    expect(departureVibrationStartMs).not.toBeNull();
+    expect(departureVibrationStartMs).toBeLessThanOrEqual(
+      departureAt as number
+    );
+    expect(nextStopAt).not.toBeNull();
+    expect(nextStopAt).toBeGreaterThanOrEqual(65_000);
+  } finally {
+    primary.restore();
+  }
+});
