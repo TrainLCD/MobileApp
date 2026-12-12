@@ -91,7 +91,7 @@ import {
 import {
   ImuStopRecovery,
   matchesRecoveredLeg,
-  type RecoveryRun,
+  matchesRecoveryRun,
 } from '~/utils/imuStopRecovery';
 import { getTimetableService } from '~/utils/isPass';
 import { monotonicNow } from '~/utils/monotonicNow';
@@ -575,21 +575,28 @@ export const DevImuArrival = () => {
       {
         distance,
         earlyFix,
-        run,
+        recover,
         comparisonSeconds,
       }: {
         distance?: boolean;
         earlyFix?: LocationObject;
-        run?: RecoveryRun;
+        recover?: boolean;
         comparisonSeconds?: number;
       } = {}
     ) => {
+      const elapsed = distance
+        ? undefined
+        : (comparisonSeconds ?? ride.stopElapsedSeconds);
+      const recovery =
+        recover && elapsed != null
+          ? ride.recovery.forArrival(elapsed, store.get(locationAtom))
+          : undefined;
       const decision = store.set(
         applyImuArrivalWithReasonAtom,
         context,
-        distance ? undefined : (comparisonSeconds ?? ride.stopElapsedSeconds),
+        recovery?.elapsed ?? elapsed,
         earlyFix,
-        run
+        recovery?.run
       );
       const applied = decision.holdReason === null;
       if (applied) {
@@ -672,22 +679,20 @@ export const DevImuArrival = () => {
       if (ride.phase === 'running') {
         if (ride.recovery.waitForMotion(phase, observation?.guardedRestart))
           return;
-        ride.recovery.observeStop(
-          phase === 'stop' || observation?.guardedRestart === 'stop',
-          timeMs
-        );
+        ride.recovery.observeStop(phase, observation?.guardedRestart, timeMs);
         if (
           phase === 'running' &&
           observation?.recoveryStopCandidate &&
           ride.firstDeparture &&
           matchesVisit()
         ) {
-          const run = ride.recovery.takeRun();
+          const run = ride.recovery.pendingRun;
           const active = store.get(activeImuDepartureAtom);
           if (!active || active.etaDeparture !== ride.firstDeparture) return;
           const elapsed = (timeMs - ride.firstDeparture.sensorMs) / 1000;
           if (
-            (run?.kind !== 'held-stop' || run.departure !== active) &&
+            (run?.kind !== 'held-stop' ||
+              !matchesRecoveryRun(run, active, context)) &&
             !(
               ride.recovery.followingRecovery &&
               matchesRecoveredLeg(
@@ -699,7 +704,9 @@ export const DevImuArrival = () => {
             )
           )
             return;
-          if (applyArrival(timeMs, { run, comparisonSeconds: elapsed }))
+          if (
+            applyArrival(timeMs, { recover: true, comparisonSeconds: elapsed })
+          )
             acceptStop(timeMs, true);
           return;
         }
@@ -756,7 +763,8 @@ export const DevImuArrival = () => {
           ride.firstDeparture,
           store.get(locationAtom),
           timeMs,
-          restartMs
+          restartMs,
+          observation?.guardedRestart
         );
         ride.telemetryStop = {};
         ride.pendingStopArrival = false;
@@ -769,7 +777,6 @@ export const DevImuArrival = () => {
         showDeparture();
       } else if (phase === 'stop' && previousPhase !== 'waiting') {
         if (ride.correction !== store.get(manualStationCorrectionAtom)) return;
-        const heldRun = ride.recovery.takeRun();
         if (previousPhase === 'running') {
           const coords = store.get(locationAtom)?.coords;
           ride.heldAtTarget =
@@ -814,7 +821,7 @@ export const DevImuArrival = () => {
           (ride.pendingStopArrival || earlyFix) &&
           applyArrival(timeMs, {
             earlyFix,
-            run: ride.pendingStopArrival ? heldRun : undefined,
+            recover: ride.pendingStopArrival,
           })
         ) {
           acceptStop(timeMs);
@@ -831,8 +838,14 @@ export const DevImuArrival = () => {
     // The recorder publishes phase changes, not every running sample. Capture
     // the first fresh measurement here for both sensor owners.
     const observeRecoveryFix = () => {
-      if (session.current === ride)
-        ride.recovery.observeFix(store.get(locationAtom));
+      if (session.current !== ride) return;
+      const trial = ride.recording
+        ? store.get(recordedRidePhaseAtom)?.trial
+        : ride.trial;
+      ride.recovery.observeFix(
+        store.get(locationAtom),
+        trial?.restartLookbackMs
+      );
     };
     if (recording) {
       const unsubscribeFix = store.sub(locationAtom, observeRecoveryFix);

@@ -12,6 +12,7 @@ import { hasReachedImuArrivalTime, nextScheduledVisit } from '~/lib/imuShadow';
 import { getAccuracyBonus } from '~/utils/accuracyBonus';
 import {
   fixCoversStation,
+  matchesRecoveryRun,
   type RecoveryRun,
   recoverStopPair,
   restartedFromOrigin,
@@ -530,15 +531,10 @@ export const applyImuArrivalWithReasonAtom = atom(
     );
     if (holdReason === 'fresh-location' && earlyFix && fix === earlyFix)
       holdReason = null;
-    // A GPS approach replaces the departure object while preserving the
-    // leg, the first departure and the unresolved restart it corroborates.
     const sameRun =
       run &&
-      matchingDeparture?.leg === run.departure.leg &&
-      matchingDeparture.etaDeparture === run.departure.etaDeparture &&
-      matchingDeparture.unresolvedRestart === run.departure.unresolvedRestart &&
-      matchingDeparture.ambiguousStopAt === run.departure.ambiguousStopAt &&
-      ctx.etaRoute?.service === matchingDeparture.etaRoute?.service;
+      matchingDeparture &&
+      matchesRecoveryRun(run, matchingDeparture, ctx);
     if (
       (holdReason == null ||
         (holdReason === 'fresh-location' &&

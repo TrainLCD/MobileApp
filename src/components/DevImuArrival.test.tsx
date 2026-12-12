@@ -14,7 +14,11 @@ import * as androidRideMotion from '~/lib/androidRideMotion';
 import { ImuShadowEstimator, type RouteStop } from '~/lib/imuShadow';
 import * as recordingStore from '~/lib/imuShadowRecording';
 
-import { ImuStopTrial, type StopTrialPhase } from '~/lib/imuStopTrial';
+import {
+  ImuStopTrial,
+  type StopTrialObservation,
+  type StopTrialPhase,
+} from '~/lib/imuStopTrial';
 import * as trackDistances from '~/lib/trackDistances';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import {
@@ -1162,7 +1166,8 @@ describe('Canary ETA for a single rail leg', () => {
       const stepBy = (
         seconds: number,
         phase?: StopTrialPhase,
-        guardedRestart?: StopTrialPhase
+        guardedRestart?: StopTrialPhase,
+        observation?: Partial<StopTrialObservation>
       ) => {
         advance(seconds * 1000);
         timeMs += seconds * 1000;
@@ -1185,6 +1190,7 @@ describe('Canary ETA for a single rail leg', () => {
               stopProbability: 0.8,
               magneticSd: 1,
               vetoEvidence: false,
+              ...observation,
             },
           })
         );
@@ -1208,6 +1214,191 @@ describe('Canary ETA for a single rail leg', () => {
         route,
       };
     };
+
+    it('does not count a previous motion stop after a pressure-only restart', () => {
+      const { store, stepBy, stopFix, restartFix, e } = begin();
+      stepBy(5, 'stop', 'stop');
+      stepBy(4, 'running', 'stop', { recoveryStopCandidate: false });
+      stepBy(1, 'running', 'stop', {
+        recoveryStopCandidate: false,
+        comparisonChanged: false,
+      });
+      stepBy(350, 'stop', 'stop');
+      stepBy(10);
+      stopFix();
+      stepBy(20, 'running');
+      stepBy(10);
+      restartFix();
+      stepBy(90, 'stop');
+      expect(store.get(stationAtom)).toBe(e);
+    });
+
+    it('keeps the new motion stop while waiting for pressure to confirm it', () => {
+      const { store, stepBy, stopFix, restartFix, e } = begin();
+      stepBy(360, 'running', 'stop', { recoveryStopCandidate: false });
+      stepBy(10);
+      stopFix();
+      stepBy(10, 'stop', 'stop');
+      stepBy(10, 'running', 'running');
+      stepBy(10);
+      restartFix();
+      stepBy(90, 'stop');
+      expect(store.get(stationAtom)).toBe(e);
+    });
+
+    it.each([
+      'live',
+      'comparison',
+      'motion resumed',
+      'early',
+      'stale',
+      'gap',
+      'restart',
+      'correction',
+    ])(
+      'retries the same stop with its original elapsed time (%s)',
+      (condition) => {
+        const { store, stepBy, stopFix, restartFix, fix, route, a, d, e } =
+          begin();
+        stepBy(360, 'stop');
+        stepBy(10);
+        stopFix();
+        stepBy(20, 'running');
+        stepBy(10);
+        restartFix();
+        stepBy(condition === 'early' ? 75 : 90);
+        act(() =>
+          store.set(locationAtom, {
+            timestamp: Date.now(),
+            coords: {
+              latitude: d.latitude,
+              longitude: d.longitude,
+              accuracy: 1200,
+              speed: 8,
+            },
+          } as LocationObject)
+        );
+        if (condition === 'comparison' || condition === 'motion resumed')
+          stepBy(0, 'running', 'stop');
+        else stepBy(0, 'stop');
+        expect(store.get(stationAtom)).toBe(a);
+        expect(getImuDecisionDiagnostics().recent.at(-1)?.holdReason).toBe(
+          'moving'
+        );
+        if (condition === 'gap')
+          act(() => store.set(recordedRidePhaseAtom, null));
+        if (condition === 'restart') stepBy(1, 'running');
+        if (condition === 'motion resumed') stepBy(1, 'running', 'running');
+        if (condition === 'correction')
+          act(() =>
+            store.set(manualStationCorrectionAtom, {
+              station: a,
+              stations: route,
+              location: store.get(locationAtom),
+            })
+          );
+        // The original stop was either exactly on time or 15 s too early.
+        // Waiting for a new fix cannot move it into or out of the window.
+        stepBy(condition === 'early' ? 15 : 17);
+        fix(1200, e);
+        stepBy(condition === 'stale' ? 11 : 0, 'stop');
+        const applied = condition === 'live' || condition === 'comparison';
+        expect(store.get(stationAtom)).toBe(applied ? e : a);
+        if (condition === 'correction') {
+          expect(store.get(activeImuDepartureAtom)).toBeNull();
+          expect(store.get(stationForHeaderAtom)).not.toBe(e);
+        } else expect(store.get(displayArrivedAtom)).toBe(applied);
+      }
+    );
+
+    it('accepts a comparison stop after an approach update on the same departure', () => {
+      const { store, stepBy, stopFix, restartFix, e } = begin();
+      // Simulate a suspended ETA timer. GPS supplies the first approach.
+      const departureTime = Date.now();
+      jest.clearAllTimers();
+      jest.setSystemTime(departureTime);
+      stepBy(360, 'stop');
+      stepBy(10);
+      stopFix();
+      stepBy(20, 'running');
+      stepBy(10);
+      restartFix();
+      const active = store.get(activeImuDepartureAtom);
+      if (!active) throw new Error('Missing departure');
+      act(() => store.set(markImuEtaApproachAtom, active));
+      expect(store.get(activeImuDepartureAtom)).not.toBe(active);
+      stepBy(90, 'running', 'stop');
+      expect(store.get(stationAtom)).toBe(e);
+    });
+
+    it.each([
+      { source: 'accelerationStartMs', delay: 1.2 },
+      { source: 'vibrationStartMs', delay: 12.5 },
+    ] as const)(
+      'separates the fixes received before confirmation of $source',
+      ({ source, delay }) => {
+        const { store, stepBy, stopFix, restartFix, fix, a, e } = begin();
+        stepBy(360, 'stop', 'stop');
+        stepBy(1);
+        fix(500, a);
+        stepBy(19);
+        stopFix();
+        stepBy(10.5);
+        restartFix();
+        stepBy(delay - 0.6);
+        // The second fix after restart cannot replace the first at D.
+        fix(1200, e);
+        stepBy(0.1, 'running', 'running', { [source]: 391_000 });
+        stepBy(100 - delay, 'stop');
+        expect(store.get(stationAtom)).toBe(e);
+      }
+    );
+
+    it.each([
+      { terminal: true, dwell: null, late: 0, recover: true },
+      { terminal: true, dwell: 0, late: 0, recover: true },
+      { terminal: true, dwell: null, late: 10, recover: false },
+      { terminal: false, dwell: null, late: 0, recover: false },
+      { terminal: false, dwell: 0, late: 0, recover: false },
+    ])(
+      'checks the last scheduled arrival (terminal $terminal, dwell $dwell, delay $late)',
+      ({ terminal, dwell, late, recover }) => {
+        const { store, stepBy, stopFix, restartFix, fix, e, f } = begin(
+          false,
+          (route, rows) => {
+            rows[5].departureCumulativeMinutes =
+              dwell == null ? null : (620 + dwell) / 60;
+            if (!terminal) {
+              route.push(
+                createStation(7, {
+                  latitude: 35.06,
+                  longitude: 139,
+                  line: { transportType: TransportType.Rail },
+                })
+              );
+              rows.push({
+                stationId: 7,
+                stopsHere: true,
+                cumulativeMinutes: 750 / 60,
+              });
+            }
+          }
+        );
+        stepBy(360, 'stop');
+        stepBy(10);
+        stopFix();
+        stepBy(20, 'running');
+        stepBy(10);
+        restartFix();
+        stepBy(90, 'running', 'stop');
+        expect(store.get(stationAtom)).toBe(e);
+        stepBy(30, 'running');
+        stepBy(99 + late);
+        fix(800, { ...f, latitude: 35.045 });
+        stepBy(1, 'running', 'stop');
+        expect(store.get(stationAtom)).toBe(recover ? f : e);
+      }
+    );
 
     it.each([false, true])(
       'resumes at E only on the next stop, then departs for F (reverse: %s)',
@@ -1333,6 +1524,7 @@ describe('Canary ETA for a single rail leg', () => {
 
     it.each([
       'departed from origin',
+      'fix before restart confirmation',
       'departed from target',
       'late origin fix',
       'missing speed',
@@ -1346,15 +1538,26 @@ describe('Canary ETA for a single rail leg', () => {
       'checks the original platform after an unresolved restart (%s)',
       (condition) => {
         const { store, stepBy, fix, a, b, c } = begin();
-        stepBy(5, 'stop');
-        stepBy(65, 'running');
+        const delayed = condition === 'fix before restart confirmation';
+        if (delayed) {
+          stepBy(5, 'stop', 'stop');
+          stepBy(70);
+          fix(15, a);
+          stepBy(7.5, 'running', 'running', { vibrationStartMs: 71_000 });
+        } else {
+          stepBy(5, 'stop');
+          stepBy(65, 'running');
+        }
         expect(
           store.get(activeImuDepartureAtom)?.unresolvedRestart
         ).toBeDefined();
-        const delay = condition === 'late origin fix' ? 11 : 5;
-        stepBy(delay);
-        fix(15, condition === 'departed from target' ? b : a);
-        stepBy(40 - delay);
+        if (delayed) stepBy(27.5);
+        else {
+          const delay = condition === 'late origin fix' ? 11 : 5;
+          stepBy(delay);
+          fix(15, condition === 'departed from target' ? b : a);
+          stepBy(40 - delay);
+        }
         const latitude =
           condition === 'wrong direction'
             ? 34.994
@@ -1378,7 +1581,7 @@ describe('Canary ETA for a single rail leg', () => {
         if (condition === 'gap')
           act(() => store.set(recordedRidePhaseAtom, null));
         stepBy(condition === 'too late' ? 76 : 60, 'stop');
-        if (condition === 'departed from origin') {
+        if (condition === 'departed from origin' || delayed) {
           expect(store.get(stationAtom)).toBe(b);
           expect(store.get(stationForHeaderAtom)).toBe(b);
           expect(store.get(displayArrivedAtom)).toBe(true);

@@ -185,6 +185,9 @@ test.each([
   'still vibrating',
   'changed departure',
   'expired',
+  'repeated deferral expires',
+  'repeated deferral at deadline',
+  'repeated deferral without new vote',
   'gap',
   'field returns',
   'phone turns',
@@ -220,15 +223,28 @@ test.each([
     'forward force',
     'rest agrees',
   ].includes(scenario);
-  const second = scenario === 'expired' ? 620 : 400;
+  // First deferred at 35.5 s, condition still holds at 36 s. Rest takes
+  // another 2.5 s after the second vote. The original deadline is 59.5 s.
+  const repeated = scenario.startsWith('repeated deferral');
+  const secondByScenario: Partial<Record<typeof scenario, number>> = {
+    expired: 620,
+    'repeated deferral expires': 575,
+    'repeated deferral at deadline': 570,
+    'repeated deferral without new vote': 360,
+  };
+  const second = secondByScenario[scenario] ?? 400;
   let firstStop: number | undefined;
   try {
     for (let i = 0; i <= second + 40; i++) {
       if (scenario === 'gap' && i >= 370 && i < 380) continue;
       if (i === 370 && scenario === 'changed departure') departure = 2000;
       if (i === 345) primary.replaceValue([[[0.7]]]);
-      if (i === 356) primary.replaceValue([[[0.1]]]);
-      if (i === second && scenario !== 'no second vote')
+      if (i === (repeated ? 361 : 356)) primary.replaceValue([[[0.1]]]);
+      if (
+        i === second &&
+        scenario !== 'no second vote' &&
+        scenario !== 'repeated deferral without new vote'
+      )
         primary.replaceValue([[[0.5]]]);
       if (i === second + 1) primary.replaceValue([[[0.1]]]);
       if (
@@ -259,7 +275,11 @@ test.each([
       if (observation?.guardedRestart === 'stop') firstStop ??= i;
     }
     if (early) expect(firstStop).toBe(355);
-    else if (scenario === 'settled') expect(firstStop).toBe(second + 25);
+    else if (
+      scenario === 'settled' ||
+      scenario === 'repeated deferral at deadline'
+    )
+      expect(firstStop).toBe(second + 25);
     else expect(firstStop).toBeUndefined();
   } finally {
     primary.restore();

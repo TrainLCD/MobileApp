@@ -231,6 +231,7 @@ const departureDetector = () =>
 
 const STOP_PROBABILITY = 0.65;
 const MAX_SCORE_GAP_MS = 800;
+const VIBRATION_CONFIRM_MS = 12_000;
 const BRAKE_WINDOW_MS = 2000;
 const BRAKE_MEMORY_MS = 24_000;
 const REST_WINDOW_MS = 3000;
@@ -286,7 +287,8 @@ class BrakeReleaseEvidence {
   private brakeMs = Number.NEGATIVE_INFINITY;
   private deferredStop: {
     departureMs: number;
-    atMs: number;
+    expiresAtMs: number;
+    lastDeferredMs: number;
     peakMs: number;
   } | null = null;
 
@@ -335,9 +337,16 @@ class BrakeReleaseEvidence {
     );
     // Keep the original confirmation time once the force has reversed.
     if (dot(meanHorizontal(recent), this.axis) >= 0) return false;
+    // Require another vote after the last deferral. The first deferral
+    // still sets the deadline even if the score remains high.
+    const previous = this.deferredStop;
     this.deferredStop = {
       departureMs,
-      atMs: t,
+      expiresAtMs:
+        previous?.departureMs === departureMs && t <= previous.expiresAtMs
+          ? previous.expiresAtMs
+          : t + BRAKE_MEMORY_MS,
+      lastDeferredMs: t,
       peakMs: Number.NEGATIVE_INFINITY,
     };
     return true;
@@ -604,7 +613,7 @@ class BrakeReleaseEvidence {
       if (
         !stable ||
         veto != null ||
-        t - deferred.atMs > BRAKE_MEMORY_MS ||
+        t > deferred.expiresAtMs ||
         eligibleDepartureSensorMs(leg, t) !== deferred.departureMs
       ) {
         this.deferredStop = null;
@@ -613,7 +622,8 @@ class BrakeReleaseEvidence {
       } else {
         // The first peak is spent. Require another majority vote within
         // the quiet window, even if the primary score has since fallen.
-        if (t > deferred.atMs && probability >= 0.5) deferred.peakMs = t;
+        if (t > deferred.lastDeferredMs && probability >= 0.5)
+          deferred.peakMs = t;
         if (t - deferred.peakMs <= REST_WINDOW_MS && hasLowVibration(frames))
           return true;
       }
@@ -1262,7 +1272,7 @@ class GuidedStop extends ConfirmedStop {
     if (
       motion != null &&
       this.runningVibrationSince != null &&
-      t - this.runningVibrationSince >= 12_000
+      t - this.runningVibrationSince >= VIBRATION_CONFIRM_MS
     ) {
       if (this.guidancePhase !== 'running') {
         this.vibrationConfirmedAt = t;
@@ -1390,6 +1400,20 @@ export class ImuStopTrial {
 
   get lastMotionTimeMs() {
     return this.previous?.timeMs ?? null;
+  }
+
+  // A restart is backdated to the start of acceleration, continuous vibration
+  // or the first variable pressure sample. Allow one more sample to confirm it.
+  get restartLookbackMs() {
+    return Math.max(
+      (DEPARTURE_SECONDS + MAX_GAP_SECONDS) * 1000,
+      VIBRATION_CONFIRM_MS + MAX_SCORE_GAP_MS,
+      this.previous && this.baroVariableSinceMs != null
+        ? this.previous.timeMs -
+            this.baroVariableSinceMs +
+            MAX_GAP_SECONDS * 1000
+        : 0
+    );
   }
 
   addField(timeMs: number, magnitude: number) {
