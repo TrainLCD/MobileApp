@@ -1662,6 +1662,73 @@ test.each([true, false])(
   }
 );
 
+test.each([
+  { delay: 100, lead: 0, restarts: false },
+  { delay: 1200, lead: 0, restarts: true },
+  { delay: 3000, lead: 700, restarts: true },
+])(
+  'preserves the motion restart guard and acceleration across a delayed comparison ($delay ms, lead $lead ms)',
+  ({ delay, lead, restarts }) => {
+    const primary = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/stop-forest.json'
+      ),
+      'trees',
+      [[[0.8]]]
+    );
+    const pressure = new BarometerWindow();
+    const trial = new ImuStopTrial();
+    let observedMs: number | undefined;
+    const starts: number[] = [];
+    try {
+      for (let i = 0; i <= 360; i++) {
+        const timeMs = i * 100;
+        const elapsed = observedMs != null ? timeMs - observedMs : null;
+        // Keep pressure running past a motion stop. Follow it with a
+        // 1.5-second pulse, possibly already underway when the fix arrives.
+        const accelerating =
+          elapsed != null &&
+          elapsed > delay - lead &&
+          elapsed <= delay - lead + 1500;
+        const x = accelerating ? 0.8 : i >= 10 && i < 35 ? 0.6 : 0;
+        trial.addField(timeMs, 50 + (i % 2) * 20);
+        if (i % 10 === 0)
+          pressure.add(timeMs, 1020 + (i >= 200 ? 0 : (i % 20) / 10));
+        const obs = trial.step(
+          {
+            timeMs,
+            acceleration: { x, y: 0, z: 0 },
+            accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+            rotationDegPerSecond: i >= 220 && observedMs == null ? 45 : 0,
+          },
+          true,
+          undefined,
+          pressure
+        );
+        if (obs?.recoveryStopCandidate) observedMs ??= timeMs;
+        if (elapsed === delay && observedMs != null) {
+          trial.markArrivalApplied({ observedMs, acceptedMs: timeMs });
+        }
+        if (
+          elapsed != null &&
+          elapsed > delay &&
+          obs?.accelerationStartMs != null
+        ) {
+          expect(obs.assistedPhase ?? obs.guardedRestart).toBe('running');
+          starts.push(Math.round(obs.accelerationStartMs - (observedMs ?? 0)));
+        }
+        if (elapsed != null && elapsed >= delay + 1600) break;
+      }
+      expect(observedMs).toBeDefined();
+      // The first acceleration sample covers the interval from the previous
+      // sample, just as it does for a departure without a pending fix.
+      expect(starts).toEqual(restarts ? [delay - lead] : []);
+    } finally {
+      primary.restore();
+    }
+  }
+);
+
 test('confirms subway station stop from tunnel pressure wave settling even when phone handling suppresses IMU stop probability', () => {
   const primary = jest.replaceProperty(
     jest.requireActual<{ trees: number[][][] }>(

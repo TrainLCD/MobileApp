@@ -36,6 +36,8 @@ export type StopTrialPhase = 'waiting' | 'running' | 'stop';
 export type StopTrialLeg = Pick<Leg, 'distanceM' | 'etaSeconds'> & {
   /** Departure used by ride guidance, on the motion sensor's clock. */
   getDepartureSensorMs?: () => number | null;
+  /** A rejected sample can break a stop without a gap between callbacks. */
+  onInvalidMotion?: () => void;
 };
 
 // Guidance freezes eligibility at the stop edge. An earlier stop would also
@@ -901,6 +903,11 @@ class ConfirmedStop {
     this.calibrationUp = null;
   }
 
+  accountForHeldStop(observedMs: number) {
+    if (this.stoppedAt != null && observedMs < this.stoppedAt)
+      this.stoppedAt = observedMs;
+  }
+
   protected canCheckDeparture(sample: MotionSample, gapMs: number) {
     if (this.stoppedAt == null) return true;
     const t = sample.timeMs;
@@ -1380,7 +1387,30 @@ export class ImuStopTrial {
       this.guardedRestart.startFromMovingFix(t);
   }
 
-  markArrivalApplied() {
+  markArrivalApplied(comparison?: { observedMs: number; acceptedMs: number }) {
+    if (comparison) {
+      const { observedMs, acceptedMs } = comparison;
+      // When a later fix confirms the motion stop, the motion detector has
+      // already observed the dwell and possibly part of the next departure.
+      // Keep it as the live detector instead of restarting its calibration.
+      if (
+        observedMs < acceptedMs &&
+        this.guardedRestart.guidancePhase === 'stop'
+      ) {
+        this.assisted = null;
+        this.committedGuidance = null;
+        this.resetTunnelBarometerState();
+        return;
+      }
+      // Synchronize an immediate or externally supplied stop at the current
+      // sample without charging the time spent waiting for its fix again.
+      this.syncStopped(acceptedMs);
+      if (observedMs < acceptedMs) {
+        this.guardedRestart.accountForHeldStop(observedMs);
+        if (this.liveDetector !== this.guardedRestart)
+          this.liveDetector.accountForHeldStop(observedMs);
+      }
+    }
     if (this.assisted?.guidancePhase === 'stop') {
       this.committedGuidance = this.assisted;
       this.assisted = null;
@@ -1454,8 +1484,10 @@ export class ImuStopTrial {
       this.frames = [];
       this.tunnelStableSinceMs = null;
       this.shortPressureScore = null;
-      if (this.previous)
+      if (this.previous) {
+        this.guidanceLeg?.onInvalidMotion?.();
         diagnose?.({ kind: 'window', sensorMs: t, reason: 'invalid' });
+      }
       this.previous = null;
       this.nextScoreSeconds = Number.NEGATIVE_INFINITY;
       return null;

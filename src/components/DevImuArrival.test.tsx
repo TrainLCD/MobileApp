@@ -1423,67 +1423,205 @@ describe('Canary ETA for a single rail leg', () => {
       expect(store.get(stationAtom)).toBe(f);
     });
 
-    it('rechecks a comparison from live sensor guidance without another phase change', async () => {
-      const { store, stopFix, restartFix, fix, a, d, e } = begin(
-        false,
-        undefined,
-        false
-      );
-      const step = ImuStopTrial.prototype.step;
-      jest.spyOn(ImuStopTrial.prototype, 'step').mockImplementation(function (
-        this: ImuStopTrial,
-        sample
-      ) {
-        // Keep the real sensor clock even when the model emits no new phase.
-        step.call(this, sample);
-        const t = sample.timeMs;
-        if (![1000, 361_000, 391_000, 491_000].includes(t)) return null;
-        const stop = t === 361_000;
-        const comparison = t === 491_000;
-        return {
-          timeMs: t,
-          baseline: 'running',
-          magnetic: 'running',
-          assistedPhase: stop ? 'stop' : 'running',
-          guardedRestart: stop || comparison ? 'stop' : 'running',
-          recoveryStopCandidate: comparison,
-          comparisonChanged: comparison,
-          stopProbability: 0.8,
-          magneticSd: 1,
-          vetoEvidence: false,
-        };
-      });
-      await act(async () => {});
-      let t = 500;
-      const until = (ms: number) =>
-        act(() => {
-          while (t < ms) {
-            t += 500;
-            jest.advanceTimersByTime(500);
-            const timestamp = t / 1000;
-            mockListener?.({
-              acceleration: { x: 0, y: 0, z: 0, timestamp },
-              accelerationIncludingGravity: { x: 0, y: 0, z: 9.81, timestamp },
-              rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp },
-            } as DeviceMotionMeasurement);
-          }
-        });
-      until(371_000);
+    it.each([
+      'before departure',
+      'missing',
+      'too old',
+      'future timestamp',
+      'unrelated',
+      'another bad fix',
+      'wrong final fix',
+      'early',
+      'already restarted',
+      'new direction',
+    ])('waits for a fix at the stop after recovery (%s)', (condition) => {
+      const { store, trial, stepBy, stopFix, restartFix, fix, a, e, f } =
+        begin();
+      stepBy(360, 'stop');
+      stepBy(10);
       stopFix();
-      until(401_000);
+      stepBy(20, 'running');
+      stepBy(10);
       restartFix();
-      until(490_500);
-      fix(1200, d, 8);
-      until(508_000);
-      expect(store.get(stationAtom)).toBe(a);
-      expect(getImuDecisionDiagnostics().recent.at(-1)).toMatchObject({
-        source: 'sensor',
-        holdReason: 'moving',
-      });
-      fix(1200, e, 0);
+      stepBy(90, 'running', 'stop');
       expect(store.get(stationAtom)).toBe(e);
-      expect(store.get(stationForHeaderAtom)).toBe(e);
+      stepBy(30, 'running');
+      const pair = { ...f, latitude: 35.045 };
+      const early = condition === 'early';
+      stepBy(early ? 83 : 100);
+      if (condition === 'missing') act(() => store.set(locationAtom, null));
+      if (condition === 'too old') fix(800, pair, 0, -10_001);
+      if (condition === 'future timestamp') fix(800, pair, 0, 60_000);
+      if (condition === 'unrelated') fix(800, a, 0);
+      stepBy(0, 'running', 'stop');
+      expect(store.get(stationAtom)).toBe(e);
+      const motion = jest.spyOn(trial, 'lastMotionTimeMs', 'get');
+      if (condition === 'another bad fix') {
+        stepBy(1);
+        motion.mockReturnValue(622_000);
+        fix(800, a, 0);
+      }
+      if (condition === 'already restarted') stepBy(1, 'running', 'running');
+      if (condition === 'new direction')
+        act(() => store.set(selectedDirectionAtom, 'OUTBOUND'));
+      stepBy(
+        condition === 'another bad fix' || condition === 'already restarted'
+          ? 16
+          : 17
+      );
+      motion.mockReturnValue(early ? 621_000 : 638_000);
+      fix(800, condition === 'wrong final fix' ? a : pair, 0);
+      const allowed = [
+        'before departure',
+        'missing',
+        'too old',
+        'future timestamp',
+        'unrelated',
+        'another bad fix',
+      ].includes(condition);
+      expect(store.get(stationAtom)).toBe(allowed ? f : e);
+      if (allowed) expect(store.get(stationForHeaderAtom)).toBe(f);
     });
+
+    const motionAt = (timeMs: number, x = 0, gravity = 9.81) => ({
+      timeMs,
+      acceleration: { x, y: 0, z: 0 },
+      accelerationIncludingGravity: { x, y: 0, z: gravity },
+      rotationDegPerSecond: 0,
+    });
+
+    it.each([0, 0.1, 17])(
+      'guards the actual motion stop before a short restart (fix delay %s s)',
+      (delay) => {
+        const { store, trial, stepBy, stopFix, restartFix, fix, d, e } =
+          begin();
+        stepBy(360, 'stop');
+        stepBy(10);
+        stopFix();
+        stepBy(20, 'running');
+        stepBy(10);
+        restartFix();
+        stepBy(90);
+        const observed = 491_000;
+        trial.step(motionAt(observed));
+        if (delay) fix(1200, d, 8);
+        stepBy(0, 'running', 'stop');
+        const accepted = observed + delay * 1000;
+        if (delay) {
+          stepBy(delay);
+          for (let t = observed + 100; t <= accepted; t += 100)
+            trial.step(motionAt(t));
+          fix(1200, e, 0);
+        }
+        expect(store.get(stationAtom)).toBe(e);
+        expect(store.get(currentStationVisitAtom)?.timestamp).toBe(Date.now());
+        // Keep the actual classifier for a 1.5 second acceleration pulse.
+        const departures = [];
+        for (let t = accepted + 100; t <= accepted + 1500; t += 100) {
+          const event = trial.step(motionAt(t, 0.8));
+          if (event?.guardedRestart === 'running') departures.push(event);
+        }
+        expect(departures.length).toBe(delay === 17 ? 1 : 0);
+      }
+    );
+
+    it.each([false, true])(
+      'invalidates a held recording comparison when gravity is lost (%s)',
+      (invalid) => {
+        const { store, trial, stepBy, stopFix, restartFix, fix, a, d, e } =
+          begin();
+        stepBy(360, 'stop');
+        stepBy(10);
+        stopFix();
+        stepBy(20, 'running');
+        stepBy(10);
+        restartFix();
+        stepBy(90);
+        trial.guidanceLeg = store.get(recordedGuidanceLegAtom);
+        trial.step(motionAt(491_000));
+        fix(1200, d, 8);
+        stepBy(0, 'running', 'stop');
+        for (let t = 491_100; t <= 491_300; t += 100)
+          trial.step(motionAt(t, 0, invalid ? 0 : 9.81));
+        trial.step(motionAt(491_400));
+        stepBy(0.4);
+        fix(1200, e, 0);
+        expect(store.get(stationAtom)).toBe(invalid ? a : e);
+      }
+    );
+
+    it.each([false, true])(
+      'rechecks a comparison from live sensor guidance without another phase change (zero gravity %s)',
+      async (invalid) => {
+        const { store, stopFix, restartFix, fix, a, d, e } = begin(
+          false,
+          undefined,
+          false
+        );
+        const step = ImuStopTrial.prototype.step;
+        jest.spyOn(ImuStopTrial.prototype, 'step').mockImplementation(function (
+          this: ImuStopTrial,
+          sample
+        ) {
+          // Keep the real sensor clock even when the model emits no new phase.
+          step.call(this, sample);
+          const t = sample.timeMs;
+          if (![1000, 361_000, 391_000, 491_000].includes(t)) return null;
+          const stop = t === 361_000;
+          const comparison = t === 491_000;
+          return {
+            timeMs: t,
+            baseline: 'running',
+            magnetic: 'running',
+            assistedPhase: stop ? 'stop' : 'running',
+            guardedRestart: stop || comparison ? 'stop' : 'running',
+            recoveryStopCandidate: comparison,
+            comparisonChanged: comparison,
+            stopProbability: 0.8,
+            magneticSd: 1,
+            vetoEvidence: false,
+          };
+        });
+        await act(async () => {});
+        let t = 500;
+        const until = (ms: number) =>
+          act(() => {
+            while (t < ms) {
+              const interval =
+                invalid && t >= 491_000 && t < 492_100 ? 100 : 500;
+              t += interval;
+              jest.advanceTimersByTime(interval);
+              const timestamp = t / 1000;
+              const gravity = invalid && t > 491_000 && t <= 492_000 ? 0 : 9.81;
+              mockListener?.({
+                acceleration: { x: 0, y: 0, z: 0, timestamp },
+                accelerationIncludingGravity: {
+                  x: 0,
+                  y: 0,
+                  z: gravity,
+                  timestamp,
+                },
+                rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp },
+              } as DeviceMotionMeasurement);
+            }
+          });
+        until(371_000);
+        stopFix();
+        until(401_000);
+        restartFix();
+        until(490_500);
+        fix(1200, d, 8);
+        until(invalid ? 492_100 : 508_000);
+        expect(store.get(stationAtom)).toBe(a);
+        expect(getImuDecisionDiagnostics().recent.at(-1)).toMatchObject({
+          source: 'sensor',
+          holdReason: 'moving',
+        });
+        fix(1200, e, 0);
+        expect(store.get(stationAtom)).toBe(invalid ? a : e);
+        if (!invalid) expect(store.get(stationForHeaderAtom)).toBe(e);
+      }
+    );
 
     it('accepts a comparison stop after an approach update on the same departure', () => {
       const { store, stepBy, stopFix, restartFix, e } = begin();

@@ -111,7 +111,11 @@ type OriginRun = {
 };
 
 export type RecoveryRun = HeldStopRun | OriginRun;
-export type ComparisonStop = { departure: Departure; elapsed: number };
+export type ComparisonStop = {
+  departure: Departure;
+  elapsed: number;
+  sensorMs: number;
+};
 
 // A GPS approach replaces the departure object without changing the leg or
 // the departure and stop observations that identify this run.
@@ -219,7 +223,11 @@ export class ImuStopRecovery {
         motionMs >= sensorMs &&
         now - observedAt <= motionMs - sensorMs + MAX_GAP_SECONDS * 1000
       )
-        return { departure: attempt.comparison, elapsed: attempt.elapsed };
+        return {
+          departure: attempt.comparison,
+          elapsed: attempt.elapsed,
+          sensorMs,
+        };
     } else if (this.run && fix.timestamp > this.run.restartAt) {
       this.run.restartFix ??= fix;
       if (this.run.kind === 'unresolved-restart') this.run.lastFix = fix;
@@ -294,6 +302,16 @@ export class ImuStopRecovery {
     if (!stop || (!run && !comparison)) return;
     const previous = stop.attempt;
     const now = Date.now();
+    const observedElapsed = previous?.elapsed ?? elapsed;
+    if (
+      comparison &&
+      !run &&
+      (!this.followingRecovery ||
+        comparison.ambiguousStopAt != null ||
+        comparison.unresolvedRestart ||
+        !nearScheduledArrival(comparison, observedElapsed, now))
+    )
+      return;
     if (
       previous &&
       (!fix ||
@@ -304,11 +322,17 @@ export class ImuStopRecovery {
     )
       return;
     stop.attempt = {
-      fixTimestamp: fix?.timestamp ?? stop.observedAt,
-      elapsed: previous?.elapsed ?? elapsed,
+      // A future timestamp is not evidence against a later, valid measurement.
+      fixTimestamp:
+        fix && fix.timestamp <= now ? fix.timestamp : stop.observedAt,
+      elapsed: observedElapsed,
       comparison,
     };
-    return { run, elapsed: stop.attempt.elapsed };
+    // The next stop can be on time with no position since departure. Keep
+    // the motion observation, but require a matching fix before accepting it.
+    if (comparison && !run && !fixMatchesRecoveredLeg(comparison, fix, now))
+      return;
+    return { run, elapsed: observedElapsed };
   }
 }
 
@@ -596,10 +620,9 @@ const nearScheduledArrival = (
 
 // The next visit is already fixed by the recovered departure. A measurement
 // spanning more than this pair needs a new centre at the target itself.
-export const matchesRecoveredLeg = (
+const fixMatchesRecoveredLeg = (
   departure: Departure,
   fix: LocationObject | null,
-  elapsed: number,
   now: number
 ) => {
   const { etaDeparture } = departure;
@@ -608,9 +631,6 @@ export const matchesRecoveredLeg = (
     !fix ||
     !Number.isFinite(fix.coords?.latitude) ||
     !Number.isFinite(fix.coords?.longitude) ||
-    departure.ambiguousStopAt != null ||
-    departure.unresolvedRestart ||
-    !nearScheduledArrival(departure, elapsed, now) ||
     !(
       fix.timestamp > etaDeparture.observedAtMs &&
       fix.timestamp <= now &&

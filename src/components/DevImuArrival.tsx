@@ -91,7 +91,6 @@ import {
 import {
   type ComparisonStop,
   ImuStopRecovery,
-  matchesRecoveredLeg,
   matchesRecoveryRun,
 } from '~/utils/imuStopRecovery';
 import { getTimetableService } from '~/utils/isPass';
@@ -485,6 +484,9 @@ export const DevImuArrival = () => {
           ? ride.firstDeparture.sensorMs
           : null;
       },
+      onInvalidMotion() {
+        if (session.current === ride) ride.recovery = new ImuStopRecovery();
+      },
     };
     // Reuse only the moving fix that stamped this visit's GPS departure.
     const movingDeparture = () => {
@@ -628,12 +630,15 @@ export const DevImuArrival = () => {
       );
       return applied;
     };
-    const acceptStop = (timeMs: number, fromComparison = false) => {
+    const acceptStop = (timeMs: number, comparisonSensorMs?: number) => {
       const trial = recording
         ? store.get(recordedRidePhaseAtom)?.trial
         : ride.trial;
-      if (fromComparison) trial?.syncStopped(timeMs);
-      trial?.markArrivalApplied();
+      trial?.markArrivalApplied(
+        comparisonSensorMs != null
+          ? { observedMs: comparisonSensorMs, acceptedMs: timeMs }
+          : undefined
+      );
       // Keep the 24-second sensor history and restart guard across the station change.
       session.current = {
         ...ride,
@@ -659,24 +664,20 @@ export const DevImuArrival = () => {
       )
         return;
       const run = ride.recovery.pendingRun;
-      const elapsed =
-        held?.elapsed ?? (timeMs - ride.firstDeparture.sensorMs) / 1000;
       if (
-        (run?.kind !== 'held-stop' ||
-          !matchesRecoveryRun(run, active, context)) &&
-        !(
-          ride.recovery.followingRecovery &&
-          matchesRecoveredLeg(
-            active,
-            store.get(locationAtom),
-            elapsed,
-            Date.now()
-          )
-        )
+        run
+          ? run.kind !== 'held-stop' ||
+            !matchesRecoveryRun(run, active, context)
+          : !ride.recovery.followingRecovery
       )
         return;
-      if (applyArrival(timeMs, { comparison: { departure: active, elapsed } }))
-        acceptStop(timeMs, true);
+      const comparison = held ?? {
+        departure: active,
+        elapsed: (timeMs - ride.firstDeparture.sensorMs) / 1000,
+        sensorMs: timeMs,
+      };
+      if (applyArrival(timeMs, { comparison }))
+        acceptStop(timeMs, comparison.sensorMs);
     };
     const applyPhase = (phase: StopTrialPhase | null, timeMs: number) => {
       if (session.current !== ride) return;
