@@ -7,10 +7,7 @@ import { useCallback } from 'react';
 import { Platform } from 'react-native';
 import { isClip } from 'react-native-app-clip';
 import { getRemoteTTSOverride } from '~/lib/remoteTTSOverride';
-import {
-  imuMagneticGuidanceAtom,
-  imuShadowEnabledAtom,
-} from '~/store/atoms/imuShadow';
+import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
 import { consoleLogOptInAtom } from '~/store/atoms/telemetry';
@@ -141,10 +138,6 @@ export const useFeedback = (
             (Platform.OS === 'ios' || Platform.OS === 'android')
           ) {
             settings.push(
-              toggle(
-                translate('magneticStopDetectionTitle'),
-                store.get(imuMagneticGuidanceAtom)
-              ),
               toggle(
                 translate('trainMotionDetectionTitle'),
                 store.get(imuShadowEnabledAtom)

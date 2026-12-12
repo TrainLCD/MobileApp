@@ -2,7 +2,6 @@ import { act, render } from '@testing-library/react-native';
 import { createStore, Provider } from 'jotai';
 import * as androidRideMotion from '~/lib/androidRideMotion';
 import {
-  barometerObservationAtom,
   barometerWindowAtom,
   imuShadowEnabledAtom,
 } from '~/store/atoms/imuShadow';
@@ -37,11 +36,7 @@ jest.mock('expo-sensors', () => ({
 it('records real samples on ride telemetry alone and ignores late deliveries after opting out', async () => {
   const store = createStore();
   store.set(stationAtom, createStation(1));
-  for (const opt of [
-    barometerObservationAtom,
-    consoleLogOptInAtom,
-    imuShadowEnabledAtom,
-  ])
+  for (const opt of [consoleLogOptInAtom, imuShadowEnabledAtom])
     expect(store.get(opt)).toBe(false);
   const consent = (telemetryEnabled: boolean) =>
     store.set(tuningState, (prev) => ({ ...prev, telemetryEnabled }));
@@ -123,7 +118,6 @@ it('acquires and releases Android background barometer mode while tracking', asy
   const store = createStore();
   store.set(stationAtom, createStation(1));
   store.set(imuShadowEnabledAtom, true);
-  store.set(barometerObservationAtom, true);
   store.set(backgroundLocationTrackingAtom, true);
   const view = render(
     <Provider store={store}>
@@ -135,7 +129,7 @@ it('acquires and releases Android background barometer mode while tracking', asy
     expect(barometerModule.setRideBackgroundEnabled.mock.calls).toEqual([
       [true],
     ]);
-    await act(async () => store.set(barometerObservationAtom, false));
+    await act(async () => store.set(imuShadowEnabledAtom, false));
     expect(barometerModule.setRideBackgroundEnabled.mock.calls).toEqual([
       [true],
       [false],

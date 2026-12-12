@@ -51,6 +51,7 @@ test('sends the occurrence time, service, provenance and mark to the interaction
         selectedTrainGroupId: 12,
         selectedTrainTypeId: 8,
         imuEnabled: false,
+        magneticPreference: true,
         autoMode: false,
         recording: false,
       },

@@ -23,8 +23,6 @@ import {
 } from '~/store/atoms/imuArrival';
 import {
   backgroundTrialHandoffAtom,
-  barometerObservationAtom,
-  imuMagneticGuidanceAtom,
   imuRecordingActiveAtom,
   imuShadowEnabledAtom,
   recordedGuidanceLegAtom,
@@ -49,7 +47,6 @@ import stationState, {
   stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
-import tuningState from '~/store/atoms/tuning';
 import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
 import * as imuTelemetry from '~/utils/imuDecisionTelemetry';
 import * as appVariant from '~/utils/isDevApp';
@@ -137,7 +134,6 @@ it.each([false, true])(
     jest.replaceProperty(appVariant, 'isCanaryApp', canary);
     const store = createStore();
     store.set(imuShadowEnabledAtom, false);
-    store.set(imuMagneticGuidanceAtom, true);
     jest.mocked(useNextStation).mockClear();
     render(
       <Provider store={store}>
@@ -154,7 +150,6 @@ it.each([
   { recording: false, hasRoute: true, pressureMode: 'variable' as const },
   { recording: false, hasRoute: true, pressureMode: 'steady' },
   { recording: false, hasRoute: true, pressureMode: 'unavailable' },
-  { recording: false, hasRoute: true, pressureMode: 'disable' },
   { recording: false, hasRoute: true, pressureMode: 'stale' },
   { recording: false, hasRoute: true },
   { recording: true, hasRoute: true },
@@ -281,7 +276,6 @@ it.each([
     store.set(imuShadowEnabledAtom, true);
     if (pressureMode === 'unavailable')
       mockPressureAvailable.mockResolvedValueOnce(false);
-    store.set(barometerObservationAtom, !!pressureMode);
     store.set(imuRecordingActiveAtom, recording);
     store.set(
       stationsAtom,
@@ -604,11 +598,6 @@ it.each([
             timestamp: t,
             pressure: pressureMode === 'steady' ? 1000 : 1000 + t / 20,
           });
-        if (pressureMode === 'disable') {
-          act(() => store.set(barometerObservationAtom, false));
-          expect(mockPressureRemove).toHaveBeenCalled();
-          mockPressureListener?.({ timestamp: 37.4, pressure: 1004 });
-        }
       }
       await send('stop', 37500);
       if (pressureMode) {
@@ -622,23 +611,20 @@ it.each([
         );
         expect(applied?.[1]).toBe(stop?.[1]);
         const evidence = applied?.[0].barometer;
-        if (pressureMode === 'disable') expect(evidence).toBeUndefined();
-        else {
-          expect(evidence?.status).toBe(
-            new Map([
-              ['steady', 'STABLE'],
-              ['variable', 'VARIABLE'],
-              ['stale', 'STALE'],
-              ['unavailable', 'MISSING'],
-            ]).get(pressureMode)
-          );
-          if (pressureMode === 'variable')
-            expect(evidence).toMatchObject({
-              sampleSensorMs: 37000,
-              pressureHpa: 1001.85,
-              rangeHpa: 0.75,
-            });
-        }
+        expect(evidence?.status).toBe(
+          new Map([
+            ['steady', 'STABLE'],
+            ['variable', 'VARIABLE'],
+            ['stale', 'STALE'],
+            ['unavailable', 'MISSING'],
+          ]).get(pressureMode)
+        );
+        if (pressureMode === 'variable')
+          expect(evidence).toMatchObject({
+            sampleSensorMs: 37000,
+            pressureHpa: 1001.85,
+            rangeHpa: 0.75,
+          });
       }
       if (!hasRoute) {
         expect(store.get(stationAtom)).toBe(stops[0]);
@@ -1309,11 +1295,10 @@ describe('Canary ETA for a single rail leg', () => {
   );
 
   it.each([false, true])(
-    'uses the shadow setting for ETA when magnetic guidance is on: %s',
+    'uses the shadow setting for ETA when subway support is %s',
     (shadowEnabled) => {
       jest.replaceProperty(appVariant, 'isCanaryApp', false);
       const { store, send } = start(shadowEnabled);
-      act(() => store.set(imuMagneticGuidanceAtom, true));
       send('running', 1000);
       advance(72_000);
       expect(store.get(imuEtaTargetAtom)).toBe(shadowEnabled ? target : null);
@@ -1384,9 +1369,7 @@ it.each([true, false])(
       expect(mockRequestMotionPermission).toHaveBeenCalledTimes(1);
       await act(async () => DeviceEventEmitter.emit('change', 'active'));
       expect(mockRequestMotionPermission).toHaveBeenCalledTimes(2);
-      await act(async () =>
-        store.set(imuMagneticGuidanceAtom, !store.get(imuMagneticGuidanceAtom))
-      );
+      await act(async () => store.set(stationsAtom, [origin, mockTarget]));
       await act(async () => pending.resolve({ granted }));
       if (granted) expect(mockListener).toBeDefined();
       else expect(mockListener).toBeUndefined();
@@ -1548,7 +1531,6 @@ it('advances on magnetic-guided motion after a signal stop and restart without a
   store.set(selectedBoundAtom, stops[1]);
   store.set(selectedDirectionAtom, 'INBOUND');
   store.set(imuShadowEnabledAtom, true);
-  store.set(imuMagneticGuidanceAtom, true);
   const state = AppState.currentState;
   AppState.currentState = 'active';
   const view = render(
@@ -1631,16 +1613,7 @@ it('advances on magnetic-guided motion after a signal stop and restart without a
   }
 });
 
-it.each([
-  'enabled',
-  'disabled',
-  'stale',
-  'variable',
-  'no-brake',
-  'disable-held',
-  'disable-applied',
-  'reenable-applied',
-])(
+it.each(['enabled', 'stale', 'variable', 'no-brake'])(
   'compares pressure-assisted and unassisted decisions through the normal ride (%s)',
   async (scenario) => {
     const stops = [801, 802, 803].map((id) =>
@@ -1665,13 +1638,7 @@ it.each([
     ]);
     const store = createStore();
     store.set(imuShadowEnabledAtom, true);
-    store.set(barometerObservationAtom, scenario !== 'disabled');
-    // Consent to upload pressure can keep the native window open with assistance off.
     jest.replaceProperty(telemetryConfig, 'isTelemetryEnabledByBuild', true);
-    store.set(tuningState, (prev) => ({
-      ...prev,
-      telemetryEnabled: scenario === 'disabled',
-    }));
     store.set(stationsAtom, stops);
     store.set(stationAtom, stops[0]);
     store.set(selectedDirectionAtom, 'INBOUND');
@@ -1712,46 +1679,12 @@ it.each([
     };
     try {
       await act(async () => {});
-      if (scenario === 'disabled') expect(mockPressureListener).toBeDefined();
       await feed(0, 399);
       expect(store.get(stationAtom)).toBe(stops[0]);
-      if (scenario === 'disable-held') {
-        act(() =>
-          store.set(locationAtom, {
-            timestamp: Date.now(),
-            coords: {
-              latitude: stops[1].latitude ?? 35,
-              longitude: stops[1].longitude ?? 139,
-              altitude: null,
-              altitudeAccuracy: null,
-              heading: null,
-              accuracy: 30,
-              speed: 0,
-            },
-          } as LocationObject)
-        );
-      }
       // Allow the station update to install the following leg before the next native sample.
       for (let tick = 400; tick <= 500; tick += 5)
         await feed(tick, Math.min(tick + 4, 500));
-      if (scenario === 'disable-held') {
-        expect(
-          emitted.mock.calls.some(([d]) => d.outcome === 'arrival-held')
-        ).toBe(true);
-        act(() => {
-          store.set(barometerObservationAtom, false);
-          store.set(locationAtom, null);
-        });
-        await feed(501, 545);
-        expect(store.get(stationAtom)).toBe(stops[0]);
-        expect(
-          emitted.mock.calls.some(([d]) => d.outcome === 'arrival-applied')
-        ).toBe(false);
-        return;
-      }
-      if (
-        !['enabled', 'disable-applied', 'reenable-applied'].includes(scenario)
-      ) {
+      if (scenario !== 'enabled') {
         expect(store.get(stationAtom)).toBe(stops[0]);
         return;
       }
@@ -1780,30 +1713,20 @@ it.each([
       expect(
         assisted.sensorMs - assisted.barometer.sampleSensorMs
       ).toBeLessThan(1000);
-      if (scenario === 'disable-applied' || scenario === 'reenable-applied') {
-        act(() => store.set(barometerObservationAtom, false));
-        await feed(501, 510);
-        expect(store.get(displayArrivedAtom)).toBe(true);
-        expect(store.get(activeImuDepartureAtom)).toBeNull();
-      }
-      if (scenario === 'reenable-applied')
-        act(() => store.set(barometerObservationAtom, true));
-      if (scenario !== 'disable-applied') {
-        score.replaceValue([[[1]]]);
-        await feed(scenario === 'reenable-applied' ? 511 : 501, 535);
-        const caughtUp = emitted.mock.calls.find(
-          ([d]) =>
-            d.outcome === 'classifier-comparison' &&
-            d.sensorMs > 50000 &&
-            d.observation?.guardedRestart === 'stop'
-        );
-        expect(caughtUp?.[0]).toMatchObject({ originId: 801, targetId: 802 });
-        expect(caughtUp?.[1]).toBe(
-          emitted.mock.calls.find(([d]) => d === assisted)?.[1]
-        );
-        score.replaceValue([[[0.56]]]);
-      }
-      await feed(scenario === 'disable-applied' ? 511 : 536, 650);
+      score.replaceValue([[[1]]]);
+      await feed(501, 535);
+      const caughtUp = emitted.mock.calls.find(
+        ([d]) =>
+          d.outcome === 'classifier-comparison' &&
+          d.sensorMs > 50000 &&
+          d.observation?.guardedRestart === 'stop'
+      );
+      expect(caughtUp?.[0]).toMatchObject({ originId: 801, targetId: 802 });
+      expect(caughtUp?.[1]).toBe(
+        emitted.mock.calls.find(([d]) => d === assisted)?.[1]
+      );
+      score.replaceValue([[[0.56]]]);
+      await feed(536, 650);
       expect(store.get(stationAtom)).toBe(stops[1]);
       expect(store.get(displayArrivedAtom)).toBe(false);
       await feed(651, 950);
@@ -1922,7 +1845,6 @@ it('acquires and releases Android background magnetometer mode alongside motion 
   store.set(selectedBoundAtom, target);
   store.set(selectedDirectionAtom, 'INBOUND');
   store.set(imuShadowEnabledAtom, true);
-  store.set(imuMagneticGuidanceAtom, true);
   store.set(backgroundLocationTrackingAtom, true);
   const view = render(
     <Provider store={store}>
@@ -1936,15 +1858,13 @@ it('acquires and releases Android background magnetometer mode alongside motion 
     expect(magnetometerModule.setRideBackgroundEnabled.mock.calls).toEqual([
       [true],
     ]);
-    await act(async () => store.set(imuMagneticGuidanceAtom, false));
-    expect(motionModule.setRideBackgroundEnabled.mock.calls).toEqual([[true]]);
-    expect(magnetometerModule.setRideBackgroundEnabled.mock.calls).toEqual([
-      [true],
-      [false],
-    ]);
     view.unmount();
     unmounted = true;
     expect(motionModule.setRideBackgroundEnabled.mock.calls).toEqual([
+      [true],
+      [false],
+    ]);
+    expect(magnetometerModule.setRideBackgroundEnabled.mock.calls).toEqual([
       [true],
       [false],
     ]);
@@ -2018,7 +1938,6 @@ it('keeps native motion and magnetometer subscriptions continuous across backgro
   store.set(selectedBoundAtom, stops[2]);
   store.set(selectedDirectionAtom, 'INBOUND');
   store.set(imuShadowEnabledAtom, true);
-  store.set(imuMagneticGuidanceAtom, true);
   store.set(backgroundLocationTrackingAtom, true);
   AppState.currentState = 'active';
   const view = render(

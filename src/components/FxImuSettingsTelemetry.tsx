@@ -4,10 +4,7 @@ import {
   EXPERIMENTAL_TELEMETRY_ENDPOINT_URL,
   EXPERIMENTAL_TELEMETRY_TOKEN,
 } from 'react-native-dotenv';
-import {
-  imuShadowEnabledAtom,
-  magneticGuidancePreferenceAtom,
-} from '~/store/atoms/imuShadow';
+import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import { telemetryEnabledAtom } from '~/store/atoms/telemetry';
 import { sendInteraction } from '~/utils/interactionTelemetry';
 
@@ -15,7 +12,7 @@ const settingsAtom = atom((get) =>
   get(telemetryEnabledAtom)
     ? {
         imuEnabled: get(imuShadowEnabledAtom),
-        magneticPreference: get(magneticGuidancePreferenceAtom),
+        magneticPreference: true,
       }
     : null
 );

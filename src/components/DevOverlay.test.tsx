@@ -7,10 +7,7 @@ import { MAX_PERMIT_ACCURACY } from '~/constants/location';
 import { BAD_ACCURACY_THRESHOLD } from '~/constants/threshold';
 import * as remoteConfigModule from '~/lib/remoteConfig';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
-import {
-  imuMagneticGuidanceAtom,
-  imuShadowEnabledAtom,
-} from '~/store/atoms/imuShadow';
+import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import {
   accuracyHistoryAtom,
   backgroundLocationTrackingAtom,
@@ -205,7 +202,6 @@ describe('DevOverlay', () => {
         return autoModeEnabled as never;
       }
       if (atom === imuEtaTargetAtom) return null as never;
-      if (atom === imuMagneticGuidanceAtom) return true as never;
       if (atom === imuShadowEnabledAtom) {
         return imuShadowEnabled as never;
       }

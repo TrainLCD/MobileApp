@@ -1,11 +1,7 @@
 import { render } from '@testing-library/react-native';
 import { createStore, Provider } from 'jotai';
-import { STORAGE_KEYS } from '~/constants/storage';
 import { storage } from '~/lib/storage';
-import {
-  imuMagneticGuidanceAtom,
-  imuShadowEnabledAtom,
-} from '~/store/atoms/imuShadow';
+import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import tuningState from '~/store/atoms/tuning';
 import { FxImuSettingsTelemetry } from './FxImuSettingsTelemetry';
 
@@ -23,7 +19,7 @@ test('records observed settings on consent and changes, including a fresh point 
   const store = createStore();
   const consent = (telemetryEnabled: boolean) =>
     store.set(tuningState, (old) => ({ ...old, telemetryEnabled }));
-  storage.set(STORAGE_KEYS.IMU_MAGNETIC_GUIDANCE, 'true');
+  storage.set('@TrainLCD:imuMagneticGuidance', 'false');
   const send = jest.spyOn(global, 'fetch').mockResolvedValue({
     ok: true,
     json: async () => ({
@@ -39,11 +35,9 @@ test('records observed settings on consent and changes, including a fresh point 
     expect(send).not.toHaveBeenCalled();
     consent(true);
     store.set(imuShadowEnabledAtom, true);
-    store.set(imuMagneticGuidanceAtom, false);
     consent(false);
     store.set(imuShadowEnabledAtom, false);
-    store.set(imuMagneticGuidanceAtom, true);
-    expect(send).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenCalledTimes(2);
     consent(true);
     const inputs = send.mock.calls.map(
       ([, request]) => JSON.parse(String(request?.body)).variables.input
@@ -64,18 +58,11 @@ test('records observed settings on consent and changes, including a fresh point 
         sequence: 2,
       },
       {
-        imuEnabled: true,
-        magneticPreference: false,
-        magneticEnabled: false,
-        reason: 'change',
-        sequence: 3,
-      },
-      {
         imuEnabled: false,
         magneticPreference: true,
         magneticEnabled: false,
         reason: 'initial',
-        sequence: 4,
+        sequence: 3,
       },
     ]);
     for (const input of inputs)
@@ -86,6 +73,6 @@ test('records observed settings on consent and changes, including a fresh point 
       });
   } finally {
     send.mockRestore();
-    storage.remove(STORAGE_KEYS.IMU_MAGNETIC_GUIDANCE);
+    storage.remove('@TrainLCD:imuMagneticGuidance');
   }
 });

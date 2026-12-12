@@ -22,11 +22,7 @@ import {
   setRemoteTTSOverride,
 } from '~/lib/remoteTTSOverride';
 import { useAppColors } from '~/providers/AppColorsProvider';
-import {
-  barometerObservationAtom,
-  imuMagneticGuidanceAtom,
-  imuShadowEnabledAtom,
-} from '~/store/atoms/imuShadow';
+import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
 import {
   consoleLogOptInAtom,
@@ -183,12 +179,6 @@ const ExperimentalSettingsScreen: React.FC = () => {
   const [consoleLogOptIn, setConsoleLogOptIn] = useAtom(consoleLogOptInAtom);
   const [servicePatternDetectionEnabled, setServicePatternDetectionEnabled] =
     useAtom(servicePatternDetectionEnabledAtom);
-  const [barometerObservation, setBarometerObservation] = useAtom(
-    barometerObservationAtom
-  );
-  const [magneticGuidance, setMagneticGuidance] = useAtom(
-    imuMagneticGuidanceAtom
-  );
   const [imuShadowEnabled, setImuShadowEnabled] = useAtom(imuShadowEnabledAtom);
   // 値の情報源はモジュール側のキャッシュなので、画面はローカル state を持たず購読する。
   const remoteTTSOverride = useRemoteTTSOverride();
@@ -253,32 +243,6 @@ const ExperimentalSettingsScreen: React.FC = () => {
       setConsoleLogOptIn(enabled);
     } catch (error) {
       console.error('Failed to save console log setting', error);
-      showDialog(translate('errorTitle'), translate('failedToSavePreference'));
-    }
-  };
-
-  const toggleBarometerObservation = () => {
-    try {
-      storage.set(
-        STORAGE_KEYS.IMU_BAROMETER_OBSERVATION,
-        String(!barometerObservation)
-      );
-      setBarometerObservation(!barometerObservation);
-    } catch (error) {
-      console.error('Failed to save barometer observation setting', error);
-      showDialog(translate('errorTitle'), translate('failedToSavePreference'));
-    }
-  };
-
-  const toggleMagneticGuidance = () => {
-    try {
-      storage.set(
-        STORAGE_KEYS.IMU_MAGNETIC_GUIDANCE,
-        String(!magneticGuidance)
-      );
-      setMagneticGuidance(!magneticGuidance);
-    } catch (error) {
-      console.error('Failed to save magnetic guidance setting', error);
       showDialog(translate('errorTitle'), translate('failedToSavePreference'));
     }
   };
@@ -413,24 +377,6 @@ const ExperimentalSettingsScreen: React.FC = () => {
                 >
                   {translate('trainMotionDetectionDescription')}
                 </Typography>
-                {imuShadowEnabled && (
-                  <>
-                    <View style={styles.toggleSpacer}>
-                      <ToggleItem
-                        title={translate('magneticStopDetectionTitle')}
-                        state={magneticGuidance}
-                        onToggle={toggleMagneticGuidance}
-                      />
-                    </View>
-                    <View style={styles.toggleSpacer}>
-                      <ToggleItem
-                        title={translate('barometerSensorTitle')}
-                        state={barometerObservation}
-                        onToggle={toggleBarometerObservation}
-                      />
-                    </View>
-                  </>
-                )}
               </>
             )}
           <Typography style={styles.sectionTitle}>
