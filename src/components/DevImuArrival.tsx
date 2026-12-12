@@ -89,6 +89,7 @@ import {
   scheduleImuDecision,
 } from '~/utils/imuDecisionTelemetry';
 import {
+  type ComparisonStop,
   ImuStopRecovery,
   matchesRecoveredLeg,
   matchesRecoveryRun,
@@ -576,21 +577,26 @@ export const DevImuArrival = () => {
         distance,
         earlyFix,
         recover,
-        comparisonSeconds,
+        comparison,
       }: {
         distance?: boolean;
         earlyFix?: LocationObject;
         recover?: boolean;
-        comparisonSeconds?: number;
+        comparison?: ComparisonStop;
       } = {}
     ) => {
       const elapsed = distance
         ? undefined
-        : (comparisonSeconds ?? ride.stopElapsedSeconds);
+        : (comparison?.elapsed ?? ride.stopElapsedSeconds);
       const recovery =
-        recover && elapsed != null
-          ? ride.recovery.forArrival(elapsed, store.get(locationAtom))
+        (comparison || recover) && elapsed != null
+          ? ride.recovery.forArrival(
+              elapsed,
+              store.get(locationAtom),
+              comparison?.departure
+            )
           : undefined;
+      if (comparison && !recovery) return false;
       const decision = store.set(
         applyImuArrivalWithReasonAtom,
         context,
@@ -602,9 +608,9 @@ export const DevImuArrival = () => {
       if (applied) {
         ride.recovery = new ImuStopRecovery(
           !!decision.recovered,
-          comparisonSeconds != null
+          comparison != null
         );
-        if (comparisonSeconds != null) {
+        if (comparison) {
           ride.phase = 'stop';
           record('phase', timeMs, decision);
         }
@@ -641,6 +647,36 @@ export const DevImuArrival = () => {
         distanceInterrupted: false,
         distanceEstimator: null,
       };
+    };
+    const applyComparison = (timeMs: number, held?: ComparisonStop) => {
+      if (ride.phase !== 'running' || !ride.firstDeparture || !matchesVisit())
+        return;
+      const active = store.get(activeImuDepartureAtom);
+      if (
+        !active ||
+        active.etaDeparture !== ride.firstDeparture ||
+        (held && !matchesRecoveryRun(held, active, context))
+      )
+        return;
+      const run = ride.recovery.pendingRun;
+      const elapsed =
+        held?.elapsed ?? (timeMs - ride.firstDeparture.sensorMs) / 1000;
+      if (
+        (run?.kind !== 'held-stop' ||
+          !matchesRecoveryRun(run, active, context)) &&
+        !(
+          ride.recovery.followingRecovery &&
+          matchesRecoveredLeg(
+            active,
+            store.get(locationAtom),
+            elapsed,
+            Date.now()
+          )
+        )
+      )
+        return;
+      if (applyArrival(timeMs, { comparison: { departure: active, elapsed } }))
+        acceptStop(timeMs, true);
     };
     const applyPhase = (phase: StopTrialPhase | null, timeMs: number) => {
       if (session.current !== ride) return;
@@ -680,34 +716,8 @@ export const DevImuArrival = () => {
         if (ride.recovery.waitForMotion(phase, observation?.guardedRestart))
           return;
         ride.recovery.observeStop(phase, observation?.guardedRestart, timeMs);
-        if (
-          phase === 'running' &&
-          observation?.recoveryStopCandidate &&
-          ride.firstDeparture &&
-          matchesVisit()
-        ) {
-          const run = ride.recovery.pendingRun;
-          const active = store.get(activeImuDepartureAtom);
-          if (!active || active.etaDeparture !== ride.firstDeparture) return;
-          const elapsed = (timeMs - ride.firstDeparture.sensorMs) / 1000;
-          if (
-            (run?.kind !== 'held-stop' ||
-              !matchesRecoveryRun(run, active, context)) &&
-            !(
-              ride.recovery.followingRecovery &&
-              matchesRecoveredLeg(
-                active,
-                store.get(locationAtom),
-                elapsed,
-                Date.now()
-              )
-            )
-          )
-            return;
-          if (
-            applyArrival(timeMs, { recover: true, comparisonSeconds: elapsed })
-          )
-            acceptStop(timeMs, true);
+        if (phase === 'running' && observation?.recoveryStopCandidate) {
+          applyComparison(timeMs);
           return;
         }
       }
@@ -842,10 +852,13 @@ export const DevImuArrival = () => {
       const trial = ride.recording
         ? store.get(recordedRidePhaseAtom)?.trial
         : ride.trial;
-      ride.recovery.observeFix(
+      const motionMs = trial?.lastMotionTimeMs;
+      const held = ride.recovery.observeFix(
         store.get(locationAtom),
-        trial?.restartLookbackMs
+        trial?.restartLookbackMs,
+        motionMs
       );
+      if (held && motionMs != null) applyComparison(motionMs, held);
     };
     if (recording) {
       const unsubscribeFix = store.sub(locationAtom, observeRecoveryFix);

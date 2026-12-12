@@ -1032,14 +1032,14 @@ describe('Canary ETA for a single rail leg', () => {
     jest.useRealTimers();
   });
   const advance = (ms: number) => act(() => jest.advanceTimersByTime(ms));
-  const start = (experimentEnabled = true, route = stops) => {
+  const start = (experimentEnabled = true, route = stops, recording = true) => {
     const store = createStore();
     store.set(imuShadowEnabledAtom, experimentEnabled);
     store.set(stationsAtom, route);
     store.set(stationAtom, route[0]);
     store.set(selectedBoundAtom, route[route.length - 1]);
     store.set(selectedDirectionAtom, 'INBOUND');
-    store.set(imuRecordingActiveAtom, true);
+    store.set(imuRecordingActiveAtom, recording);
     view = render(
       <Provider store={store}>
         <EnabledImuArrival />
@@ -1047,14 +1047,15 @@ describe('Canary ETA for a single rail leg', () => {
     );
     const send = (phase: StopTrialPhase, timeMs: number) =>
       act(() => store.set(recordedRidePhaseAtom, { phase, timeMs }));
-    const fix = (accuracy: number, near = origin) =>
+    const fix = (accuracy: number, near = origin, speed?: number, offset = 0) =>
       act(() =>
         store.set(locationAtom, {
-          timestamp: Date.now(),
+          timestamp: Date.now() + offset,
           coords: {
             latitude: near.latitude,
             longitude: near.longitude,
             accuracy,
+            ...(speed != null && { speed }),
           },
         } as LocationObject)
       );
@@ -1132,7 +1133,8 @@ describe('Canary ETA for a single rail leg', () => {
     // Only after restarting does the centre move to D and the circle reach E.
     const begin = (
       reverse = false,
-      configure?: (route: Station[], rows: RouteStop[]) => void
+      configure?: (route: Station[], rows: RouteStop[]) => void,
+      recording = true
     ) => {
       jest.setSystemTime(new Date('2026-12-08T03:00:00Z'));
       const route = Array.from({ length: 6 }, (_, i) =>
@@ -1153,7 +1155,7 @@ describe('Canary ETA for a single rail leg', () => {
       mockNextByOrigin = new Map(
         route.slice(0, -1).map((_, i) => [i + 1, route[i + 1]])
       );
-      const { store, send, fix } = start(true, route);
+      const { store, send, fix } = start(true, route, recording);
       if (reverse) {
         mockTravelsInStoredOrder = false;
         act(() => {
@@ -1195,7 +1197,7 @@ describe('Canary ETA for a single rail leg', () => {
           })
         );
       };
-      send('running', timeMs);
+      if (recording) send('running', timeMs);
       const stopFix = () => fix(800, { ...d, latitude: 35.025 });
       const restartFix = () => fix(1200, d);
       return {
@@ -1310,6 +1312,178 @@ describe('Canary ETA for a single rail leg', () => {
         } else expect(store.get(displayArrivedAtom)).toBe(applied);
       }
     );
+
+    it.each([
+      'new fix',
+      'second fix',
+      'early stop',
+      'motion resumed',
+      'opposite transitions',
+      'gap',
+      'no recent motion',
+      'sensor stopped',
+      'correction',
+      'direction',
+      'stale fix',
+      'future fix',
+      'old fix',
+      'not a candidate',
+    ])('rechecks a held comparison on the fix alone (%s)', (condition) => {
+      const { store, trial, stepBy, stopFix, restartFix, fix, route, a, d, e } =
+        begin();
+      const synced = jest.spyOn(trial, 'syncStopped');
+      stepBy(360, 'stop');
+      stepBy(10);
+      stopFix();
+      stepBy(20, 'running');
+      stepBy(10);
+      restartFix();
+      const early = condition === 'early stop';
+      stepBy(early ? 75 : 90);
+      fix(1200, d, 8);
+      stepBy(0, 'running', 'stop', {
+        recoveryStopCandidate: condition !== 'not a candidate',
+      });
+      expect(store.get(stationAtom)).toBe(a);
+      if (condition !== 'not a candidate')
+        expect(getImuDecisionDiagnostics().recent.at(-1)?.holdReason).toBe(
+          'moving'
+        );
+      // The recorder continues feeding motion but publishes no further
+      // decision while pressure says running and motion says stopped.
+      const clock = jest.spyOn(trial, 'lastMotionTimeMs', 'get');
+      if (condition === 'gap')
+        act(() => store.set(recordedRidePhaseAtom, null));
+      if (condition === 'motion resumed') stepBy(1, 'running', 'running');
+      if (condition === 'opposite transitions') stepBy(1, 'stop', 'running');
+      if (condition === 'correction')
+        act(() =>
+          store.set(manualStationCorrectionAtom, {
+            station: a,
+            stations: route,
+            location: store.get(locationAtom),
+          })
+        );
+      if (condition === 'direction')
+        act(() => store.set(selectedDirectionAtom, 'OUTBOUND'));
+      if (condition === 'second fix') {
+        stepBy(2);
+        clock.mockReturnValue(493_000);
+        fix(1200, d, 8);
+        expect(store.get(stationAtom)).toBe(a);
+      }
+      const delay = condition === 'old fix' ? 5 : early ? 15 : 17;
+      stepBy(delay - (condition === 'second fix' ? 2 : 0));
+      const sensorMs = (early ? 476_000 : 491_000) + delay * 1000;
+      if (condition === 'no recent motion')
+        clock.mockReturnValue(sensorMs - 501);
+      else if (condition === 'sensor stopped') clock.mockReturnValue(null);
+      else clock.mockReturnValue(sensorMs);
+      if (condition === 'stale fix') fix(1200, e, 0, -10_001);
+      else if (condition === 'future fix') fix(1200, e, 0, 1);
+      else if (condition === 'old fix') fix(1200, e, 0, -5000);
+      else fix(1200, e, 0);
+      if (condition === 'opposite transitions') stepBy(1, 'stop', 'running');
+      const accepted = condition === 'new fix' || condition === 'second fix';
+      expect(store.get(stationAtom)).toBe(accepted ? e : a);
+      expect(synced).toHaveBeenCalledTimes(accepted ? 1 : 0);
+      if (accepted) {
+        expect(synced).toHaveBeenCalledWith(508_000);
+        expect(store.get(stationForHeaderAtom)).toBe(e);
+        expect(store.get(displayArrivedAtom)).toBe(true);
+        expect(store.get(currentStationVisitAtom)).toMatchObject({
+          station: e,
+          timestamp: Date.now(),
+          source: 'imu',
+        });
+        stepBy(1);
+        fix(1200, e);
+        expect(synced).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('rechecks the station after recovery with the same motion stop', () => {
+      const { store, trial, stepBy, stopFix, restartFix, fix, e, f } = begin();
+      stepBy(360, 'stop');
+      stepBy(10);
+      stopFix();
+      stepBy(20, 'running');
+      stepBy(10);
+      restartFix();
+      stepBy(90, 'running', 'stop');
+      expect(store.get(stationAtom)).toBe(e);
+      stepBy(30, 'running');
+      stepBy(100);
+      fix(800, { ...f, latitude: 35.045 }, 8);
+      stepBy(0, 'running', 'stop');
+      expect(store.get(stationAtom)).toBe(e);
+      stepBy(17);
+      jest.spyOn(trial, 'lastMotionTimeMs', 'get').mockReturnValue(638_000);
+      fix(800, { ...f, latitude: 35.045 });
+      expect(store.get(stationAtom)).toBe(f);
+    });
+
+    it('rechecks a comparison from live sensor guidance without another phase change', async () => {
+      const { store, stopFix, restartFix, fix, a, d, e } = begin(
+        false,
+        undefined,
+        false
+      );
+      const step = ImuStopTrial.prototype.step;
+      jest.spyOn(ImuStopTrial.prototype, 'step').mockImplementation(function (
+        this: ImuStopTrial,
+        sample
+      ) {
+        // Keep the real sensor clock even when the model emits no new phase.
+        step.call(this, sample);
+        const t = sample.timeMs;
+        if (![1000, 361_000, 391_000, 491_000].includes(t)) return null;
+        const stop = t === 361_000;
+        const comparison = t === 491_000;
+        return {
+          timeMs: t,
+          baseline: 'running',
+          magnetic: 'running',
+          assistedPhase: stop ? 'stop' : 'running',
+          guardedRestart: stop || comparison ? 'stop' : 'running',
+          recoveryStopCandidate: comparison,
+          comparisonChanged: comparison,
+          stopProbability: 0.8,
+          magneticSd: 1,
+          vetoEvidence: false,
+        };
+      });
+      await act(async () => {});
+      let t = 500;
+      const until = (ms: number) =>
+        act(() => {
+          while (t < ms) {
+            t += 500;
+            jest.advanceTimersByTime(500);
+            const timestamp = t / 1000;
+            mockListener?.({
+              acceleration: { x: 0, y: 0, z: 0, timestamp },
+              accelerationIncludingGravity: { x: 0, y: 0, z: 9.81, timestamp },
+              rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp },
+            } as DeviceMotionMeasurement);
+          }
+        });
+      until(371_000);
+      stopFix();
+      until(401_000);
+      restartFix();
+      until(490_500);
+      fix(1200, d, 8);
+      until(508_000);
+      expect(store.get(stationAtom)).toBe(a);
+      expect(getImuDecisionDiagnostics().recent.at(-1)).toMatchObject({
+        source: 'sensor',
+        holdReason: 'moving',
+      });
+      fix(1200, e, 0);
+      expect(store.get(stationAtom)).toBe(e);
+      expect(store.get(stationForHeaderAtom)).toBe(e);
+    });
 
     it('accepts a comparison stop after an approach update on the same departure', () => {
       const { store, stepBy, stopFix, restartFix, e } = begin();

@@ -8,7 +8,11 @@ import {
   ARRIVED_MIN_THRESHOLD,
   BAD_ACCURACY_THRESHOLD,
 } from '~/constants/threshold';
-import { hasReachedImuArrivalTime, nextScheduledVisit } from '~/lib/imuShadow';
+import {
+  hasReachedImuArrivalTime,
+  MAX_GAP_SECONDS,
+  nextScheduledVisit,
+} from '~/lib/imuShadow';
 import type { StopTrialPhase } from '~/lib/imuStopTrial';
 import type {
   activeImuDepartureAtom,
@@ -107,11 +111,12 @@ type OriginRun = {
 };
 
 export type RecoveryRun = HeldStopRun | OriginRun;
+export type ComparisonStop = { departure: Departure; elapsed: number };
 
 // A GPS approach replaces the departure object without changing the leg or
 // the departure and stop observations that identify this run.
 export const matchesRecoveryRun = (
-  run: RecoveryRun,
+  run: RecoveryRun | ComparisonStop,
   active: Departure,
   ctx: ImuLegContext
 ) =>
@@ -131,7 +136,11 @@ export class ImuStopRecovery {
     sensorMs: number;
     observedAt: number;
     fixes: LocationObject[];
-    attempt?: { fixTimestamp: number; elapsed: number };
+    attempt?: {
+      fixTimestamp: number;
+      elapsed: number;
+      comparison?: Departure;
+    };
   };
   private run?: RecoveryRun;
   private motionStopped = false;
@@ -144,9 +153,16 @@ export class ImuStopRecovery {
     if (confirmedByMotion) this.pressureGuard = 'armed';
   }
 
-  // After a divergent stop the pressure classifier can still be one
-  // transition behind. Only wait for motion on that first disagreement.
   waitForMotion(phase: StopTrialPhase | null, motion?: StopTrialPhase) {
+    // Motion can restart on the very sample that pressure finally calls a
+    // stop. Retire the comparison before acting on that pressure transition.
+    if (motion === 'running' && this.stop?.attempt?.comparison) {
+      this.motionStopped = false;
+      this.stop = undefined;
+      this.run = undefined;
+    }
+    // After a divergent stop the pressure classifier can still be one
+    // transition behind. Only wait for motion on that first disagreement.
     if (!this.pressureGuard) return false;
     if (phase === 'stop' && motion === 'running') {
       this.pressureGuard = 'waiting';
@@ -176,19 +192,34 @@ export class ImuStopRecovery {
     }
   }
 
-  observeFix(fix: LocationObject | null, lookbackMs?: number) {
+  observeFix(
+    fix: LocationObject | null,
+    lookbackMs?: number,
+    motionMs?: number | null
+  ): ComparisonStop | undefined {
     if (!fix || (!this.stop && !this.run)) return;
     const now = Date.now();
     const age = now - fix.timestamp;
     if (!(age >= 0 && age <= LOCATION_TIME_INTERVAL)) return;
     if (this.stop) {
-      const { fixes, observedAt } = this.stop;
+      const { fixes, observedAt, attempt, sensorMs } = this.stop;
       if (fix.timestamp <= (fixes.at(-1)?.timestamp ?? observedAt)) return;
       fixes.push(fix);
       // Keep the last fix preceding the earliest possible restart as well.
       if (lookbackMs != null)
         while (fixes.length > 1 && fixes[1].timestamp <= now - lookbackMs)
           fixes.shift();
+      // A comparison is emitted only on the motion transition. Check that
+      // samples are still arriving even before the next one can report a gap.
+      if (
+        this.motionStopped &&
+        attempt?.comparison &&
+        fix.timestamp > attempt.fixTimestamp &&
+        motionMs != null &&
+        motionMs >= sensorMs &&
+        now - observedAt <= motionMs - sensorMs + MAX_GAP_SECONDS * 1000
+      )
+        return { departure: attempt.comparison, elapsed: attempt.elapsed };
     } else if (this.run && fix.timestamp > this.run.restartAt) {
       this.run.restartFix ??= fix;
       if (this.run.kind === 'unresolved-restart') this.run.lastFix = fix;
@@ -254,9 +285,13 @@ export class ImuStopRecovery {
 
   // A new fix may correct a moving speed at the start of this stop. Waiting
   // for that speed to expire must not qualify it or extend the measured run.
-  forArrival(elapsed: number, fix: LocationObject | null) {
+  forArrival(
+    elapsed: number,
+    fix: LocationObject | null,
+    comparison?: Departure
+  ) {
     const { stop, run } = this;
-    if (!stop || !run) return;
+    if (!stop || (!run && !comparison)) return;
     const previous = stop.attempt;
     const now = Date.now();
     if (
@@ -271,6 +306,7 @@ export class ImuStopRecovery {
     stop.attempt = {
       fixTimestamp: fix?.timestamp ?? stop.observedAt,
       elapsed: previous?.elapsed ?? elapsed,
+      comparison,
     };
     return { run, elapsed: stop.attempt.elapsed };
   }
