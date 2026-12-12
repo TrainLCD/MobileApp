@@ -1523,3 +1523,145 @@ test('recovers tunnel departure from barometer wave when phone rotation blocks I
     primary.restore();
   }
 });
+
+test('resets tunnel barometer stability timer when rangeHpa drifts into the STABLE hysteresis band (> 0.08 hPa)', () => {
+  const primary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/stop-forest.json'
+    ),
+    'trees',
+    [[[0.2]]]
+  );
+  const { BarometerWindow } =
+    require('./barometerWindow') as typeof import('./barometerWindow');
+  const baroWindow = new BarometerWindow();
+  const trial = new ImuStopTrial();
+  let assistedStopAt: number | null = null;
+  try {
+    for (let i = 0; i <= 560; i++) {
+      const t = i * 100;
+      const x = i >= 10 && i < 35 ? 0.6 : 0;
+      if (i % 10 === 0) {
+        const sec = i / 10;
+        // 0.7 hPa spike at 10 s establishes tunnel wave (>= 0.65 hPa).
+        // 11–30 s at 1020.12 hPa gives STABLE(0.00) at 26–30 s (4 s), then
+        // 31–45 s has STABLE(0.12) (> 0.08 hPa hysteresis) before returning
+        // to STABLE(0.00) at 46 s; 5 continuous seconds <= 0.08 finishes at 51 s.
+        const pressure =
+          sec === 10 ? 1020.7 : sec >= 11 && sec <= 30 ? 1020.12 : 1020.0;
+        baroWindow.add(t, pressure);
+      }
+      const obs = trial.step(
+        {
+          timeMs: t,
+          acceleration: { x, y: 0, z: 0 },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+          rotationDegPerSecond: 0,
+        },
+        true,
+        undefined,
+        baroWindow
+      );
+      if (obs?.assistedPhase === 'stop' && assistedStopAt == null) {
+        assistedStopAt = t;
+      }
+    }
+    expect(assistedStopAt).not.toBeNull();
+    expect(assistedStopAt).toBeGreaterThanOrEqual(51_000);
+  } finally {
+    primary.restore();
+  }
+});
+
+test('resets tunnel barometer stability timer on motion gap and requires continuous motion samples before confirming stop', () => {
+  const primary = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/stop-forest.json'
+    ),
+    'trees',
+    [[[0.2]]]
+  );
+  const { BarometerWindow } =
+    require('./barometerWindow') as typeof import('./barometerWindow');
+  const baroWindow = new BarometerWindow();
+  const trial = new ImuStopTrial();
+  let stoppedDuringSparseOrGap = false;
+  let assistedStopAt: number | null = null;
+  try {
+    // 0–39.8 s: depart, observe 1.2 hPa tunnel wave (10–20 s), then settle to STABLE(0.00) from 35 s.
+    for (let i = 0; i <= 398; i++) {
+      const t = i * 100;
+      const x = i >= 10 && i < 35 ? 0.6 : 0;
+      if (i % 10 === 0) {
+        const pressure =
+          i >= 100 && i < 200
+            ? 1020 + Math.sin(((i - 100) / 100) * Math.PI) * 1.2
+            : 1020;
+        baroWindow.add(t, pressure);
+      }
+      const obs = trial.step(
+        {
+          timeMs: t,
+          acceleration: { x, y: 0, z: 0 },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+          rotationDegPerSecond: 0,
+        },
+        true,
+        undefined,
+        baroWindow
+      );
+      if (obs?.assistedPhase === 'stop') stoppedDuringSparseOrGap = true;
+    }
+    // 1.5 s motion gap while barometer stays STABLE(0.00) at 40 s and 41 s.
+    baroWindow.add(40_000, 1020);
+    baroWindow.add(41_000, 1020);
+    // Resume at 41.3 s with sparse 400 ms motion ticks (5 samples / 2 s < 8) until 48.1 s.
+    // Even with zero acceleration, neither the immediate post-gap tick (41.3 s) nor
+    // >5 s of sparse ticks may confirm a tunnel stop until >= 8 samples fill the 2 s window.
+    let nextBaroMs = 42_000;
+    for (let t = 41_300; t <= 48_100; t += 400) {
+      while (nextBaroMs <= t) {
+        baroWindow.add(nextBaroMs, 1020);
+        nextBaroMs += 1_000;
+      }
+      const obs = trial.step(
+        {
+          timeMs: t,
+          acceleration: { x: 0, y: 0, z: 0 },
+          accelerationIncludingGravity: { x: 0, y: 0, z: 9.81 },
+          rotationDegPerSecond: 0,
+        },
+        true,
+        undefined,
+        baroWindow
+      );
+      if (obs?.assistedPhase === 'stop') stoppedDuringSparseOrGap = true;
+    }
+    expect(stoppedDuringSparseOrGap).toBe(false);
+    // Resume 10 Hz stationary motion from 48.2 s: at 48.4 s the trailing 2 s window
+    // reaches 8 samples (5 sparse + 3 dense) and confirms the stop.
+    for (let t = 48_200; t <= 52_000; t += 100) {
+      while (nextBaroMs <= t) {
+        baroWindow.add(nextBaroMs, 1020);
+        nextBaroMs += 1_000;
+      }
+      const obs = trial.step(
+        {
+          timeMs: t,
+          acceleration: { x: 0, y: 0, z: 0 },
+          accelerationIncludingGravity: { x: 0, y: 0, z: 9.81 },
+          rotationDegPerSecond: 0,
+        },
+        true,
+        undefined,
+        baroWindow
+      );
+      if (obs?.assistedPhase === 'stop' && assistedStopAt == null) {
+        assistedStopAt = t;
+      }
+    }
+    expect(assistedStopAt).toBe(48_400);
+  } finally {
+    primary.restore();
+  }
+});

@@ -460,12 +460,19 @@ const ROTATION_FIELD_CUTOFF = 20;
 // surface lines while catching subway stops even during phone handling.
 const TUNNEL_PRESSURE_WAVE_HPA = 0.65;
 const TUNNEL_STOP_STABLE_MS = 5_000;
+// Match BarometerWindow's non-hysteresis STABLE entry threshold (0.08 hPa) so
+// hysteresis drift up to 0.144 hPa cannot accumulate toward the 5 s timer,
+// while still accepting platform settling curves (0.06–0.08 -> <= 0.06 hPa).
+const TUNNEL_STOP_STABLE_HPA = 0.08;
 const TUNNEL_STOP_RANGE_HPA = 0.06;
 const TUNNEL_DEPARTURE_WAVE_HPA = 0.3;
 
-function hasSustainedHorizontalAcceleration(frames: Frame[], seconds: number) {
+function assessSustainedHorizontalAcceleration(
+  frames: Frame[],
+  seconds: number
+): boolean | null {
   const recent = frames.filter((row) => row.seconds >= seconds - 2);
-  if (recent.length < 8) return false;
+  if (recent.length < 8) return null;
   let sx = 0;
   let sy = 0;
   let sz = 0;
@@ -483,6 +490,10 @@ function hasSustainedHorizontalAcceleration(frames: Frame[], seconds: number) {
     mag > 0 &&
     vec / mag >= SUSTAINED_ACCEL_COHERENCE
   );
+}
+
+function hasSustainedHorizontalAcceleration(frames: Frame[], seconds: number) {
+  return assessSustainedHorizontalAcceleration(frames, seconds) === true;
 }
 
 class ConfirmedStop {
@@ -1034,6 +1045,7 @@ export class ImuStopTrial {
       ![norm, rotation, a.x, a.y, a.z].every(Number.isFinite)
     ) {
       this.frames = [];
+      this.tunnelStableSinceMs = null;
       if (this.previous)
         diagnose?.({ kind: 'window', sensorMs: t, reason: 'invalid' });
       this.previous = null;
@@ -1049,6 +1061,7 @@ export class ImuStopTrial {
     if (gapMs > MAX_GAP_SECONDS * 1000) {
       // Restart the model window without resetting the confirmed travel phase.
       this.frames = [];
+      this.tunnelStableSinceMs = null;
       diagnose?.({
         kind: 'window',
         sensorMs: t,
@@ -1248,12 +1261,16 @@ export class ImuStopTrial {
         baroEvidence.status === 'STABLE' &&
         baroEvidence.rangeHpa != null
       ) {
-        if (this.tunnelPeakRangeHpa >= TUNNEL_PRESSURE_WAVE_HPA) {
+        if (
+          this.tunnelPeakRangeHpa >= TUNNEL_PRESSURE_WAVE_HPA &&
+          baroEvidence.rangeHpa <= TUNNEL_STOP_STABLE_HPA
+        ) {
           this.tunnelStableSinceMs ??= t;
           if (
             t - this.tunnelStableSinceMs >= TUNNEL_STOP_STABLE_MS &&
             baroEvidence.rangeHpa <= TUNNEL_STOP_RANGE_HPA &&
-            !hasSustainedHorizontalAcceleration(this.frames, seconds)
+            assessSustainedHorizontalAcceleration(this.frames, seconds) ===
+              false
           ) {
             tunnelStopConfirmed = true;
             this.tunnelPeakRangeHpa = 0;
