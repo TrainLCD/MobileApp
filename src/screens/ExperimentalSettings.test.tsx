@@ -145,61 +145,41 @@ describe('ExperimentalSettingsScreen', () => {
     ).toBe('false');
   });
 
-  it('磁気の直下で気圧だけを切り替え、次回起動にも引き継ぐ', () => {
-    let screen = renderWithStore();
-    const label = 'barometerSensorTitle';
-    expect(screen.queryByLabelText(label)).toBeNull();
+  it('地下鉄対応をオンにしても磁気・気圧の個別設定は表示せず、旧OFF設定が残っていても両方強制オンにする', () => {
+    storage.set('@TrainLCD:imuMagneticGuidance', 'false');
+    storage.set('@TrainLCD:imuBarometerObservation', 'false');
+    const screen = renderWithStore();
+    const {
+      barometerWindowAtom,
+      imuMagneticGuidanceAtom,
+      ridePressureAssistAtom,
+    } =
+      require('~/store/atoms/imuShadow') as typeof import('~/store/atoms/imuShadow');
+    const { BarometerWindow } =
+      require('~/lib/barometerWindow') as typeof import('~/lib/barometerWindow');
+    const window = new BarometerWindow();
+    screen.store.set(barometerWindowAtom, window);
+
+    expect(screen.store.get(imuShadowEnabledAtom)).toBe(false);
+    expect(screen.store.get(imuMagneticGuidanceAtom)).toBe(false);
+    expect(screen.store.get(ridePressureAssistAtom)).toBeUndefined();
+    expect(screen.queryByLabelText('magneticStopDetectionTitle')).toBeNull();
+    expect(screen.queryByLabelText('barometerSensorTitle')).toBeNull();
+
     fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
-    const labels = screen
-      .getAllByRole('switch')
-      .map((s) => s.props.accessibilityLabel);
-    expect(labels[labels.indexOf('magneticStopDetectionTitle') + 1]).toBe(
-      label
-    );
-    expect(screen.getByLabelText(label).props.accessibilityState.checked).toBe(
-      false
-    );
-    fireEvent.press(screen.getByLabelText(label));
-    expect(
-      screen.getByLabelText('magneticStopDetectionTitle').props
-        .accessibilityState.checked
-    ).toBe(false);
-    screen.unmount();
-    screen = renderWithStore();
-    expect(screen.getByLabelText(label).props.accessibilityState.checked).toBe(
-      true
-    );
-    fireEvent.press(screen.getByLabelText(label));
-    expect(storage.getString(STORAGE_KEYS.IMU_BAROMETER_OBSERVATION)).toBe(
-      'false'
-    );
+    expect(screen.store.get(imuShadowEnabledAtom)).toBe(true);
+    expect(screen.store.get(imuMagneticGuidanceAtom)).toBe(true);
+    expect(screen.store.get(ridePressureAssistAtom)).toBe(window);
+    expect(screen.queryByLabelText('magneticStopDetectionTitle')).toBeNull();
+    expect(screen.queryByLabelText('barometerSensorTitle')).toBeNull();
+
+    fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
+    expect(screen.store.get(imuShadowEnabledAtom)).toBe(false);
+    expect(screen.store.get(imuMagneticGuidanceAtom)).toBe(false);
+    expect(screen.store.get(ridePressureAssistAtom)).toBeUndefined();
   });
 
-  it('磁気併用のオン・オフを保存し、次回起動時のトグルに反映する', () => {
-    jest.replaceProperty(appVariant, 'isDevApp', true);
-    const label = 'magneticStopDetectionTitle';
-    let screen = renderWithStore();
-    expect(screen.queryByLabelText(label)).toBeNull();
-    fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
-    for (const enabled of [true, false]) {
-      fireEvent.press(screen.getByLabelText(label));
-      expect(storage.getString(STORAGE_KEYS.IMU_MAGNETIC_GUIDANCE)).toBe(
-        String(enabled)
-      );
-      fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
-      expect(screen.queryByLabelText(label)).toBeNull();
-      screen.unmount();
-      screen = renderWithStore();
-      expect(screen.queryByLabelText(label)).toBeNull();
-      fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
-      expect(
-        screen.getByLabelText(label).props.accessibilityState.checked
-      ).toBe(enabled);
-    }
-    fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
-  });
-
-  it('開発版で設定したセンサーで列車の発車・停車を検出のオン・オフを次回起動時にも反映する', () => {
+  it('開発版で設定した地下鉄対応のオン・オフを次回起動時にも反映する', () => {
     jest.replaceProperty(appVariant, 'isDevApp', true);
     const { getByLabelText, store } = renderWithStore();
     const toggle = () => getByLabelText('trainMotionDetectionTitle');
@@ -215,19 +195,15 @@ describe('ExperimentalSettingsScreen', () => {
     expect(createStore().get(imuShadowEnabledAtom)).toBe(false);
   });
 
-  it('旧設定で磁気併用だけがオンならセンサー案内を開始しない', () => {
-    storage.set(STORAGE_KEYS.IMU_MAGNETIC_GUIDANCE, 'true');
+  it('旧設定で磁気併用だけがオンなら地下鉄対応を開始しない', () => {
+    storage.set('@TrainLCD:imuMagneticGuidance', 'true');
     const screen = renderWithStore();
     expect(screen.store.get(imuShadowEnabledAtom)).toBe(false);
     expect(screen.queryByLabelText('magneticStopDetectionTitle')).toBeNull();
-    fireEvent.press(screen.getByLabelText('trainMotionDetectionTitle'));
-    expect(
-      screen.getByLabelText('magneticStopDetectionTitle').props
-        .accessibilityState.checked
-    ).toBe(true);
+    expect(screen.queryByLabelText('barometerSensorTitle')).toBeNull();
   });
 
-  it('旧IMUシャドーモードのオンを更新後の案内に引き継ぐ', () => {
+  it('旧IMUシャドーモードのオンを更新後の地下鉄対応に引き継ぐ', () => {
     storage.set('@TrainLCD:imuShadowEnabled', 'true');
     const { getByLabelText, store } = renderWithStore();
     expect(store.get(imuShadowEnabledAtom)).toBe(true);
@@ -237,7 +213,7 @@ describe('ExperimentalSettingsScreen', () => {
     ).toBe(true);
   });
 
-  it('センサーで列車の発車・停車を検出の保存に失敗すると以前の設定を維持する', () => {
+  it('地下鉄対応の保存に失敗すると以前の設定を維持する', () => {
     jest.replaceProperty(appVariant, 'isDevApp', true);
     storage.set(STORAGE_KEYS.IMU_SHADOW_ENABLED, 'true');
     const { getByLabelText, store } = renderWithStore();
@@ -255,13 +231,23 @@ describe('ExperimentalSettingsScreen', () => {
     );
   });
 
-  it('App Clipでセンサーで列車の発車・停車を検出と系統検知を表示しない', () => {
+  it('App Clipで地下鉄対応と系統検知を表示しない', () => {
     jest.replaceProperty(appVariant, 'isDevApp', true);
     mockIsClip = true;
     const { queryByLabelText, queryByText } = renderWithStore();
     expect(queryByLabelText('trainMotionDetectionTitle')).toBeNull();
     expect(queryByLabelText('servicePatternDetectionTitle')).toBeNull();
     expect(queryByText('servicePatternDetectionDescription')).toBeNull();
+  });
+
+  it('日本語翻訳で地下鉄対応の文言を表示し、磁気・気圧の翻訳キーを持たない', () => {
+    const ja = require('../../assets/translations/ja.json');
+    const en = require('../../assets/translations/en.json');
+    expect(ja.trainMotionDetectionTitle).toBe('地下鉄対応');
+    expect(ja.magneticStopDetectionTitle).toBeUndefined();
+    expect(ja.barometerSensorTitle).toBeUndefined();
+    expect(en.magneticStopDetectionTitle).toBeUndefined();
+    expect(en.barometerSensorTitle).toBeUndefined();
   });
 
   it('ポートレートモードのトグルは外観設定へ移設され表示されない', () => {
