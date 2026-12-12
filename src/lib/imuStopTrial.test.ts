@@ -1,3 +1,4 @@
+import { BarometerWindow } from './barometerWindow';
 import {
   ImuStopTrial,
   type StopScoreDiagnostic,
@@ -266,6 +267,141 @@ test.each([
     } finally {
       auxiliary.restore();
       original.restore();
+    }
+  }
+);
+
+test.each([
+  'settling release',
+  'settling release with distance',
+  'phone turns after braking with attitude',
+  'phone turns after braking without attitude',
+  'attitude changes between gyro observations',
+  'acceleration resumes briefly',
+  'gap in current observations',
+  'arrival window opens during the release',
+  'unknown guidance departure',
+  'guidance restarts after the brake',
+  'still accelerating',
+  'no preceding brake',
+  'interrupted strong scores',
+  'stop score drops before release settles',
+  'expired stop scores',
+  'weak current stop score',
+  'weak release model',
+] as const)(
+  'recovers a sustained stop score after a strong brake release (%s)',
+  (scenario) => {
+    const primary = jest.replaceProperty(
+      jest.requireActual('../../assets/imu/stop-forest.json'),
+      'trees',
+      [[[0.2]]]
+    );
+    const auxiliary = jest.replaceProperty(
+      jest.requireActual('../../assets/imu/brake-release-forest.json'),
+      'trees',
+      [[[scenario === 'weak release model' ? 0.49 : 0.51]]]
+    );
+    try {
+      const phoneTurns =
+        scenario === 'phone turns after braking with attitude' ||
+        scenario === 'phone turns after braking without attitude' ||
+        scenario === 'attitude changes between gyro observations';
+      const trial = new ImuStopTrial();
+      trial.guidanceLeg = {
+        distanceM:
+          phoneTurns ||
+          scenario === 'settling release with distance' ||
+          scenario === 'guidance restarts after the brake'
+            ? 600
+            : null,
+        etaSeconds: scenario === 'guidance restarts after the brake' ? 10 : 60,
+        getDepartureSensorMs() {
+          if (scenario === 'unknown guidance departure') return null;
+          if (scenario === 'guidance restarts after the brake') return 35000;
+          if (scenario === 'arrival window opens during the release')
+            return 9500;
+          return 900;
+        },
+      };
+      const expectLater =
+        scenario === 'acceleration resumes briefly' ||
+        scenario === 'gap in current observations' ||
+        scenario === 'arrival window opens during the release';
+      const expectedMs =
+        scenario === 'settling release' ||
+        scenario === 'settling release with distance'
+          ? 45000
+          : expectLater
+            ? 45500
+            : null;
+      let confirmationMs: number | null = null;
+      for (let tick = 0; tick <= 480; tick++) {
+        if (
+          scenario === 'gap in current observations' &&
+          tick >= 447 &&
+          tick < 450
+        )
+          continue;
+        let x = 0;
+        if (tick >= 10 && tick < 35) x = 0.6;
+        if (tick >= 290 && tick < 340 && scenario !== 'no preceding brake')
+          x = -0.6;
+        if (tick >= 400) {
+          const easingAt = scenario === 'expired stop scores' ? 455 : 435;
+          x = tick < easingAt || scenario === 'still accelerating' ? 0.8 : 0.4;
+          if (
+            scenario === 'acceleration resumes briefly' &&
+            tick >= 448 &&
+            tick <= 450
+          )
+            x = 0.72;
+        }
+        if (
+          tick === 420 ||
+          (tick === 430 && scenario === 'interrupted strong scores')
+        )
+          primary.replaceValue([[[0.7]]]);
+        if (tick === 425 && scenario === 'interrupted strong scores')
+          primary.replaceValue([[[0.3]]]);
+        if (tick === (expectLater ? 441 : 431))
+          primary.replaceValue([
+            [[scenario === 'weak current stop score' ? 0.49 : 0.56]],
+          ]);
+        if (scenario === 'stop score drops before release settles') {
+          if (tick === 435) primary.replaceValue([[[0.3]]]);
+          if (tick === 440) primary.replaceValue([[[0.56]]]);
+        }
+        const turning = phoneTurns && tick >= 340 && tick < 360;
+        const observation = trial.step({
+          timeMs: tick * 100,
+          acceleration: { x, y: 0, z: 0 },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+          rotation:
+            phoneTurns &&
+            scenario !== 'phone turns after braking without attitude'
+              ? {
+                  alpha: Math.max(0, Math.min(1, (tick - 340) / 20)) * Math.PI,
+                  beta: 0,
+                  gamma: 0,
+                  timestamp: tick / 10,
+                }
+              : undefined,
+          rotationDegPerSecond:
+            turning && scenario !== 'attitude changes between gyro observations'
+              ? 90
+              : 0,
+        });
+        if (observation?.brakeReleaseConfirmed)
+          confirmationMs = observation.timeMs;
+        if (expectedMs == null || tick * 100 < expectedMs) {
+          expect(observation?.guardedRestart).not.toBe('stop');
+        }
+      }
+      expect(confirmationMs).toBe(expectedMs);
+    } finally {
+      primary.restore();
+      auxiliary.restore();
     }
   }
 );
@@ -662,6 +798,59 @@ describe('stop detection after sustained running vibration', () => {
     expect(phases).toEqual(['running', 'stop']);
     expect(vibrationStartMs).toBeGreaterThanOrEqual(26000);
     expect(vibrationStartMs).toBeLessThanOrEqual(27000);
+  });
+
+  test('uses the observed vibration departure for an early pressure-assisted stop', () => {
+    const primary = jest.replaceProperty(
+      jest.requireActual('../../assets/imu/stop-forest.json'),
+      'trees',
+      [[[0.3]]]
+    );
+    jest.replaceProperty(
+      jest.requireActual('../../assets/imu/brake-release-forest.json'),
+      'trees',
+      [[[0.1]]]
+    );
+    const trial = new ImuStopTrial();
+    const barometer = new BarometerWindow();
+    let departureSensorMs: number | null = null;
+    for (let tick = 0; tick <= 750; tick++) {
+      const t = tick * 100;
+      if (tick % 10 === 0)
+        barometer.add(t, tick >= 470 && tick < 600 ? 1021 : 1020);
+      trial.addField(t, 50);
+      if (tick === 750) primary.replaceValue([[[0.7]]]);
+      const x = tick >= 260 && tick < 750 ? 0.3 * (-1) ** tick : 0;
+      const observation = trial.step(
+        {
+          timeMs: t,
+          acceleration: { x, y: 0, z: 0 },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+          rotationDegPerSecond: 0,
+        },
+        true,
+        undefined,
+        barometer
+      );
+      if (observation?.vibrationStartMs != null) {
+        departureSensorMs = observation.vibrationStartMs;
+        trial.guidanceLeg = {
+          distanceM: null,
+          etaSeconds: 60,
+          getDepartureSensorMs: () => departureSensorMs,
+        };
+      }
+      if (tick < 750) expect(observation?.assistedPhase).not.toBe('stop');
+      else
+        expect(observation).toMatchObject({
+          baseline: 'waiting',
+          guardedRestart: 'running',
+          assistedPhase: 'stop',
+          pressureReleaseConfirmed: true,
+        });
+    }
+    expect(departureSensorMs).toBeGreaterThanOrEqual(26000);
+    expect(departureSensorMs).toBeLessThanOrEqual(27000);
   });
 
   test('arms the post-stop restart guard after a vibration-only stop', () => {
@@ -1390,6 +1579,128 @@ test('confirms subway station stop from tunnel pressure wave settling even when 
   }
 });
 
+test.each<[string, number, boolean]>([
+  ['all sensors agree', 35_000, true],
+  ['fresh short pressure window', 35_500, true],
+  ['interrupted score in short pressure window', 36_500, true],
+  ['braking onset in short pressure window', 35_500, false],
+  ['changed departure in short pressure window', 35_500, false],
+  ['lagged short pressure window', 35_500, false],
+  ['gap in short pressure window', 35_500, false],
+  ['missing magnetic samples', 35_000, false],
+  ['changing magnetic field', 35_000, false],
+  ['phone rotation', 35_000, false],
+  ['braking', 35_000, false],
+  ['weak pressure wave', 35_000, false],
+  ['pressure still settling', 35_000, false],
+  ['before the arrival window', 35_000, false],
+  ['before the corrected arrival window', 35_500, true],
+  ['missing guidance departure', 35_000, false],
+  ['missing ETA', 35_000, false],
+])(
+  'only skips the tunnel pressure timer with corroboration (%s)',
+  (scenario, lastTickMs, expectedStop) => {
+    const primary = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/stop-forest.json'
+      ),
+      'trees',
+      [[[0.2]]]
+    );
+    const barometer = new BarometerWindow();
+    const trial = new ImuStopTrial();
+    trial.guidanceLeg = {
+      distanceM: null,
+      getDepartureSensorMs: () => {
+        if (scenario === 'missing guidance departure') return null;
+        if (scenario === 'before the corrected arrival window') return 5500;
+        return 2000;
+      },
+      etaSeconds:
+        scenario === 'missing ETA'
+          ? null
+          : scenario === 'before the arrival window'
+            ? 60
+            : 50,
+    };
+    const shortWindow = scenario.endsWith('short pressure window');
+    let decision: ReturnType<ImuStopTrial['step']> = null;
+    try {
+      for (let t = 0; t <= lastTickMs; t += 100) {
+        if (
+          t % 1000 === 0 &&
+          !(scenario === 'lagged short pressure window' && t >= 34_000) &&
+          !(scenario === 'gap in short pressure window' && t === 33_000)
+        ) {
+          let pressure = 1020;
+          const waveEnd = shortWindow
+            ? scenario === 'lagged short pressure window'
+              ? 30_000
+              : 32_000
+            : 20_000;
+          if (t >= 10_000 && t < waveEnd) {
+            pressure += scenario === 'weak pressure wave' ? 0.3 : 1;
+            if (shortWindow && t % 2000 === 0) pressure += 0.2;
+          }
+          if (t === 35_000 && scenario === 'pressure still settling')
+            pressure += 0.07;
+          barometer.add(t, pressure);
+        }
+        if (scenario !== 'missing magnetic samples') {
+          trial.addField(
+            t,
+            scenario === 'changing magnetic field' && t % 200 === 0 ? 70 : 50
+          );
+        }
+        let x = t >= 1000 && t < 3500 ? 0.6 : 0;
+        if (scenario === 'braking' && t >= 33_000) x = -0.7;
+        if (
+          scenario === 'braking onset in short pressure window' &&
+          t >= 34_000
+        )
+          x = -0.9;
+        if (t === 35_000) primary.replaceValue([[[0.7]]]);
+        if (scenario === 'interrupted score in short pressure window') {
+          if (t === 35_500) primary.replaceValue([[[0.2]]]);
+          if (t === 36_000) primary.replaceValue([[[0.7]]]);
+        }
+        if (
+          scenario === 'changed departure in short pressure window' &&
+          t === 35_500
+        ) {
+          trial.guidanceLeg = {
+            ...trial.guidanceLeg,
+            getDepartureSensorMs: () => 3000,
+          };
+        }
+        decision = trial.step(
+          {
+            timeMs: t,
+            acceleration: { x, y: 0, z: 0 },
+            accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+            rotationDegPerSecond:
+              scenario === 'phone rotation' && t >= 33_000 ? 60 : 0,
+          },
+          true,
+          undefined,
+          barometer
+        );
+        if (t < lastTickMs) expect(decision?.assistedPhase).not.toBe('stop');
+      }
+      expect(decision).toMatchObject({
+        timeMs: lastTickMs,
+        guardedRestart: 'running',
+        assistedPhase: expectedStop ? 'stop' : 'running',
+      });
+      expect(decision?.pressureReleaseConfirmed).toBe(
+        expectedStop ? true : undefined
+      );
+    } finally {
+      primary.restore();
+    }
+  }
+);
+
 test('does not confirm tunnel barometer stop while sustained horizontal acceleration is active', () => {
   const primary = jest.replaceProperty(
     jest.requireActual<{ trees: number[][][] }>(
@@ -1665,3 +1976,125 @@ test('resets tunnel barometer stability timer on motion gap and requires continu
     primary.restore();
   }
 });
+
+test.each([
+  ['settled rebound', true],
+  ['independent release vote', true],
+  ['weak braking vote', false],
+  ['alternating vibration', false],
+  ['short brake', false],
+  ['missing ETA', false],
+  ['known distance', false],
+  ['newer departure', false],
+  ['before arrival window', false],
+  ['stale rebound', false],
+  ['turned phone with attitude', false],
+  ['turned phone without attitude', false],
+  ['slow phone turn without attitude', false],
+  ['interrupted phone turn without attitude', false],
+  ['observed magnetic field', false],
+] as const)(
+  'checks the motion-only braking sequence (%s)',
+  (scenario, expected) => {
+    const primary = jest.replaceProperty(
+      jest.requireActual('../../assets/imu/stop-forest.json'),
+      'trees',
+      [[[0.1]]]
+    );
+    const auxiliary = jest.replaceProperty(
+      jest.requireActual('../../assets/imu/brake-release-forest.json'),
+      'trees',
+      [[[0.1]]]
+    );
+    try {
+      const trial = new ImuStopTrial();
+      const departure = jest.fn(() =>
+        scenario === 'newer departure' ? 29_000 : 1000
+      );
+      trial.guidanceLeg = {
+        distanceM: scenario === 'known distance' ? 900 : null,
+        etaSeconds:
+          scenario === 'missing ETA'
+            ? null
+            : scenario === 'before arrival window'
+              ? 120
+              : 50,
+        getDepartureSensorMs: departure,
+      };
+      const releaseVote =
+        scenario === 'independent release vote' || scenario === 'short brake';
+      const releaseStart =
+        scenario === 'stale rebound'
+          ? 61_000
+          : scenario === 'slow phone turn without attitude' ||
+              scenario === 'interrupted phone turn without attitude'
+            ? 49_000
+            : 37_000;
+      let stopped = false;
+      for (let t = 0; t <= releaseStart + 12_000; t += 100) {
+        const braking =
+          scenario === 'short brake'
+            ? t >= 29_000 && t < 30_000
+            : t >= 26_000 && t < 34_000;
+        if (t === 29_000) {
+          primary.replaceValue([
+            [[releaseVote || scenario === 'weak braking vote' ? 0.55 : 0.8]],
+          ]);
+        }
+        if (t === 31_000) primary.replaceValue([[[0.1]]]);
+        if (releaseVote && t === releaseStart + 3000)
+          auxiliary.replaceValue([[[0.8]]]);
+        const turning = scenario.startsWith('turned phone');
+        const rotating = turning && t >= 34_000 && t < 36_000;
+        let x = t >= 1000 && t < 3500 ? 0.6 : 0;
+        if (braking) x = -0.9;
+        if (t >= releaseStart) {
+          const offset = t - releaseStart;
+          if (offset < 2400) x = 0.6;
+          else if (offset < 5000) x = 0.35;
+          else if (scenario === 'alternating vibration') x = t % 200 ? 1 : -1;
+        }
+        if (scenario === 'observed magnetic field') trial.addField(t, 50);
+        const observation = trial.step(
+          {
+            timeMs: t,
+            acceleration: { x, y: 0, z: 0 },
+            accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+            rotationDegPerSecond:
+              scenario === 'slow phone turn without attitude' &&
+              t >= 34_000 &&
+              t < 48_000
+                ? 10
+                : scenario === 'interrupted phone turn without attitude' &&
+                    t >= 34_000 &&
+                    t < 38_000 &&
+                    t % 1000 < 500
+                  ? 90
+                  : rotating && scenario === 'turned phone without attitude'
+                    ? 90
+                    : 0,
+            ...(scenario === 'turned phone with attitude' && {
+              rotation: {
+                alpha: Math.PI * Math.max(0, Math.min(1, (t - 34_000) / 2000)),
+                beta: 0,
+                gamma: 0,
+                timestamp: t / 1000,
+              },
+            }),
+          },
+          true
+        );
+        if (observation?.guardedRestart === 'stop') {
+          expect(observation.brakeReleaseConfirmed).toBe(true);
+          expect(t).toBeGreaterThan(releaseStart + 2000);
+          stopped = true;
+          break;
+        }
+      }
+      expect(stopped).toBe(expected);
+    } finally {
+      primary.restore();
+      auxiliary.restore();
+    }
+  }
+);

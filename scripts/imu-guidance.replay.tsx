@@ -34,7 +34,7 @@ import { createStation } from '~/utils/test/factories';
 
 let mockRoute: { stops: RouteStop[] };
 let mockNext: Map<number, Station>;
-let mockReceive: ((data: DeviceMotionMeasurement) => void) | undefined;
+const mockMotionListeners = new Set<(data: DeviceMotionMeasurement) => void>();
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
 jest.mock('~/hooks/useNextStation', () => ({
   useNextStation: (_ignorePass: boolean, origin?: Station) => {
@@ -57,13 +57,9 @@ jest.mock('~/lib/imuShadowSensor', () => ({
     getPermissionsAsync: async () => ({ granted: true }),
     isAvailableAsync: async () => true,
     setUpdateInterval: jest.fn(),
-    addListener: (listener: typeof mockReceive) => {
-      mockReceive = listener;
-      return {
-        remove: () => {
-          mockReceive = undefined;
-        },
-      };
+    addListener: (listener: (data: DeviceMotionMeasurement) => void) => {
+      mockMotionListeners.add(listener);
+      return { remove: () => mockMotionListeners.delete(listener) };
     },
   }),
 }));
@@ -232,21 +228,23 @@ async function replay(
       const timestamp = sample.timeMs / 1000;
       if (sample.rotationDegPerSecond == null || !sample.acceleration)
         throw new Error('Incomplete replay sample');
-      await act(async () =>
-        mockReceive?.({
+      await act(async () => {
+        const measurement = {
           acceleration: { ...sample.acceleration, timestamp },
           accelerationIncludingGravity: {
             ...sample.accelerationIncludingGravity,
             timestamp,
           },
+          rotation: sample.rotation,
           rotationRate: {
             alpha: sample.rotationDegPerSecond,
             beta: 0,
             gamma: 0,
             timestamp,
           },
-        } as DeviceMotionMeasurement)
-      );
+        } as DeviceMotionMeasurement;
+        for (const listener of mockMotionListeners) listener(measurement);
+      });
       const station = displayed.station;
       const currentId = station?.id ?? null;
       if (currentChanges.at(-1)?.stationId !== currentId)
@@ -436,13 +434,16 @@ it.each(
         decisions,
       })}\n`
     );
+    // A listener lost after the first station can also hide early transitions.
+    // Check that each station was actually displayed during its own dwell.
+    expect(
+      rows.filter((row) => row.duringDwell).map((row) => row.expected)
+    ).toEqual(names.slice(1));
     if (schedule === 'route') {
       if (folder === 'handoff-2026-11-28/shinjuku') {
         expect(summarizeDwells(rows).runsWithCurrentOnset).toBeLessThanOrEqual(
           1
         );
-      } else {
-        expect(rows.every((row) => row.duringDwell)).toBe(true);
       }
       return;
     }

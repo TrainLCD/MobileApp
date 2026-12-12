@@ -5,6 +5,7 @@ import type { BarometerWindow } from '~/lib/barometerWindow';
 import type { Leg } from '~/lib/imuShadow';
 import type {
   ImuStopTrial,
+  StopTrialLeg,
   StopTrialObservation,
   StopTrialPhase,
 } from '~/lib/imuStopTrial';
@@ -44,7 +45,9 @@ export const imuRecordingActiveAtom = atom(false);
 
 // Only ride guidance publishes this leg. Manual labels and the recorder's
 // display-only departure must never select the ETA used by the classifier.
-export const recordedGuidanceLegAtom = atom<Leg | undefined>(undefined);
+export const recordedGuidanceLegAtom = atom<(Leg & StopTrialLeg) | undefined>(
+  undefined
+);
 
 // The foreground recorder owns the sensor during a recording.
 // It publishes phase changes and each subsequent stop decision so ride guidance

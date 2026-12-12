@@ -4,6 +4,11 @@
 const WINDOW_MS = 15_000;
 const MAX_GAP_MS = 3_000;
 const MAX_DELIVERY_LAG_MS = 3_000;
+// Ride pressure is requested at 1 Hz. Allow jitter between readings, but
+// require the latest one within a nominal sample interval of the motion score.
+const RECENT_WINDOW_MS = 3_000;
+const RECENT_MAX_GAP_MS = 1_500;
+const RECENT_MAX_AGE_MS = 1_000;
 
 export type BarometerEvidence = {
   status: 'MISSING' | 'WARMING' | 'STALE' | 'VARIABLE' | 'STABLE';
@@ -111,5 +116,28 @@ export class BarometerWindow {
       pressureHpa: sample.pressure,
       rangeHpa: sample.rangeHpa,
     };
+  }
+
+  recentRangeHpa(timeMs: number): number | null {
+    const latestIndex = this.samples.findLastIndex((s) => s.timeMs <= timeMs);
+    const latest = this.samples[latestIndex];
+    if (!latest || timeMs - latest.timeMs > RECENT_MAX_AGE_MS) return null;
+
+    const startMs = latest.timeMs - RECENT_WINDOW_MS;
+    let min = latest.pressure;
+    let max = latest.pressure;
+    for (let i = latestIndex - 1; i >= 0; i--) {
+      const sample = this.samples[i];
+      if (this.samples[i + 1].timeMs - sample.timeMs > RECENT_MAX_GAP_MS)
+        return null;
+      // An older reading can establish coverage without entering the range.
+      if (sample.timeMs >= startMs) {
+        min = Math.min(min, sample.pressure);
+        max = Math.max(max, sample.pressure);
+      }
+      if (sample.timeMs <= startMs)
+        return latestIndex - i >= 3 ? max - min : null;
+    }
+    return null;
   }
 }
