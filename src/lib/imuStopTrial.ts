@@ -37,6 +37,18 @@ export type StopTrialLeg = Pick<Leg, 'distanceM' | 'etaSeconds'> & {
   /** Departure used by ride guidance, on the motion sensor's clock. */
   getDepartureSensorMs?: () => number | null;
 };
+
+// Guidance freezes eligibility at the stop edge. An earlier stop would also
+// prevent it from observing a later, eligible edge during the same dwell.
+function eligibleDepartureSensorMs(leg: StopTrialLeg | undefined, t: number) {
+  if (leg?.etaSeconds == null || leg.etaSeconds <= 0) return null;
+  const departureMs = leg.getDepartureSensorMs?.();
+  return departureMs != null &&
+    hasReachedImuArrivalTime(leg.etaSeconds, (t - departureMs) / 1000)
+    ? departureMs
+    : null;
+}
+
 export type StopTrialObservation = {
   timeMs: number;
   accelerationStartMs?: number;
@@ -224,6 +236,22 @@ const BRAKE_MEMORY_MS = 24_000;
 // Reject a departure candidate if gravity direction shifts by >= 10 deg.
 const MAX_DEPARTURE_TILT_COS = Math.cos((10 * Math.PI) / 180);
 
+function attitudeChange(
+  from: MotionSample['rotation'],
+  to: MotionSample['rotation']
+) {
+  if (!from || !to) return Number.POSITIVE_INFINITY;
+  let change = 0;
+  for (const axis of ['alpha', 'beta', 'gamma'] as const) {
+    const arc = Math.abs(from[axis] - to[axis]) % (2 * Math.PI);
+    change += Math.min(arc, 2 * Math.PI - arc);
+  }
+  return change;
+}
+
+const dot = (a: number[], b: number[]) =>
+  a.reduce((sum, v, i) => sum + v * b[i], 0);
+
 function meanHorizontal(frames: Frame[]) {
   const sum = [0, 0, 0];
   for (const { horizontal } of frames) {
@@ -234,12 +262,38 @@ function meanHorizontal(frames: Frame[]) {
   return sum.map((value) => value / frames.length);
 }
 
+function hasIndependentRebound(
+  braking: number[],
+  releasing: number[],
+  possibleTurn: number
+) {
+  const cosine =
+    dot(braking, releasing) /
+    (Math.hypot(...braking) * Math.hypot(...releasing));
+  const angle = Math.acos(Math.min(1, Math.max(-1, cosine)));
+  // Even if every turn was in the same direction, handling alone cannot
+  // account for the observed change of longitudinal force.
+  return angle - possibleTurn > Math.PI / 4;
+}
+
 // A brief forest peak can coincide with the release of the brakes. Corroborate
 // it only after an opposing acceleration and a diminishing forward response.
 // Without a calibrated departure or after a gap the forest keeps its own gate.
 class BrakeReleaseEvidence {
   pressureEligible = false;
   private brakeMs = Number.NEGATIVE_INFINITY;
+  private scoredBrake: {
+    startMs: number;
+    endMs: number;
+    lastScoreMs: number;
+    peakProbability: number;
+    axisAligned: boolean;
+    attitude?: MotionSample['rotation'];
+    brakeDirection: number[] | null;
+    turnRadians: number;
+    reboundMs: number | null;
+    settledSinceMs: number | null;
+  } | null = null;
   private vetoedBrake: {
     timeMs: number;
     attitude?: MotionSample['rotation'];
@@ -254,22 +308,12 @@ class BrakeReleaseEvidence {
   private releaseMs: number | null = null;
   private peak = 0;
   private highScoreMs = Number.NEGATIVE_INFINITY;
+  private highScoreSinceMs: number | null = null;
 
   constructor(
     private readonly axis: number[],
     private readonly up: number[]
   ) {}
-
-  private keptBrakeAttitude(attitude: MotionSample['rotation']) {
-    const reference = this.vetoedBrake?.attitude;
-    if (!reference || !attitude) return false;
-    let change = 0;
-    for (const axis of ['alpha', 'beta', 'gamma'] as const) {
-      const arc = Math.abs(attitude[axis] - reference[axis]) % (2 * Math.PI);
-      change += Math.min(arc, 2 * Math.PI - arc);
-    }
-    return change <= (MAX_HANDLING_ROTATION_DEG * Math.PI) / 180;
-  }
 
   private keptBrakeAxes(recent: Frame[]) {
     if (!this.vetoedBrake?.attitude || recent.length < 8) return false;
@@ -281,7 +325,8 @@ class BrakeReleaseEvidence {
       }
       return (
         rotation < MAX_HANDLING_ROTATION_DEG &&
-        this.keptBrakeAttitude(frame.attitude)
+        attitudeChange(this.vetoedBrake?.attitude, frame.attitude) <=
+          (MAX_HANDLING_ROTATION_DEG * Math.PI) / 180
       );
     });
   }
@@ -316,6 +361,192 @@ class BrakeReleaseEvidence {
     );
   }
 
+  private observeRebound(
+    recent: Frame[],
+    t: number,
+    brake: NonNullable<BrakeReleaseEvidence['scoredBrake']>
+  ) {
+    // Use one second of force for each direction within the two-second braking window.
+    const windowStart = t / 1000 - 1;
+    let turnSinceWindowStart = 0;
+    for (let i = 1; i < recent.length; i++) {
+      const { seconds, signals } = recent[i];
+      const previous = recent[i - 1].seconds;
+      const radiansPerSecond = (signals[2] * Math.PI) / 180;
+      if (seconds > brake.lastScoreMs / 1000)
+        brake.turnRadians +=
+          radiansPerSecond *
+          (seconds - Math.max(previous, brake.lastScoreMs / 1000));
+      if (seconds > windowStart)
+        turnSinceWindowStart +=
+          radiansPerSecond * (seconds - Math.max(previous, windowStart));
+    }
+    if (brake.reboundMs != null) return;
+    const directionWindow = recent.filter(
+      (frame) => frame.seconds >= windowStart
+    );
+    if (directionWindow.length < 4) return;
+    const force = meanHorizontal(directionWindow);
+    const along = dot(force, this.axis);
+    const norm = Math.hypot(...force);
+    // A force within 45 degrees of the calibrated train axis is longitudinal.
+    if (
+      Math.abs(along) < DEPARTURE_ACCEL ||
+      Math.abs(along) <= norm * Math.SQRT1_2
+    )
+      return;
+    if (along < 0) {
+      brake.brakeDirection = force;
+      brake.attitude = recent.at(-1)?.attitude;
+      brake.turnRadians = turnSinceWindowStart;
+      return;
+    }
+    if (!brake.brakeDirection || t - brake.endMs < BRAKE_WINDOW_MS) return;
+    const attitude = recent.at(-1)?.attitude;
+    const possibleTurn = brake.attitude
+      ? Math.max(brake.turnRadians, attitudeChange(brake.attitude, attitude))
+      : brake.turnRadians;
+    if (hasIndependentRebound(brake.brakeDirection, force, possibleTurn)) {
+      brake.reboundMs = t;
+      brake.attitude = attitude;
+      brake.turnRadians = 0;
+    }
+  }
+
+  private hasIndependentRelease(frames: Frame[], releasing: number[]) {
+    const brakeEnd = this.brakeMs / 1000;
+    const brakeStart = (this.brakeMs - BRAKE_WINDOW_MS) / 1000;
+    if (frames[0].seconds > brakeStart) return false;
+    const observed = frames.filter((frame) => frame.seconds >= brakeStart);
+    const braking = observed.filter((frame) => frame.seconds <= brakeEnd);
+    const reference = braking.at(-1);
+    if (!reference || reference.seconds !== brakeEnd || braking.length < 8)
+      return false;
+    // Include rotation during both two-second force averages and in between.
+    // A phone turned after braking can make the same force appear to reverse.
+    let turn = 0;
+    let attitudeExcursion = 0;
+    let previous = brakeStart;
+    for (const frame of observed) {
+      turn += (frame.signals[2] * (frame.seconds - previous) * Math.PI) / 180;
+      previous = frame.seconds;
+      if (reference.attitude)
+        attitudeExcursion = Math.max(
+          attitudeExcursion,
+          attitudeChange(reference.attitude, frame.attitude)
+        );
+    }
+    return hasIndependentRebound(
+      meanHorizontal(braking),
+      releasing,
+      Math.max(turn, attitudeExcursion)
+    );
+  }
+
+  // A stop-like score during steady braking cannot itself confirm arrival.
+  // On motion-only legs keep the vote until an independent forward rebound
+  // subsides on the same calibrated axis.
+  private confirmsScoredBrake(
+    frames: Frame[],
+    recent: Frame[],
+    t: number,
+    probability: number,
+    leg: StopTrialLeg,
+    motion: {
+      stable: boolean;
+      braking: boolean;
+      releasing: boolean;
+      along: number;
+      horizontalMean: number;
+      sustainedAccel: boolean;
+    }
+  ) {
+    const {
+      stable,
+      braking,
+      releasing,
+      along,
+      horizontalMean,
+      sustainedAccel,
+    } = motion;
+    let brake = this.scoredBrake;
+    if (
+      brake &&
+      (t - brake.lastScoreMs > MAX_SCORE_GAP_MS ||
+        t - (brake.reboundMs ?? brake.endMs) > BRAKE_MEMORY_MS)
+    ) {
+      brake = this.scoredBrake = null;
+    }
+    if (brake) this.observeRebound(recent, t, brake);
+    if (stable && sustainedAccel && along < -DEPARTURE_ACCEL) {
+      if (!brake || t - brake.endMs > MAX_SCORE_GAP_MS) {
+        brake = this.scoredBrake = {
+          startMs: t,
+          endMs: t,
+          lastScoreMs: t,
+          peakProbability: probability,
+          axisAligned: braking,
+          brakeDirection: null,
+          turnRadians: 0,
+          reboundMs: null,
+          settledSinceMs: null,
+        };
+      }
+      brake.endMs = t;
+      brake.lastScoreMs = t;
+      brake.peakProbability = Math.max(brake.peakProbability, probability);
+      brake.axisAligned ||= braking;
+      return false;
+    }
+    if (!brake) return false;
+    brake.lastScoreMs = t;
+    if (
+      !brake.axisAligned ||
+      brake.endMs - brake.startMs < BRAKE_WINDOW_MS ||
+      brake.peakProbability < 0.5 ||
+      t - brake.endMs < BRAKE_WINDOW_MS ||
+      brake.reboundMs == null
+    )
+      return false;
+
+    if (brake.settledSinceMs != null && sustainedAccel) {
+      this.scoredBrake = null;
+      return false;
+    }
+    brake.settledSinceMs =
+      stable &&
+      horizontalMean < DEPARTURE_ACCEL &&
+      mean(recent.map((row) => row.signals[0])) < SUSTAINED_ACCEL_MPS2
+        ? (brake.settledSinceMs ?? t)
+        : null;
+    const settled =
+      brake.peakProbability >= STOP_PROBABILITY &&
+      brake.settledSinceMs != null &&
+      t - brake.settledSinceMs >= BRAKE_WINDOW_MS;
+    const fadingRelease =
+      releasing &&
+      this.releaseMs != null &&
+      this.releaseMs >= brake.endMs + BRAKE_WINDOW_MS &&
+      t - this.releaseMs >= BRAKE_WINDOW_MS &&
+      this.peak >= SUSTAINED_ACCEL_MPS2 &&
+      brake.turnRadians < Math.PI / 4 &&
+      (!brake.attitude ||
+        attitudeChange(brake.attitude, recent.at(-1)?.attitude) <
+          Math.PI / 4) &&
+      along < this.peak;
+    if (
+      (!settled && !fadingRelease) ||
+      !hasSettledHorizontalAcceleration(frames, t / 1000)
+    )
+      return false;
+    const departureMs = eligibleDepartureSensorMs(leg, t);
+    return (
+      departureMs != null &&
+      departureMs <= brake.startMs &&
+      (settled || (releaseProbability(frames) ?? 0) >= 0.5)
+    );
+  }
+
   confirms(
     frames: Frame[],
     t: number,
@@ -323,14 +554,15 @@ class BrakeReleaseEvidence {
     up: number[],
     veto: boolean | null,
     overdue: boolean,
-    quietField: boolean
+    quietField: boolean,
+    sustainedAccel: boolean,
+    leg?: StopTrialLeg
   ) {
     this.pressureEligible = false;
     const recent = frames.filter(
       (frame) => frame.seconds >= (t - BRAKE_WINDOW_MS) / 1000
     );
-    const sameTilt =
-      up.reduce((sum, value, i) => sum + value * this.up[i], 0) >= 0.85;
+    const sameTilt = dot(up, this.up) >= 0.85;
     if (!sameTilt || veto) this.brakeMs = Number.NEGATIVE_INFINITY;
     const stable =
       sameTilt &&
@@ -340,7 +572,7 @@ class BrakeReleaseEvidence {
         0.9
       ) <= MAX_ROTATION_DEG_PER_SECOND;
     const average = meanHorizontal(recent);
-    const along = average.reduce((sum, v, i) => sum + v * this.axis[i], 0);
+    const along = dot(average, this.axis);
     const lateral = Math.hypot(
       ...average.map((v, i) => v - along * this.axis[i])
     );
@@ -392,6 +624,27 @@ class BrakeReleaseEvidence {
     }
     if (braking && !veto) this.brakeMs = t;
     if (
+      !sameTilt ||
+      veto != null ||
+      !leg?.getDepartureSensorMs ||
+      leg.distanceM != null ||
+      leg.etaSeconds == null ||
+      !(leg.etaSeconds > 0)
+    ) {
+      this.scoredBrake = null;
+    } else if (
+      this.confirmsScoredBrake(frames, recent, t, probability, leg, {
+        stable,
+        braking,
+        releasing,
+        along,
+        horizontalMean: Math.hypot(...average),
+        sustainedAccel,
+      })
+    ) {
+      return true;
+    }
+    if (
       this.hasSettledRelease(t, along, releasing, quietField) &&
       (probability >= 0.5 || (releaseProbability(frames) ?? 0) >= 0.5)
     )
@@ -400,13 +653,44 @@ class BrakeReleaseEvidence {
       this.releaseMs = null;
       this.peak = 0;
       this.highScoreMs = Number.NEGATIVE_INFINITY;
+      this.highScoreSinceMs = null;
       return false;
     }
     this.releaseMs ??= t;
     this.peak = Math.max(this.peak, along);
-    if (probability >= STOP_PROBABILITY) this.highScoreMs = t;
+    if (probability >= STOP_PROBABILITY) {
+      if (
+        this.highScoreSinceMs == null ||
+        t - this.highScoreMs > MAX_SCORE_GAP_MS
+      )
+        this.highScoreSinceMs = t;
+      this.highScoreMs = t;
+    } else if (probability < 0.5) {
+      this.highScoreSinceMs = null;
+    }
     if (t - this.releaseMs < BRAKE_WINDOW_MS || this.peak < DEPARTURE_ACCEL)
       return false;
+    // A strong release can suppress a full second of primary stop scores.
+    // Allow the two-second acceleration window to clear while both models
+    // still favor a stop and the calibrated forward force is diminishing.
+    if (
+      this.peak >= SUSTAINED_ACCEL_MPS2 &&
+      along < SUSTAINED_ACCEL_MPS2 &&
+      this.highScoreSinceMs != null &&
+      this.highScoreMs - this.highScoreSinceMs >= 1000 &&
+      t - this.highScoreMs <= BRAKE_WINDOW_MS &&
+      probability >= 0.5 &&
+      hasSettledHorizontalAcceleration(frames, t / 1000)
+    ) {
+      const departureMs = eligibleDepartureSensorMs(leg, t);
+      if (
+        departureMs != null &&
+        departureMs <= this.brakeMs &&
+        this.hasIndependentRelease(frames, average) &&
+        (releaseProbability(frames) ?? 0) >= 0.5
+      )
+        return true;
+    }
     // Stable pressure can corroborate a diminishing brake release at the
     // existing majority-vote floor even when there was no recent score peak.
     this.pressureEligible =
@@ -473,12 +757,7 @@ const TUNNEL_STOP_STABLE_HPA = 0.08;
 const TUNNEL_STOP_RANGE_HPA = 0.06;
 const TUNNEL_DEPARTURE_WAVE_HPA = 0.3;
 
-function assessSustainedHorizontalAcceleration(
-  frames: Frame[],
-  seconds: number
-): boolean | null {
-  const recent = frames.filter((row) => row.seconds >= seconds - 2);
-  if (recent.length < 8) return null;
+function hasCoherentHorizontalAcceleration(recent: Frame[]): boolean {
   let sx = 0;
   let sy = 0;
   let sz = 0;
@@ -495,6 +774,32 @@ function assessSustainedHorizontalAcceleration(
     vec >= SUSTAINED_ACCEL_MPS2 &&
     mag > 0 &&
     vec / mag >= SUSTAINED_ACCEL_COHERENCE
+  );
+}
+
+function assessSustainedHorizontalAcceleration(
+  frames: Frame[],
+  seconds: number
+): boolean | null {
+  const recent = frames.filter((row) => row.seconds >= seconds - 2);
+  return recent.length >= 8 ? hasCoherentHorizontalAcceleration(recent) : null;
+}
+
+function hasSettledHorizontalAcceleration(frames: Frame[], seconds: number) {
+  // A renewed acceleration can reach the current score before it dominates the
+  // two-second mean. Cover the last half-second down to the model's 4 Hz rate.
+  const current = frames.filter((row) => row.seconds >= seconds - 0.5);
+  const maxSpacingSeconds = 1 / 4;
+  return (
+    current.length >= 2 &&
+    seconds - current[0].seconds >= 0.5 - maxSpacingSeconds &&
+    current.every(
+      (row, index) =>
+        index === 0 ||
+        row.seconds - current[index - 1].seconds <= maxSpacingSeconds
+    ) &&
+    !hasCoherentHorizontalAcceleration(current) &&
+    assessSustainedHorizontalAcceleration(frames, seconds) === false
   );
 }
 
@@ -670,8 +975,9 @@ class ConfirmedStop {
     p: number | null,
     up: number[],
     veto: boolean | null,
-    leg?: Pick<Leg, 'distanceM' | 'etaSeconds'>,
-    quietField = false
+    leg?: StopTrialLeg,
+    quietField = false,
+    sustainedAccel = false
   ) {
     // Measure from the latest classified departure, including restarts after held stops.
     const overdue =
@@ -682,7 +988,17 @@ class ConfirmedStop {
     if (
       p == null ||
       this.phase !== 'running' ||
-      !this.brakeRelease?.confirms(frames, t, p, up, veto, overdue, quietField)
+      !this.brakeRelease?.confirms(
+        frames,
+        t,
+        p,
+        up,
+        veto,
+        overdue,
+        quietField,
+        sustainedAccel,
+        leg
+      )
     )
       return false;
     this.confirmStop(t);
@@ -1187,7 +1503,8 @@ export class ImuStopTrial {
       up,
       fieldVeto,
       this.guidanceLeg,
-      useMagneticGuidance && quietField
+      useMagneticGuidance && quietField,
+      sustainedAccel
     );
     for (const detector of [this.committedGuidance, this.assisted]) {
       if (!detector) continue;
@@ -1210,7 +1527,8 @@ export class ImuStopTrial {
         up,
         fieldVeto,
         this.guidanceLeg,
-        useMagneticGuidance && quietField
+        useMagneticGuidance && quietField,
+        sustainedAccel
       );
     }
     const rest = p == null ? null : restScore(this.frames);
@@ -1287,22 +1605,16 @@ export class ImuStopTrial {
         settled &&
         this.tunnelStableSinceMs != null &&
         t - this.tunnelStableSinceMs >= TUNNEL_STOP_STABLE_MS;
-      // Guidance freezes ETA eligibility at the stop edge, so accelerate
-      // confirmation only after a known departure has opened that window.
-      const etaSeconds = this.guidanceLeg?.etaSeconds;
       const departureSensorMs =
         observedTunnelWave &&
         p != null &&
         p >= STOP_PROBABILITY &&
         useMagneticGuidance &&
         quietField
-          ? this.guidanceLeg?.getDepartureSensorMs?.()
+          ? eligibleDepartureSensorMs(this.guidanceLeg, t)
           : null;
       const corroboratedStop =
         departureSensorMs != null &&
-        etaSeconds != null &&
-        etaSeconds > 0 &&
-        hasReachedImuArrivalTime(etaSeconds, (t - departureSensorMs) / 1000) &&
         (settled ||
           (pressureWindow?.recentRangeHpa(t) ?? Number.POSITIVE_INFINITY) <=
             TUNNEL_STOP_RANGE_HPA);

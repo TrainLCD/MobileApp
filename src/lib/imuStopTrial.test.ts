@@ -272,6 +272,141 @@ test.each([
 );
 
 test.each([
+  'settling release',
+  'settling release with distance',
+  'phone turns after braking with attitude',
+  'phone turns after braking without attitude',
+  'attitude changes between gyro observations',
+  'acceleration resumes briefly',
+  'gap in current observations',
+  'arrival window opens during the release',
+  'unknown guidance departure',
+  'guidance restarts after the brake',
+  'still accelerating',
+  'no preceding brake',
+  'interrupted strong scores',
+  'stop score drops before release settles',
+  'expired stop scores',
+  'weak current stop score',
+  'weak release model',
+] as const)(
+  'recovers a sustained stop score after a strong brake release (%s)',
+  (scenario) => {
+    const primary = jest.replaceProperty(
+      jest.requireActual('../../assets/imu/stop-forest.json'),
+      'trees',
+      [[[0.2]]]
+    );
+    const auxiliary = jest.replaceProperty(
+      jest.requireActual('../../assets/imu/brake-release-forest.json'),
+      'trees',
+      [[[scenario === 'weak release model' ? 0.49 : 0.51]]]
+    );
+    try {
+      const phoneTurns =
+        scenario === 'phone turns after braking with attitude' ||
+        scenario === 'phone turns after braking without attitude' ||
+        scenario === 'attitude changes between gyro observations';
+      const trial = new ImuStopTrial();
+      trial.guidanceLeg = {
+        distanceM:
+          phoneTurns ||
+          scenario === 'settling release with distance' ||
+          scenario === 'guidance restarts after the brake'
+            ? 600
+            : null,
+        etaSeconds: scenario === 'guidance restarts after the brake' ? 10 : 60,
+        getDepartureSensorMs() {
+          if (scenario === 'unknown guidance departure') return null;
+          if (scenario === 'guidance restarts after the brake') return 35000;
+          if (scenario === 'arrival window opens during the release')
+            return 9500;
+          return 900;
+        },
+      };
+      const expectLater =
+        scenario === 'acceleration resumes briefly' ||
+        scenario === 'gap in current observations' ||
+        scenario === 'arrival window opens during the release';
+      const expectedMs =
+        scenario === 'settling release' ||
+        scenario === 'settling release with distance'
+          ? 45000
+          : expectLater
+            ? 45500
+            : null;
+      let confirmationMs: number | null = null;
+      for (let tick = 0; tick <= 480; tick++) {
+        if (
+          scenario === 'gap in current observations' &&
+          tick >= 447 &&
+          tick < 450
+        )
+          continue;
+        let x = 0;
+        if (tick >= 10 && tick < 35) x = 0.6;
+        if (tick >= 290 && tick < 340 && scenario !== 'no preceding brake')
+          x = -0.6;
+        if (tick >= 400) {
+          const easingAt = scenario === 'expired stop scores' ? 455 : 435;
+          x = tick < easingAt || scenario === 'still accelerating' ? 0.8 : 0.4;
+          if (
+            scenario === 'acceleration resumes briefly' &&
+            tick >= 448 &&
+            tick <= 450
+          )
+            x = 0.72;
+        }
+        if (
+          tick === 420 ||
+          (tick === 430 && scenario === 'interrupted strong scores')
+        )
+          primary.replaceValue([[[0.7]]]);
+        if (tick === 425 && scenario === 'interrupted strong scores')
+          primary.replaceValue([[[0.3]]]);
+        if (tick === (expectLater ? 441 : 431))
+          primary.replaceValue([
+            [[scenario === 'weak current stop score' ? 0.49 : 0.56]],
+          ]);
+        if (scenario === 'stop score drops before release settles') {
+          if (tick === 435) primary.replaceValue([[[0.3]]]);
+          if (tick === 440) primary.replaceValue([[[0.56]]]);
+        }
+        const turning = phoneTurns && tick >= 340 && tick < 360;
+        const observation = trial.step({
+          timeMs: tick * 100,
+          acceleration: { x, y: 0, z: 0 },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+          rotation:
+            phoneTurns &&
+            scenario !== 'phone turns after braking without attitude'
+              ? {
+                  alpha: Math.max(0, Math.min(1, (tick - 340) / 20)) * Math.PI,
+                  beta: 0,
+                  gamma: 0,
+                  timestamp: tick / 10,
+                }
+              : undefined,
+          rotationDegPerSecond:
+            turning && scenario !== 'attitude changes between gyro observations'
+              ? 90
+              : 0,
+        });
+        if (observation?.brakeReleaseConfirmed)
+          confirmationMs = observation.timeMs;
+        if (expectedMs == null || tick * 100 < expectedMs) {
+          expect(observation?.guardedRestart).not.toBe('stop');
+        }
+      }
+      expect(confirmationMs).toBe(expectedMs);
+    } finally {
+      primary.restore();
+      auxiliary.restore();
+    }
+  }
+);
+
+test.each([
   ['motion vote', true],
   ['release vote', true],
   ['no vote', false],
@@ -1841,3 +1976,125 @@ test('resets tunnel barometer stability timer on motion gap and requires continu
     primary.restore();
   }
 });
+
+test.each([
+  ['settled rebound', true],
+  ['independent release vote', true],
+  ['weak braking vote', false],
+  ['alternating vibration', false],
+  ['short brake', false],
+  ['missing ETA', false],
+  ['known distance', false],
+  ['newer departure', false],
+  ['before arrival window', false],
+  ['stale rebound', false],
+  ['turned phone with attitude', false],
+  ['turned phone without attitude', false],
+  ['slow phone turn without attitude', false],
+  ['interrupted phone turn without attitude', false],
+  ['observed magnetic field', false],
+] as const)(
+  'checks the motion-only braking sequence (%s)',
+  (scenario, expected) => {
+    const primary = jest.replaceProperty(
+      jest.requireActual('../../assets/imu/stop-forest.json'),
+      'trees',
+      [[[0.1]]]
+    );
+    const auxiliary = jest.replaceProperty(
+      jest.requireActual('../../assets/imu/brake-release-forest.json'),
+      'trees',
+      [[[0.1]]]
+    );
+    try {
+      const trial = new ImuStopTrial();
+      const departure = jest.fn(() =>
+        scenario === 'newer departure' ? 29_000 : 1000
+      );
+      trial.guidanceLeg = {
+        distanceM: scenario === 'known distance' ? 900 : null,
+        etaSeconds:
+          scenario === 'missing ETA'
+            ? null
+            : scenario === 'before arrival window'
+              ? 120
+              : 50,
+        getDepartureSensorMs: departure,
+      };
+      const releaseVote =
+        scenario === 'independent release vote' || scenario === 'short brake';
+      const releaseStart =
+        scenario === 'stale rebound'
+          ? 61_000
+          : scenario === 'slow phone turn without attitude' ||
+              scenario === 'interrupted phone turn without attitude'
+            ? 49_000
+            : 37_000;
+      let stopped = false;
+      for (let t = 0; t <= releaseStart + 12_000; t += 100) {
+        const braking =
+          scenario === 'short brake'
+            ? t >= 29_000 && t < 30_000
+            : t >= 26_000 && t < 34_000;
+        if (t === 29_000) {
+          primary.replaceValue([
+            [[releaseVote || scenario === 'weak braking vote' ? 0.55 : 0.8]],
+          ]);
+        }
+        if (t === 31_000) primary.replaceValue([[[0.1]]]);
+        if (releaseVote && t === releaseStart + 3000)
+          auxiliary.replaceValue([[[0.8]]]);
+        const turning = scenario.startsWith('turned phone');
+        const rotating = turning && t >= 34_000 && t < 36_000;
+        let x = t >= 1000 && t < 3500 ? 0.6 : 0;
+        if (braking) x = -0.9;
+        if (t >= releaseStart) {
+          const offset = t - releaseStart;
+          if (offset < 2400) x = 0.6;
+          else if (offset < 5000) x = 0.35;
+          else if (scenario === 'alternating vibration') x = t % 200 ? 1 : -1;
+        }
+        if (scenario === 'observed magnetic field') trial.addField(t, 50);
+        const observation = trial.step(
+          {
+            timeMs: t,
+            acceleration: { x, y: 0, z: 0 },
+            accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+            rotationDegPerSecond:
+              scenario === 'slow phone turn without attitude' &&
+              t >= 34_000 &&
+              t < 48_000
+                ? 10
+                : scenario === 'interrupted phone turn without attitude' &&
+                    t >= 34_000 &&
+                    t < 38_000 &&
+                    t % 1000 < 500
+                  ? 90
+                  : rotating && scenario === 'turned phone without attitude'
+                    ? 90
+                    : 0,
+            ...(scenario === 'turned phone with attitude' && {
+              rotation: {
+                alpha: Math.PI * Math.max(0, Math.min(1, (t - 34_000) / 2000)),
+                beta: 0,
+                gamma: 0,
+                timestamp: t / 1000,
+              },
+            }),
+          },
+          true
+        );
+        if (observation?.guardedRestart === 'stop') {
+          expect(observation.brakeReleaseConfirmed).toBe(true);
+          expect(t).toBeGreaterThan(releaseStart + 2000);
+          stopped = true;
+          break;
+        }
+      }
+      expect(stopped).toBe(expected);
+    } finally {
+      primary.restore();
+      auxiliary.restore();
+    }
+  }
+);
