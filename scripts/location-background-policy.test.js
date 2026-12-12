@@ -59,6 +59,17 @@ test('a sparse background batch has a finite deadline without another fix', () =
 #include <assert.h>
 #include "EXTrainLCDLocationPolicy.h"
 int main(void) {
+  // The final slow fix can be the only one before departure in power saving.
+  // Ordinary batches retain their deadlines even if speed is unavailable.
+  assert(EXTrainLCDCanScheduleBatchFlush(0, NAN));
+  assert(EXTrainLCDCanScheduleBatchFlush(0, 14.63));
+  assert(EXTrainLCDCanScheduleBatchFlush(1, 0));
+  assert(EXTrainLCDCanScheduleBatchFlush(1, 3));
+  assert(EXTrainLCDCanScheduleBatchFlush(1, 4.99));
+  assert(!EXTrainLCDCanScheduleBatchFlush(1, 5));
+  assert(!EXTrainLCDCanScheduleBatchFlush(1, 14.63));
+  assert(!EXTrainLCDCanScheduleBatchFlush(1, -1));
+  assert(!EXTrainLCDCanScheduleBatchFlush(1, NAN));
   const double intervalMs = 10000;
   // Last report at 0s, next fix at 9s, no further fix: deliver at 10s.
   double receivedAt = 9;

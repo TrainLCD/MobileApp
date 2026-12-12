@@ -2,10 +2,13 @@ import * as Notifications from 'expo-notifications';
 import getDistance from 'geolib/es/getDistance';
 import isPointWithinRadius from 'geolib/es/isPointWithinRadius';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type Station, TransportType } from '~/@types/graphql';
 import { ARRIVED_GRACE_PERIOD_MS } from '~/constants';
-import { LOCATION_TIME_INTERVAL } from '~/constants/location';
+import {
+  LOCATION_TIME_INTERVAL,
+  NEEDS_LOCATION_HEARTBEAT,
+} from '~/constants/location';
 import {
   lastUsableRecoveryFixAtom,
   resolveRecoveryPlatform,
@@ -30,8 +33,15 @@ import {
   observeStationVisitAtom,
   stationsAtom,
 } from '~/store/atoms/station';
-import { freshRailSpeed, MAX_STOP_SPEED_MPS } from '~/utils/railStopSpeed';
-import navigationState from '../store/atoms/navigation';
+import {
+  freshRailSpeed,
+  MAX_STOP_SPEED_MPS,
+  MIN_RAIL_MOVING_SPEED_MPS,
+  railSpeedValidUntil,
+} from '~/utils/railStopSpeed';
+import navigationState, {
+  autoModeEnabledAtom,
+} from '../store/atoms/navigation';
 import notifyState from '../store/atoms/notify';
 import stationState from '../store/atoms/station';
 import { isJapanese, translate } from '../translation';
@@ -133,6 +143,7 @@ export const useRefreshStation = (): void => {
   );
   const effectiveApproachingThreshold = approachingThreshold + accuracyBonus;
 
+  const [expiredSpeedFix, setExpiredSpeedFix] = useState<typeof location>(null);
   const arrival = useMemo(() => {
     if (holdingProgress) return false;
     if (latitude == null || longitude == null || !nearestStation) {
@@ -174,7 +185,10 @@ export const useRefreshStation = (): void => {
         TransportType.Rail &&
       !getIsPass(nearestStation, location?.timestamp)
     ) {
-      const speed = freshRailSpeed(location, Date.now());
+      const speed =
+        location === expiredSpeedFix
+          ? null
+          : freshRailSpeed(location, Date.now());
       // A stationary or speedless fix just outside the radius can still overlap
       // the confirmed IMU arrival. Do not carry that visit to a distant fix.
       const overlapsStoppedVisit =
@@ -206,8 +220,18 @@ export const useRefreshStation = (): void => {
           arrived &&
           visit?.source === 'imu' &&
           sameStop(visit.station, nearestStation));
-      if (within && !atSameStop && speed != null && speed > MAX_STOP_SPEED_MPS)
-        return false;
+      if (
+        within &&
+        !atSameStop &&
+        speed != null &&
+        speed > MAX_STOP_SPEED_MPS
+      ) {
+        // iOSでは停止までの移動が10mに満たないと次の測位が届かない。
+        // 明らかな走行中の測位は、配信が途絶えただけで到着に変えない (#7675)。
+        return NEEDS_LOCATION_HEARTBEAT && speed < MIN_RAIL_MOVING_SPEED_MPS
+          ? 'waiting-for-speed-expiry'
+          : false;
+      }
       // 地下で駅の取りこぼしを復元した区間には、復元側の測位判定を使う。
       if (
         !within &&
@@ -240,6 +264,7 @@ export const useRefreshStation = (): void => {
     return within ? { observedAtMs: Date.now() } : false;
   }, [
     location,
+    expiredSpeedFix,
     recoveryVisit,
     arrived,
     visit,
@@ -250,7 +275,36 @@ export const useRefreshStation = (): void => {
     nearestStation,
     holdingProgress,
   ]);
-  const isArrived = Boolean(arrival);
+  const waitingForSpeedExpiry = arrival === 'waiting-for-speed-expiry';
+  const isArrived = !waitingForSpeedExpiry && Boolean(arrival);
+
+  useEffect(() => {
+    if (!waitingForSpeedExpiry || !location || store.get(autoModeEnabledAtom))
+      return;
+    // 測位から10秒ちょうどまでは有効。遅延配信でも受信時刻から待ち直さない。
+    const expiresAt = Math.floor(railSpeedValidUntil(location)) + 1;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = () => {
+      const now = Date.now();
+      if (now < location.timestamp) return;
+      const remaining = expiresAt - now;
+      if (remaining > 0) {
+        timer = setTimeout(check, remaining);
+        return;
+      }
+      const correction = store.get(manualStationCorrectionAtom);
+      if (
+        store.get(locationAtom) !== location ||
+        store.get(autoModeEnabledAtom) ||
+        (correction?.location === location &&
+          correction.stations === store.get(stationsAtom))
+      )
+        return;
+      setExpiredSpeedFix(location);
+    };
+    check();
+    return () => clearTimeout(timer);
+  }, [waitingForSpeedExpiry, location, store]);
 
   const isApproaching = useMemo((): boolean => {
     if (

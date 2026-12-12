@@ -1,8 +1,12 @@
 import type { LocationObject } from 'expo-location';
 import { LOCATION_TIME_INTERVAL } from '~/constants/location';
 
-// 停車駅での停止を認める速度。運行パターンの停車観測とも共有する。
+// 運行パターンの停車観測と共有する。中間の速度だけでは停止も走行も確定しない。
 export const MAX_STOP_SPEED_MPS = 1.5;
+export const MIN_RAIL_MOVING_SPEED_MPS = 5;
+
+export const railSpeedValidUntil = (fix: LocationObject) =>
+  fix.timestamp + LOCATION_TIME_INTERVAL;
 
 export const freshRailSpeed = (
   fix: LocationObject | null | undefined,
@@ -16,7 +20,7 @@ export const freshRailSpeed = (
     speed < 0 ||
     !Number.isFinite(fix.timestamp) ||
     now < fix.timestamp ||
-    now - fix.timestamp > LOCATION_TIME_INTERVAL
+    now > railSpeedValidUntil(fix)
   )
     return null;
   return speed;
