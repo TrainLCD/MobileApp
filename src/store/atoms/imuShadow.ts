@@ -26,25 +26,13 @@ export const imuShadowEnabledAtom = atom(
 
 export const barometerWindowAtom = atom<BarometerWindow | null>(null);
 
-export const barometerObservationAtom = atomWithLazy(
-  () => storage.getString(STORAGE_KEYS.IMU_BAROMETER_OBSERVATION) === 'true'
-);
-
+// Barometer and magnetic stop assistance are forced on whenever subway support is enabled.
 // Telemetry also opens a pressure window for users who only share observations.
 export const ridePressureAssistAtom = atom((get) =>
-  get(imuShadowEnabledAtom) && get(barometerObservationAtom)
-    ? get(barometerWindowAtom)
-    : undefined
+  get(imuShadowEnabledAtom) ? get(barometerWindowAtom) : undefined
 );
 
-export const magneticGuidancePreferenceAtom = atomWithLazy(
-  () => storage.getString(STORAGE_KEYS.IMU_MAGNETIC_GUIDANCE) === 'true'
-);
-
-export const imuMagneticGuidanceAtom = atom(
-  (get) => get(imuShadowEnabledAtom) && get(magneticGuidancePreferenceAtom),
-  (_get, set, enabled: boolean) => set(magneticGuidancePreferenceAtom, enabled)
-);
+export const imuMagneticGuidanceAtom = atom((get) => get(imuShadowEnabledAtom));
 
 // Exposed only while the recorder synchronously publishes its final phase reset.
 export const backgroundTrialHandoffAtom = atom<ImuStopTrial | null>(null);

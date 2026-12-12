@@ -13,7 +13,6 @@ import {
 } from '~/lib/androidRideMotion';
 import { BarometerWindow } from '~/lib/barometerWindow';
 import {
-  barometerObservationAtom,
   barometerWindowAtom,
   imuShadowEnabledAtom,
 } from '~/store/atoms/imuShadow';
@@ -31,8 +30,7 @@ const observeAtom = atom(
   (get) =>
     !!get(stationAtom) &&
     !get(autoModeEnabledAtom) &&
-    (get(telemetryEnabledAtom) ||
-      (get(imuShadowEnabledAtom) && get(barometerObservationAtom)))
+    (get(telemetryEnabledAtom) || get(imuShadowEnabledAtom))
 );
 
 export function FxRideBarometer({

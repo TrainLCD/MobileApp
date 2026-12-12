@@ -13,8 +13,8 @@ query Settings($sessionId: String!) {
 ```
 
 `timestamp` は端末が設定を観測した Unix 時刻（ミリ秒）です。
-`imuEnabled` と `magneticPreference` は保存設定です。
-`magneticEnabled` は両方が有効な場合だけ true になります。
+`imuEnabled` は「地下鉄対応」の保存設定です。
+磁気の個別設定は廃止して常に有効としたため、`magneticPreference` は常に true になり、`magneticEnabled` は `imuEnabled` と同じ値になります。
 
 同意後の最初の観測と再同意時には `reason: "initial"`、同意中の変更には
 `reason: "change"` が入ります。同意撤回中の設定変更は遡って送信しません。

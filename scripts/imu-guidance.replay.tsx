@@ -16,10 +16,7 @@ import type { MotionSample, RouteStop } from '~/lib/imuShadow';
 import type { Recording } from '~/lib/imuShadowRecording';
 import * as trackDistances from '~/lib/trackDistances';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
-import {
-  imuMagneticGuidanceAtom,
-  imuShadowEnabledAtom,
-} from '~/store/atoms/imuShadow';
+import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import { locationAtom } from '~/store/atoms/location';
 import { enabledLanguagesAtom } from '~/store/atoms/navigation';
 import {
@@ -185,7 +182,6 @@ async function replay(
   store.set(selectedBoundAtom, bound);
   store.set(selectedDirectionAtom, 'INBOUND');
   store.set(imuShadowEnabledAtom, true);
-  store.set(imuMagneticGuidanceAtom, false);
   let now = samples[0].observedAtMs;
   jest.spyOn(Date, 'now').mockImplementation(() => now);
   jest

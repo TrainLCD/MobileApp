@@ -6,7 +6,6 @@ import {
 } from 'react-native-dotenv';
 import {
   imuShadowEnabledAtom,
-  magneticGuidancePreferenceAtom,
   shadowRecordingActiveAtom,
 } from '~/store/atoms/imuShadow';
 import { selectedLineAtom } from '~/store/atoms/line';
@@ -50,7 +49,7 @@ export async function observeRide(
     autoMode: store.get(autoModeEnabledAtom),
     recording: store.get(shadowRecordingActiveAtom),
     imuEnabled: store.get(imuShadowEnabledAtom),
-    magneticPreference: store.get(magneticGuidancePreferenceAtom),
+    magneticPreference: true,
     ...properties,
   };
   const controller = new AbortController();

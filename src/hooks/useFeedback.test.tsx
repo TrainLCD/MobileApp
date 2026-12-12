@@ -1,7 +1,6 @@
 import { renderHook } from '@testing-library/react-native';
 import { createStore, Provider } from 'jotai';
 import type { PropsWithChildren } from 'react';
-import { imuMagneticGuidanceAtom } from '~/store/atoms/imuShadow';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
 import { useFeedback } from './useFeedback';
 
@@ -30,7 +29,6 @@ it('本番で変更した試験的機能の設定をフィードバック本文�
     .mockResolvedValue({ ok: true } as Response);
   try {
     store.set(servicePatternDetectionEnabledAtom, true);
-    store.set(imuMagneticGuidanceAtom, true);
     await result.current.sendReport({
       reportType: 'feedback',
       description: '走行中に気づいたこと',
@@ -42,7 +40,6 @@ it('本番で変更した試験的機能の設定をフィードバック本文�
       'experimentalSettings',
       'untouchableModeTitle: OFF',
       'servicePatternDetectionTitle: ON',
-      'magneticStopDetectionTitle: OFF',
       'trainMotionDetectionTitle: OFF',
       'remoteTTSOverrideTitle: auto',
     ]);
