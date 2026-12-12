@@ -3,7 +3,7 @@ import getDistance from 'geolib/es/getDistance';
 import getDistanceFromLine from 'geolib/es/getDistanceFromLine';
 import { type Station, StopCondition } from '~/@types/graphql';
 import { getIsPassFromStopCondition } from './isPass';
-import { MAX_STOP_SPEED_MPS } from './railStopSpeed';
+import { MAX_STOP_SPEED_MPS, MIN_RAIL_MOVING_SPEED_MPS } from './railStopSpeed';
 
 export type PatternStation = Pick<
   Station,
@@ -199,7 +199,7 @@ export const createServicePatternDetector = (
       return undefined;
     }
 
-    if (sample.speed >= (isBus ? 4 : 5)) {
+    if (sample.speed >= (isBus ? 4 : MIN_RAIL_MOVING_SPEED_MPS)) {
       lastMovingAt = sample.timestamp;
     }
 

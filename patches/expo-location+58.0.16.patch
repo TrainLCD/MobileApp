@@ -34,7 +34,7 @@ index 4d7ff94..1835c22 100644
  
  NS_ASSUME_NONNULL_END
 diff --git a/node_modules/expo-location/ios/TaskConsumers/EXLocationTaskConsumer.m b/node_modules/expo-location/ios/TaskConsumers/EXLocationTaskConsumer.m
-index b7132b8..a13300d 100644
+index b7132b8..46908c6 100644
 --- a/node_modules/expo-location/ios/TaskConsumers/EXLocationTaskConsumer.m
 +++ b/node_modules/expo-location/ios/TaskConsumers/EXLocationTaskConsumer.m
 @@ -2,34 +2,189 @@
@@ -239,7 +239,7 @@ index b7132b8..a13300d 100644
  
      locationManager.delegate = self;
      locationManager.allowsBackgroundLocationUpdates = YES;
-@@ -64,33 +222,389 @@
+@@ -64,33 +222,390 @@
  - (void)setOptions:(NSDictionary *)options
  {
    [EXUtilities performSynchronouslyOnMainThread:^{
@@ -316,8 +316,9 @@ index b7132b8..a13300d 100644
 +// its one-shot timer. No empty polling or foreground JS watch is started here.
 +- (void)trainLCDScheduleDeferredFlush
 +{
-+  if (!_trainLCDInBackground || _locationManager.pausesLocationUpdatesAutomatically ||
-+      _task == nil || _deferredLocations.count == 0 || _trainLCDFlushTimer != nil) {
++  if (!_trainLCDInBackground || _task == nil || _deferredLocations.count == 0 ||
++      _trainLCDFlushTimer != nil || !EXTrainLCDCanScheduleBatchFlush(
++        _locationManager.pausesLocationUpdatesAutomatically, _deferredLocations.lastObject.speed)) {
 +    return;
 +  }
 +  NSDictionary *options = _task.options;
@@ -634,7 +635,7 @@ index b7132b8..a13300d 100644
  }
  
  # pragma mark - internal
-@@ -98,9 +612,16 @@
+@@ -98,9 +613,16 @@
  - (void)reset
  {
    [EXUtilities performSynchronouslyOnMainThread:^{
@@ -651,7 +652,7 @@ index b7132b8..a13300d 100644
      self->_lastReportedLocation = nil;
      self->_deferredDistance = 0.0;
      self->_locationManager = nil;
-@@ -108,22 +629,57 @@
+@@ -108,22 +630,57 @@
    }];
  }
  
@@ -714,10 +715,10 @@ index b7132b8..a13300d 100644
  
 diff --git a/node_modules/expo-location/ios/TaskConsumers/EXTrainLCDLocationPolicy.h b/node_modules/expo-location/ios/TaskConsumers/EXTrainLCDLocationPolicy.h
 new file mode 100644
-index 0000000..2325701
+index 0000000..d6ea43f
 --- /dev/null
 +++ b/node_modules/expo-location/ios/TaskConsumers/EXTrainLCDLocationPolicy.h
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,101 @@
 +// TrainLCD: keep the configured foreground and power-saving distance filters.
 +#ifndef EX_TRAINLCD_LOCATION_POLICY_H
 +#define EX_TRAINLCD_LOCATION_POLICY_H
@@ -775,6 +776,13 @@ index 0000000..2325701
 +  return bypassDistanceFilter && inBackground && !pausesAutomatically
 +    ? noDistanceFilter
 +    : configuredDistance;
++}
++
++// In power saving, only flush an already buffered slow fix that could be
++// replaced by the departure fix. Do not request more locations. The speed
++// boundary matches MIN_RAIL_MOVING_SPEED_MPS in railStopSpeed.ts.
++static inline int EXTrainLCDCanScheduleBatchFlush(int pausesAutomatically, double speed) {
++  return !pausesAutomatically || (isfinite(speed) && speed >= 0 && speed < 5);
 +}
 +
 +// Remaining batch interval in seconds; NSTimer measures the wait independently

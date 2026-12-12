@@ -123,6 +123,12 @@ export const backgroundLocationTrackingAtom = atom(false);
 // 下流の処理が「現在位置を信用できない＝走行中」と扱えるようにする。
 export const locationAccuracyOutlierAtom = atom(false);
 
+// 新しい測位を棄却しても表示位置は据え置く。精度外れ値フラグは速度・ETAの
+// 棄却時にも解除されるため、再判定に使えなくなった位置を参照で区別する。
+export const supersededLocationAtom = atom<Location.LocationObject | null>(
+  null
+);
+
 // 直近のsetLocationが下した平滑化の判定。診断表示専用で、パイプラインの判定には使わない。
 // 地下の挙動を調べるとき、locationAtomの値だけではどちらの経路を通ったか分からず、
 // 条件を外から組み直すと判定と食い違うため、結果そのものを残す。
@@ -185,6 +191,7 @@ export const resetLocationState = () => {
   store.set(lastFilteredLocationAtom, null);
   store.set(lastRawLocationAtom, null);
   store.set(locationAccuracyOutlierAtom, false);
+  store.set(supersededLocationAtom, null);
   store.set(smoothingDecisionAtom, INITIAL_SMOOTHING_DECISION);
   store.set(lastIosFilteredLocationAtom, null);
   store.set(lastIosRawLocationAtom, null);
@@ -199,6 +206,7 @@ export const resetLocationState = () => {
 // ワープ対策フィルタによる棄却有無を記録する。handleTrackingLocationから
 // フィルタ判定の都度呼び出すこと。
 export const setLocationAccuracyOutlier = (isOutlier: boolean) => {
+  if (isOutlier) store.set(supersededLocationAtom, store.get(locationAtom));
   store.set(locationAccuracyOutlierAtom, isOutlier);
 };
 
@@ -312,6 +320,18 @@ const isImplausibleByEta = (location: Location.LocationObject): boolean => {
 // 受理した測位が反映される唯一の入口。継続測位の正常系に加え、ワンショット取得や
 // 手動選択(StationSearchModal/useInitialNearbyStation/Privacy等)もここを通る。
 export const setLocation = (
+  location: Location.LocationObject
+): LocationProcessingOutcome => {
+  const outcome = filterLocation(location);
+  if (outcome !== 'accepted') {
+    store.set(supersededLocationAtom, store.get(locationAtom));
+  } else if (store.get(supersededLocationAtom)) {
+    store.set(supersededLocationAtom, null);
+  }
+  return outcome;
+};
+
+const filterLocation = (
   location: Location.LocationObject
 ): LocationProcessingOutcome => {
   // 新しい測位を受け取った時点で「直近の測位が精度外れ値だった」状態は解消されるため、

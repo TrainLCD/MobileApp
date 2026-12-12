@@ -2,7 +2,12 @@ import type * as Location from 'expo-location';
 import { LineType, type Station } from '~/@types/graphql';
 import { store } from '..';
 import { etaAnchorAtom, etaStopsAtom } from './etaFallback';
-import { locationAtom, resetLocationState, setLocation } from './location';
+import {
+  locationAtom,
+  resetLocationState,
+  setLocation,
+  supersededLocationAtom,
+} from './location';
 import stationState from './station';
 
 // ETA補助は既定で無効(remoteConfigのフォールバックがfalse)なので、有効な場合の挙動を測る。
@@ -88,7 +93,9 @@ describe('ETAの進行量上限による棄却', () => {
 
     // まず2駅目付近の測位で基準を作る
     setLocation(makeLocation(stations[1].latitude as number, t0 + 1_000));
-    const before = store.get(locationAtom)?.coords.latitude;
+    const fix = store.get(locationAtom);
+    expect(fix).not.toBeNull();
+    const before = fix?.coords.latitude;
 
     // 10秒後、6駅目付近(=4駅先)の座標が届く
     expect(
@@ -96,6 +103,7 @@ describe('ETAの進行量上限による棄却', () => {
     ).toBe('rejectedByEta');
 
     expect(store.get(locationAtom)?.coords.latitude).toBe(before);
+    expect(store.get(supersededLocationAtom)).toBe(fix);
   });
 
   it('ETAが示す進行量の範囲内なら反映する', () => {
