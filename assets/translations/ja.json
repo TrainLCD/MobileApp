@@ -1,7 +1,4 @@
 {
-  "chooseObservedStation": "実発着を記録する駅を選ぶ",
-  "markObservedArrival": "実到着を記録",
-  "markObservedDeparture": "実発車を記録",
   "specifyStation": "駅を指定する",
   "errorTitle": "エラー",
   "failedToFetchStation": "駅情報の取得に失敗しました。",
