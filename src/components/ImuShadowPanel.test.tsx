@@ -125,36 +125,29 @@ jest.mock('~/utils/exportImuShadow', () => ({
   ),
 }));
 
-test.each([
-  ['Baseline', false],
-  ['Record IMU', true],
-] as const)(
-  '%s takes over ride guidance only when supplying motion phases',
-  async (button, suppliesPhases) => {
-    const previousState = AppState.currentState;
-    AppState.currentState = 'active';
-    const store = createStore();
-    const screen = render(
-      <Provider store={store}>
-        <ImuShadowPanel />
-      </Provider>
-    );
-    try {
-      await act(async () => fireEvent.press(screen.getByText(button)));
-      expect(screen.getByText('Finish & export')).toBeTruthy();
-      expect(store.get(shadowRecordingActiveAtom)).toBe(true);
-      expect(store.get(imuRecordingActiveAtom)).toBe(suppliesPhases);
-      await act(async () =>
-        fireEvent.press(screen.getByText('Finish & export'))
-      );
-      expect(store.get(shadowRecordingActiveAtom)).toBe(false);
-      expect(store.get(imuRecordingActiveAtom)).toBe(false);
-    } finally {
-      screen.unmount();
-      AppState.currentState = previousState;
-    }
+test('offers only IMU recording and releases guidance on finish', async () => {
+  const previousState = AppState.currentState;
+  AppState.currentState = 'active';
+  const store = createStore();
+  const screen = render(
+    <Provider store={store}>
+      <ImuShadowPanel />
+    </Provider>
+  );
+  try {
+    expect(screen.queryByText('Baseline')).toBeNull();
+    await act(async () => fireEvent.press(screen.getByText('Record IMU')));
+    expect(screen.getByText('Finish & export')).toBeTruthy();
+    expect(store.get(shadowRecordingActiveAtom)).toBe(true);
+    expect(store.get(imuRecordingActiveAtom)).toBe(true);
+    await act(async () => fireEvent.press(screen.getByText('Finish & export')));
+    expect(store.get(shadowRecordingActiveAtom)).toBe(false);
+    expect(store.get(imuRecordingActiveAtom)).toBe(false);
+  } finally {
+    screen.unmount();
+    AppState.currentState = previousState;
   }
-);
+});
 
 test('records Android motion without requesting physical activity permission', async () => {
   const os = jest.replaceProperty(Platform, 'OS', 'android');

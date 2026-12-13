@@ -533,7 +533,6 @@
   "imuAutomaticRecordingDescription": "停車駅を特定できると自動記録します。手動でも開始できます。",
   "imuSelectActualStoppedStation": "実際の停車駅を選択:",
   "imuRecordMotion": "IMU記録",
-  "imuBaseline": "比較記録",
   "imuExportJson": "JSON書き出し",
   "lineWithoutService": "%{line}内",
   "companyLine": "%{company}線",

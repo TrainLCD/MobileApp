@@ -4,7 +4,7 @@ import {
   MAX_GAP_SECONDS,
   type MotionSample,
 } from './imuShadow';
-// Keep the native dependency lazy for JS-only builds and baseline recordings.
+// Keep the native dependency lazy for JS-only builds.
 export const loadImuShadowSensor = async () =>
   (await import('expo-sensors')).DeviceMotion;
 
