@@ -874,6 +874,89 @@ function hasSettledHorizontalAcceleration(frames: Frame[], seconds: number) {
   );
 }
 
+// A vibration-only departure has no calibrated train axis. Compare the
+// oldest four seconds of the model window with two independent two-second
+// windows of fading force in the opposite direction. A change of grip must
+// not account for the reversal, even if all rotation was in one direction.
+function hasFadingRebound(frames: Frame[], seconds: number) {
+  const window = BRAKE_WINDOW_MS / 1000;
+  const oldest = seconds - BRAKE_MEMORY_MS / 1000;
+  const brake = frames.filter((row) => row.seconds < oldest + 2 * window);
+  const peak = frames.filter(
+    (row) =>
+      row.seconds >= seconds - 2 * window && row.seconds < seconds - window
+  );
+  const tail = frames.filter((row) => row.seconds >= seconds - window);
+  if (brake.length < 16 || peak.length < 8 || tail.length < 8) return false;
+
+  const initial = meanHorizontal(brake);
+  const braking = Math.hypot(...initial);
+  const rebound = meanHorizontal(peak);
+  const fading = meanHorizontal(tail);
+  const magnitude = Math.hypot(...rebound);
+  const current = Math.hypot(...fading);
+  if (
+    braking < DEPARTURE_ACCEL ||
+    magnitude >= SUSTAINED_ACCEL_MPS2 ||
+    current < DEPARTURE_ACCEL ||
+    // Require a drop of at least 15% between the two complete windows.
+    current > magnitude * 0.85 ||
+    dot(rebound, fading) < magnitude * current * SUSTAINED_ACCEL_COHERENCE
+  )
+    return false;
+
+  for (const [rows, force] of [
+    [brake, braking],
+    [peak, magnitude],
+    [tail, current],
+  ] as const) {
+    if (
+      force <
+      SUSTAINED_ACCEL_COHERENCE * mean(rows.map((row) => row.signals[0]))
+    )
+      return false;
+  }
+
+  let turn = 0;
+  let previous = oldest;
+  for (const row of frames) {
+    if (row.seconds - previous > 0.25) return false;
+    turn += Math.abs(row.signals[2]) * (row.seconds - previous);
+    previous = row.seconds;
+  }
+  // The angle must still exceed 90 degrees after subtracting phone rotation.
+  const cosine = dot(initial, rebound) / (braking * magnitude);
+  return (
+    Math.acos(Math.max(-1, Math.min(1, cosine))) >
+      ((90 + turn) * Math.PI) / 180 &&
+    hasSettledHorizontalAcceleration(frames, seconds)
+  );
+}
+
+// The magnetic field can change while a train is standing. If the net
+// horizontal force continues to decay throughout the vibration streak,
+// discard that streak rather than backdating a later departure into the dwell.
+function isDampingDuringDwell(frames: Frame[], seconds: number) {
+  const span = VIBRATION_CONFIRM_MS / 1000 / 3;
+  const forces: number[] = [];
+  for (let index = 0; index < 3; index++) {
+    const end = seconds - span * index;
+    const rows = frames.filter(
+      (row) => row.seconds > end - span && row.seconds <= end
+    );
+    if (rows.length < 4 * span) return false;
+    forces.push(Math.hypot(...meanHorizontal(rows)));
+  }
+  const [last, middle, first] = forces;
+  return (
+    first >= DEPARTURE_ACCEL / 2 &&
+    first < DEPARTURE_ACCEL &&
+    first > middle &&
+    middle > last &&
+    last < first / 2
+  );
+}
+
 function hasSustainedHorizontalAcceleration(frames: Frame[], seconds: number) {
   return assessSustainedHorizontalAcceleration(frames, seconds) === true;
 }
@@ -1232,7 +1315,8 @@ class GuidedStop extends ConfirmedStop {
     quietField: boolean,
     magneticActive = false,
     sustainedAccel = false,
-    rotationSuppressed = false
+    rotationSuppressed = false,
+    dwellFrames?: Frame[]
   ) {
     if (gapMs > MAX_GAP_SECONDS * 1000) {
       this.clearEvidence();
@@ -1291,6 +1375,15 @@ class GuidedStop extends ConfirmedStop {
       this.runningVibrationSince != null &&
       t - this.runningVibrationSince >= VIBRATION_CONFIRM_MS
     ) {
+      if (
+        this.guidancePhase === 'stop' &&
+        dwellFrames &&
+        isDampingDuringDwell(dwellFrames, t / 1000)
+      ) {
+        this.runningVibrationSince = null;
+        this.lastStableVibrationAt = null;
+        return;
+      }
       if (this.guidancePhase !== 'running') {
         this.vibrationConfirmedAt = t;
         this.vibrationRunningSince = this.runningVibrationSince;
@@ -1622,6 +1715,11 @@ export class ImuStopTrial {
     const baroEvidence = pressureWindow
       ? pressureWindow.evidence(t)
       : undefined;
+    const belowDepartureWave =
+      baroEvidence?.rangeHpa != null &&
+      (baroEvidence.status === 'STABLE' ||
+        baroEvidence.status === 'VARIABLE') &&
+      baroEvidence.rangeHpa < TUNNEL_DEPARTURE_WAVE_HPA;
     const baroTunnelRunning =
       baroEvidence?.status === 'VARIABLE' &&
       baroEvidence.rangeHpa != null &&
@@ -1706,7 +1804,13 @@ export class ImuStopTrial {
         sustainedAccel,
         detector === this.assisted
           ? assistedRotationSuppressed
-          : rotationMagneticSuppressed
+          : rotationMagneticSuppressed,
+        detector !== this.guardedRestart &&
+          useMagneticGuidance &&
+          magneticSd != null &&
+          belowDepartureWave
+          ? this.frames
+          : undefined
       );
     }
     // If the unassisted detector falsely stopped mid-tunnel during phone
@@ -1796,6 +1900,24 @@ export class ImuStopTrial {
             this.shortPressureScore = { timeMs: t, departureSensorMs };
         }
       }
+      // Keep the pressure-only timer and magnetic veto intact. A fading
+      // reversal requires a complete run window and a quiet magnetic field.
+      if (
+        !tunnelStopConfirmed &&
+        observedTunnelWave &&
+        p != null &&
+        p < 0.5 &&
+        useMagneticGuidance &&
+        quietField &&
+        belowDepartureWave &&
+        t - this.liveDetector.runStartMs >= BRAKE_MEMORY_MS &&
+        (!this.guidanceLeg ||
+          (eligibleDepartureSensorMs(this.guidanceLeg, t) ??
+            Number.POSITIVE_INFINITY) <=
+            t - BRAKE_MEMORY_MS) &&
+        hasFadingRebound(this.frames, seconds)
+      )
+        tunnelStopConfirmed = true;
       if (tunnelStopConfirmed) {
         this.tunnelPeakRangeHpa = 0;
         this.tunnelStableSinceMs = null;
