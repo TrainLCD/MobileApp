@@ -51,6 +51,7 @@ import {
 } from '~/store/atoms/location';
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
+import { lastActualLabelAtom } from '~/store/atoms/observationStation';
 import {
   arrivedAtom,
   displayArrivedAtom,
@@ -68,6 +69,7 @@ import { exportImuShadow } from '~/utils/exportImuShadow';
 import { recordStopScore } from '~/utils/imuDecisionDiagnostics';
 import { getTimetableService } from '~/utils/isPass';
 import { observeRide } from '~/utils/rideObservation';
+import { getTelemetryEventContext } from '~/utils/telemetryEvents';
 
 type Subscription = { remove(): void };
 const MAX_DURATION_MS = 30 * 60 * 1000;
@@ -844,6 +846,37 @@ export const ImuShadowPanel = () => {
     autoAttempted,
   ]);
 
+  const attachRecordedLabel = (
+    recording: Recording,
+    kind: 'actual_arrival' | 'actual_departure',
+    atMs: number
+  ) => {
+    const last = store.get(lastActualLabelAtom);
+    if (
+      !last ||
+      last.kind !== kind ||
+      !last.labelId.startsWith(`label/${atMs}-`)
+    )
+      return;
+    if (last.linked)
+      recording.telemetrySessionId = getTelemetryEventContext().sessionId;
+    const entry = {
+      id: last.labelId,
+      linked: last.linked,
+      cancelled: false,
+      kind,
+      atMs,
+      legIndex: recording.legs.length - 1,
+    };
+    recording.actualLabels ??= [];
+    recording.actualLabels.push(entry);
+    store.set(lastActualLabelAtom, {
+      ...last,
+      cancelLocal: () => {
+        entry.cancelled = true;
+      },
+    });
+  };
   const markArrival = () => {
     const recording = recordingRef.current;
     const leg = recording?.legs.at(-1)?.leg;
@@ -865,7 +898,11 @@ export const ImuShadowPanel = () => {
     observeRide(store, 'actual_arrival', atMs, {
       stationId: leg.toId,
       source: 'recorder_tap',
+      visitId: `recorder-${recording.startedAtMs}-${recording.legs.length}`,
+      stationName:
+        stations.find((station) => station.id === leg.toId)?.name ?? null,
     });
+    attachRecordedLabel(recording, 'actual_arrival', atMs);
     if (recording.mode === 'imu') store.set(resetImuSensorDepartureAtom, leg);
     arrivalMarkedAtRef.current = atMs;
     setArrivalMarked(true);
@@ -969,8 +1006,10 @@ export const ImuShadowPanel = () => {
             }
             disabled={departureMarked}
             onPress={() => {
-              const leg = recordingRef.current?.legs.at(-1);
+              const recording = recordingRef.current;
+              const leg = recording?.legs.at(-1);
               if (
+                !recording ||
                 !leg ||
                 leg.actualDepartureAtMs != null ||
                 arrivalMarkedAtRef.current != null
@@ -980,7 +1019,16 @@ export const ImuShadowPanel = () => {
               observeRide(store, 'actual_departure', leg.actualDepartureAtMs, {
                 stationId: leg.leg.fromId,
                 source: 'recorder_tap',
+                visitId: `recorder-${recording.startedAtMs}-${recording.legs.length - 1}`,
+                stationName:
+                  stations.find((station) => station.id === leg.leg.fromId)
+                    ?.name ?? null,
               });
+              attachRecordedLabel(
+                recording,
+                'actual_departure',
+                leg.actualDepartureAtMs
+              );
               setDepartureMarked(true);
             }}
           />

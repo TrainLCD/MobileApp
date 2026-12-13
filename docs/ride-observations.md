@@ -26,3 +26,7 @@ query RideObservations($session: String!, $from: DateTime!, $to: DateTime!) {
   }
 }
 ```
+
+実入力を押した後は「直前の実入力を取り消す」でその到着または発車だけを採点対象から外せます。取消も同じセッションの観測として記録されます。THQ の `rideLabels(sessionId: ...)` は有効なラベルを返し、`includeDisabled: true` を指定すると取消済みおよび停車単位の除外も確認できます。Theia の復元操作は停車の除外だけを解除します。
+
+録画の書き出しには元の実入力とセンサー試料が残ります。THQ に紐付く録画の再採点には `THQ_GRAPHQL_URL` と `THQ_OBSERVER_AUTH_TOKEN` を設定してください。接続情報のない旧形式のローカル録画は従来のラベルで評価します。

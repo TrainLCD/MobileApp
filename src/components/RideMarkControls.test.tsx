@@ -1,6 +1,9 @@
 import { act, fireEvent, render } from '@testing-library/react-native';
 import { createStore, Provider } from 'jotai';
-import { observationStationAtom } from '~/store/atoms/observationStation';
+import {
+  lastActualLabelAtom,
+  observationStationAtom,
+} from '~/store/atoms/observationStation';
 import { selectedBoundAtom, stationsAtom } from '~/store/atoms/station';
 import tuningState from '~/store/atoms/tuning';
 import { observeRide } from '~/utils/rideObservation';
@@ -60,4 +63,37 @@ test('marks both independent clock readings while guidance is open, and drops st
   } finally {
     clock.mockRestore();
   }
+});
+
+test('undo after closing the station panel cancels only the last input once', async () => {
+  jest.mocked(observeRide).mockResolvedValueOnce(true);
+  const store = createStore();
+  store.set(tuningState, (old) => ({ ...old, telemetryEnabled: true }));
+  const cancelLocal = jest.fn();
+  store.set(lastActualLabelAtom, {
+    labelId: 'label/135-2',
+    visitId: '1',
+    stationId: 7,
+    kind: 'actual_departure',
+    linked: true,
+    cancelLocal,
+  });
+  const ui = render(
+    <Provider store={store}>
+      <RideMarkControls />
+    </Provider>
+  );
+  await act(async () => {
+    fireEvent.press(
+      ui.UNSAFE_getByType(require('react-native').TouchableOpacity)
+    );
+  });
+  expect(cancelLocal).toHaveBeenCalledTimes(1);
+  expect(observeRide).toHaveBeenLastCalledWith(
+    store,
+    'cancel_actual',
+    expect.any(Number),
+    { targetLabelId: 'label/135-2' }
+  );
+  expect(store.get(lastActualLabelAtom)).toBeNull();
 });

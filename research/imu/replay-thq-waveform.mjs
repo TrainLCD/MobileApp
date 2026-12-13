@@ -1,4 +1,5 @@
 // Replay one session with the same native timestamp checks and stop detector as the app.
+import { scoringLabels } from '../../utils/imu-replay/curated-recording.cjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
@@ -79,7 +80,7 @@ export async function fetchWaveforms(endpoint, token, session, from, to) {
   }
 }
 
-export function replayWaveforms(rows, session, compiledTrial) {
+export function replayWaveforms(rows, session, compiledTrial, labels = []) {
   assert.ok(rows.length, 'No waveform batches in this session and time range.');
   const require = createRequire(resolve(compiledTrial));
   const { ImuStopTrial } = require(resolve(compiledTrial));
@@ -124,6 +125,8 @@ export function replayWaveforms(rows, session, compiledTrial) {
     let pressure = new BarometerWindow();
     let phase = 'waiting';
     const transitions = [];
+    let firstMotion = Infinity;
+    let lastMotion = -Infinity;
     const gaps = [];
     const motionGaps = [];
     let previousMs = null;
@@ -156,6 +159,8 @@ export function replayWaveforms(rows, session, compiledTrial) {
           }
           case 'motion': {
             counts.motion++;
+            firstMotion = Math.min(firstMotion, wallMs);
+            lastMotion = Math.max(lastMotion, wallMs);
             const motion = readMotionSample(data[0]);
             if (!motion) break;
             if (
@@ -192,6 +197,15 @@ export function replayWaveforms(rows, session, compiledTrial) {
       motionGaps,
       counts,
       transitions,
+      labelScores: labels.filter((row) => row.timestamp >= firstMotion && row.timestamp <= lastMotion)
+        .map(({labelId, kind, timestamp}) => {
+          const phase = kind === 'actual_arrival' ? 'stop' : 'running';
+          const hits = transitions.filter((t) => t.phase === phase)
+            .map((t) => Date.parse(t.at) - timestamp)
+            .filter((delta) => Math.abs(delta) <= 5000)
+            .sort((a,b) => Math.abs(a) - Math.abs(b));
+          return { labelId, kind, timestamp, matched: hits.length > 0, errorMs: hits[0] ?? null };
+        }),
     });
   }
   return results;
@@ -236,7 +250,7 @@ if (
       Date.parse(from),
       Date.parse(to)
     );
-    result = replayWaveforms(rows, session, compiledTrial);
+    result = replayWaveforms(rows, session, compiledTrial, await scoringLabels(THQ_GRAPHQL_URL, token, session));
   }
   console.log(JSON.stringify(result, null, 2));
 }

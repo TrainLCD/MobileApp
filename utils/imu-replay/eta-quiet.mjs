@@ -1,3 +1,4 @@
+import { curatedRecording } from './curated-recording.cjs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -132,5 +133,5 @@ if (
   if (process.argv.length !== 3)
     throw new Error('Usage: eta-quiet.mjs RECORDING.json');
   const recording = JSON.parse(await readFile(process.argv[2], 'utf8'));
-  console.log(JSON.stringify(compareQuietStops(recording), null, 2));
+  console.log(JSON.stringify(compareQuietStops(await curatedRecording(recording)), null, 2));
 }

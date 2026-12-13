@@ -1,11 +1,13 @@
 import { useAtomValue, useStore } from 'jotai';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import {
   activeObservationStationAtom,
+  lastActualLabelAtom,
   observationStationAtom,
 } from '~/store/atoms/observationStation';
 import { pictureInPictureActiveAtom } from '~/store/atoms/pictureInPicture';
+import { telemetryEnabledAtom } from '~/store/atoms/telemetry';
 import { isJapanese, translate } from '~/translation';
 import { type ActualStopMark, observeRide } from '~/utils/rideObservation';
 import Button from './Button';
@@ -40,7 +42,50 @@ export function RideMarkControls() {
     )
       store.set(observationStationAtom, null);
   }, [store, mark]);
-  if (!mark || pip) return null;
+  const last = useAtomValue(lastActualLabelAtom);
+  const [retry, setRetry] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const enabled = useAtomValue(telemetryEnabledAtom);
+  if ((!enabled && !last?.cancelLocal) || (!mark && !last) || pip) return null;
+  const undo = async () => {
+    if (sending || !last || store.get(lastActualLabelAtom) !== last) return;
+    last.cancelLocal?.();
+    if (last.linked) {
+      setSending(true);
+      try {
+        const delivered = await observeRide(
+          store,
+          'cancel_actual',
+          Date.now(),
+          { targetLabelId: last.labelId }
+        );
+        if (!delivered) {
+          setRetry(last.labelId);
+          return;
+        }
+      } finally {
+        setSending(false);
+      }
+    }
+    if (store.get(lastActualLabelAtom) !== last) return;
+    store.set(lastActualLabelAtom, null);
+    setRetry(null);
+    if (
+      mark?.arrivalMarked &&
+      store.get(activeObservationStationAtom) === mark &&
+      last.kind === 'actual_arrival' &&
+      last.stationId === mark.station.id
+    )
+      store.set(observationStationAtom, { ...mark, arrivalMarked: false });
+  };
+  const undoButton = last && (
+    <Button style={styles.action} disabled={sending} onPress={undo}>
+      {translate(
+        retry === last.labelId ? 'retryUndoActualMark' : 'undoActualMark'
+      )}
+    </Button>
+  );
+  if (!mark) return <View style={styles.panel}>{undoButton}</View>;
 
   const record = (kind: ActualStopMark) => {
     if (
@@ -49,7 +94,9 @@ export function RideMarkControls() {
     )
       return;
     observeRide(store, kind, Date.now(), {
+      ...(mark.visitId ? { visitId: mark.visitId } : {}),
       stationId: mark.station.id ?? null,
+      stationName: mark.station.name ?? null,
       lineId: mark.station.line?.id ?? null,
       source: 'station_tap',
     });
@@ -85,6 +132,7 @@ export function RideMarkControls() {
         >
           {translate('close')}
         </Button>
+        {undoButton}
       </View>
     </View>
   );

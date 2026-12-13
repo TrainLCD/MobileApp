@@ -16,7 +16,10 @@ import stationState, {
 import { observeRide } from '~/utils/rideObservation';
 import { useCurrentLine } from './useCurrentLine';
 
+let selectionSequence = 0;
+
 /** 確定済みの経路から、直通先と通過駅を含めて現在駅を補正する。 */
+
 export const useManualCurrentStation = () => {
   const stations = useAtomValue(stationsAtom);
   const bound = useAtomValue(selectedBoundAtom);
@@ -76,6 +79,7 @@ export const useManualCurrentStation = () => {
       bound,
       direction: store.get(selectedDirectionAtom),
       arrivalMarked: false,
+      visitId: `selection-${++selectionSequence}`,
     });
   };
   return { selectableStations, selectStation, chooseObservedStation };

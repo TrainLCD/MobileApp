@@ -15,6 +15,7 @@ export const observationStationAtom = atom<{
   bound: Station;
   direction: LineDirection | null;
   arrivalMarked: boolean;
+  visitId?: string;
 } | null>(null);
 
 export const activeObservationStationAtom = atom((get) => {
@@ -30,3 +31,12 @@ export const activeObservationStationAtom = atom((get) => {
     return null;
   return mark;
 });
+
+export const lastActualLabelAtom = atom<{
+  labelId: string;
+  linked: boolean;
+  cancelLocal?: () => void;
+  stationId: number | null;
+  visitId: string;
+  kind: 'actual_arrival' | 'actual_departure';
+} | null>(null);

@@ -1,3 +1,4 @@
+import { curatedRecording } from './curated-recording.cjs';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve, relative, isAbsolute } from 'node:path';
@@ -96,7 +97,9 @@ export async function runBenchmark(manifestPath, split, Estimator, estimatorHash
       if (c.shadowFile !== undefined) {
         const bytes = await readFile(datasetPath(root, c.shadowFile));
         fingerprint = hash(JSON.stringify([c.id, c.group, c.kind, c.provenance, c.legIndex, hash(bytes)]));
-        const report = evaluateShadow(Estimator, JSON.parse(bytes), c.legIndex);
+        const recording = await curatedRecording(JSON.parse(bytes));
+        if (recording.actualLabels?.some((label) => label.legIndex === c.legIndex && recording.disabledLabelIds.includes(label.id))) continue;
+        const report = evaluateShadow(Estimator, recording, c.legIndex);
         cases.push({ id: c.id, group: c.group, fingerprint, report });
         continue;
       }
@@ -111,7 +114,7 @@ export async function runBenchmark(manifestPath, split, Estimator, estimatorHash
       cases.push({ id: c.id, group: c.group, fingerprint, error: String(error.message ?? error) });
     }
   }
-  const protocol = hash(JSON.stringify(await Promise.all(['benchmark.mjs', 'replay.mjs', 'shadow.mjs'].map(async (name) => hash(await readFile(resolve(here, name)))))));
+  const protocol = hash(JSON.stringify(await Promise.all(['benchmark.mjs', 'replay.mjs', 'shadow.mjs', 'curated-recording.cjs'].map(async (name) => hash(await readFile(resolve(here, name)))))));
   return { version: 1, protocol, estimatorHash, split, kind: chosen[0].kind, cases, summary: summarize(cases) };
 }
 

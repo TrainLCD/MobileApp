@@ -110,6 +110,15 @@ export const getLocationArrivalStationId = ({
 };
 
 export type Recording = {
+  telemetrySessionId?: string;
+  actualLabels?: {
+    id: string;
+    linked: boolean;
+    cancelled?: boolean;
+    atMs: number;
+    legIndex: number;
+    kind: 'actual_arrival' | 'actual_departure';
+  }[];
   schemaVersion: 1;
   mode: Mode;
   appVersion: string | null;
@@ -189,7 +198,17 @@ export const getLegComparison = (recording: Recording, legIndex: number) => {
     (event) => event.legIndex === legIndex
   );
   const departure = events.find((event) => event.kind === 'departure');
-  const arrival = events.find((event) => event.kind === 'arrival');
+  const arrival = events.find(
+    (event) =>
+      event.kind === 'arrival' &&
+      !recording.actualLabels?.some(
+        (label) =>
+          label.cancelled &&
+          label.kind === 'actual_arrival' &&
+          label.legIndex === legIndex &&
+          label.atMs === event.atMs
+      )
+  );
   const candidates = events.filter((event) => event.kind === 'candidate');
   const expectedAtMs =
     departure && leg.etaSeconds != null

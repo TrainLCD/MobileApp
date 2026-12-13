@@ -438,7 +438,12 @@ test('retains ten seconds after a manually labelled arrival and resets the depar
       expect.anything(),
       'actual_departure',
       Date.now(),
-      { stationId: recording?.legs[0].leg.fromId, source: 'recorder_tap' }
+      {
+        stationId: recording?.legs[0].leg.fromId,
+        source: 'recorder_tap',
+        stationName: null,
+        visitId: `recorder-${recording?.startedAtMs}-0`,
+      }
     );
     act(() => jest.advanceTimersByTime(1000));
     fireEvent.press(screen.getByText('Actual next arrival'));
@@ -448,7 +453,12 @@ test('retains ten seconds after a manually labelled arrival and resets the depar
       expect.anything(),
       'actual_arrival',
       Date.now(),
-      { stationId: recording?.legs[0].leg.toId, source: 'recorder_tap' }
+      {
+        stationId: recording?.legs[0].leg.toId,
+        source: 'recorder_tap',
+        stationName: null,
+        visitId: `recorder-${recording?.startedAtMs}-1`,
+      }
     );
     act(() => jest.advanceTimersByTime(9000));
     expect(recording?.legs).toHaveLength(1);

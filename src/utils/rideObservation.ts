@@ -11,6 +11,7 @@ import {
 import { selectedLineAtom } from '~/store/atoms/line';
 import { rawLocationAtom } from '~/store/atoms/location';
 import { autoModeEnabledAtom, trainTypeAtom } from '~/store/atoms/navigation';
+import { lastActualLabelAtom } from '~/store/atoms/observationStation';
 import {
   selectedBoundAtom,
   selectedDirectionAtom,
@@ -22,7 +23,12 @@ import {
 } from './interactionTelemetry';
 
 export type ActualStopMark = 'actual_arrival' | 'actual_departure';
-type Kind = ActualStopMark | 'manual_correction' | 'display' | 'display_end';
+type Kind =
+  | ActualStopMark
+  | 'cancel_actual'
+  | 'manual_correction'
+  | 'display'
+  | 'display_end';
 let sequence = 0;
 
 // A clock reading belongs to the tap or the UI commit, even if delivery is later.
@@ -34,11 +40,40 @@ export async function observeRide(
   baseUrl = EXPERIMENTAL_TELEMETRY_ENDPOINT_URL,
   token = EXPERIMENTAL_TELEMETRY_TOKEN
 ) {
-  if (!store.get(telemetryEnabledAtom) || !baseUrl || !token) return;
+  const linked = Boolean(store.get(telemetryEnabledAtom) && baseUrl && token);
+  if (!linked && properties.source !== 'recorder_tap') return false;
+  let visitProperties = {};
   const train = store.get(trainTypeAtom);
+  const seq = ++sequence;
+  if (kind === 'actual_arrival' || kind === 'actual_departure') {
+    const previous = store.get(lastActualLabelAtom);
+    const stationId =
+      typeof properties.stationId === 'number' ? properties.stationId : null;
+    const key = `${timestamp}-${seq}`;
+    const inferredVisit =
+      kind === 'actual_departure' &&
+      previous?.kind === 'actual_arrival' &&
+      stationId !== null &&
+      previous.stationId === stationId
+        ? previous.visitId
+        : key;
+    const visitId =
+      typeof properties.visitId === 'string'
+        ? properties.visitId
+        : inferredVisit;
+    visitProperties = { visitId };
+    store.set(lastActualLabelAtom, {
+      labelId: `label/${key}`,
+      linked,
+      visitId,
+      stationId,
+      kind,
+    });
+  }
+  if (!linked) return false;
   const payload = {
     kind,
-    sequence: ++sequence,
+    sequence: seq,
     selectedLineId: store.get(selectedLineAtom)?.id ?? null,
     boundId: store.get(selectedBoundAtom)?.id ?? null,
     direction: store.get(selectedDirectionAtom),
@@ -51,6 +86,7 @@ export async function observeRide(
     imuEnabled: store.get(imuShadowEnabledAtom),
     magneticPreference: true,
     ...properties,
+    ...visitProperties,
   };
   const controller = new AbortController();
   const unsubscribe = store.sub(telemetryEnabledAtom, () => {
@@ -66,11 +102,11 @@ export async function observeRide(
       timestamp
     );
   try {
-    if (!(await send()) && !controller.signal.aborted) {
-      // An acknowledgement may have been lost. Retain the original time and sequence.
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-      if (!controller.signal.aborted) await send();
-    }
+    if (await send()) return true;
+    if (controller.signal.aborted) return false;
+    // A lost acknowledgement can be retried with the original time and sequence.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    return !controller.signal.aborted && (await send());
   } finally {
     unsubscribe();
   }
