@@ -47,7 +47,7 @@ describe('useFetchCurrentLocationOnce', () => {
     mockUseAtomValue.mockReturnValue(null);
     const pos = {
       coords: { latitude: 35.681236, longitude: 139.767125 },
-      timestamp: 1730000000000,
+      timestamp: 1730000000000.75,
     } as unknown as Location.LocationObject;
     (Location.getCurrentPositionAsync as jest.Mock).mockResolvedValue(pos);
 
@@ -62,6 +62,7 @@ describe('useFetchCurrentLocationOnce', () => {
       accuracy: Location.Accuracy.Balanced,
     });
     expect(resolved).toBe(pos);
+    expect(resolved).toHaveProperty('locationTimestampMs', 1730000000000);
     expect(result.current.loading).toBe(false);
     expect(result.current.error).toBeNull();
   });
