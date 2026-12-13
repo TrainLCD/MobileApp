@@ -38,7 +38,7 @@ export const imuMagneticGuidanceAtom = atom((get) => get(imuShadowEnabledAtom));
 // Exposed only while the recorder synchronously publishes its final phase reset.
 export const backgroundTrialHandoffAtom = atom<ImuStopTrial | null>(null);
 
-// Both baseline and IMU recordings compare guidance against raw GPS.
+// IMU recordings compare guidance against raw GPS.
 export const shadowRecordingActiveAtom = atom(false);
 
 export const imuRecordingActiveAtom = atom(false);
