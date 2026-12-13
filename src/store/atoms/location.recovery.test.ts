@@ -35,6 +35,10 @@ const fix = (
     speed: null,
   },
 });
+const trackedFix = (latitude: number, seconds: number) => ({
+  ...fix(latitude, seconds),
+  locationTimestampMs: t + seconds * 1000,
+});
 const feed = (latitude: number, seconds: number, accuracy = 30) =>
   handleTrackingLocation(fix(latitude, seconds, accuracy));
 const seed = (latitude: number) => {
@@ -111,9 +115,9 @@ describe.each(['ios', 'android'] as const)('%s underground recovery', (os) => {
         }
         expect(getLocationPipelineCounts().rejectedBySpeed).toBe(6);
         feed(35.10013, 19);
-        expect(store.get(locationAtom)).toEqual(fix(35.10013, 19));
+        expect(store.get(locationAtom)).toEqual(trackedFix(35.10013, 19));
         feed(36.1, 20);
-        expect(store.get(locationAtom)).toEqual(fix(35.10013, 19));
+        expect(store.get(locationAtom)).toEqual(trackedFix(35.10013, 19));
       });
 
       it.each([200, 201, null, Number.NaN, -1])(
@@ -142,7 +146,7 @@ describe.each(['ios', 'android'] as const)('%s underground recovery', (os) => {
           feed(36.10001, 20);
           expect(store.get(locationAtom)).toBe(before);
           feed(35.10013, 21);
-          expect(store.get(locationAtom)).toEqual(fix(35.10013, 21));
+          expect(store.get(locationAtom)).toEqual(trackedFix(35.10013, 21));
         }
       );
 
@@ -174,10 +178,14 @@ describe.each(['ios', 'android'] as const)('%s underground recovery', (os) => {
 
             now.mockReturnValue(t - 19_000);
             accept(fix(35.10014, -19));
-            expect(store.get(locationAtom)).toEqual(fix(35.10014, -19));
+            const expected = (source === 'tracking' ? trackedFix : fix)(
+              35.10014,
+              -19
+            );
+            expect(store.get(locationAtom)).toEqual(expected);
             now.mockReturnValue(t - 18_000);
             accept(fix(36.1, -18));
-            expect(store.get(locationAtom)).toEqual(fix(35.10014, -19));
+            expect(store.get(locationAtom)).toEqual(expected);
           } finally {
             now.mockRestore();
           }
@@ -192,7 +200,7 @@ describe.each(['ios', 'android'] as const)('%s underground recovery', (os) => {
           for (let i = 1; i <= 12; i++)
             feed(35.1 + i * 0.00001, 1 + i * interval);
           expect(store.get(locationAtom)).toEqual(
-            fix(35.1 + 12 * 0.00001, 1 + 12 * interval)
+            trackedFix(35.1 + 12 * 0.00001, 1 + 12 * interval)
           );
           expect(getLocationPipelineCounts().rejectedBySpeed).toBe(0);
         }
@@ -223,7 +231,7 @@ describe.each(['ios', 'android'] as const)('%s underground recovery', (os) => {
         }
         feed(35.10013, 19);
         // 異常値で候補を置き換えないため、この良好な点で即座に復帰する。
-        expect(store.get(locationAtom)).toEqual(fix(35.10013, 19));
+        expect(store.get(locationAtom)).toEqual(trackedFix(35.10013, 19));
         feed(35.10014, 20);
         // 復帰後は通常のEMAへ戻る。生座標による再同期を繰り返さない。
         expect(store.get(locationAtom)?.coords.latitude).toBe(
