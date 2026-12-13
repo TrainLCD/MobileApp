@@ -1002,7 +1002,7 @@ export const ImuShadowPanel = () => {
                   selected == null ? null : stops[selected]?.stationId
                 )}
               </Typography>
-              <View style={styles.buttons}>
+              <View style={styles.buttons} testID="imu-recording-start-actions">
                 <Action
                   text="‹"
                   disabled={starting || selectedPosition <= 0}

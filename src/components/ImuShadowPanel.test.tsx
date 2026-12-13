@@ -1,4 +1,4 @@
-import { act, fireEvent, render } from '@testing-library/react-native';
+import { act, fireEvent, render, within } from '@testing-library/react-native';
 import * as Battery from 'expo-battery';
 import type { DeviceMotionMeasurement } from 'expo-sensors';
 import { createStore, Provider } from 'jotai';
@@ -135,8 +135,13 @@ test('offers only IMU recording and releases guidance on finish', async () => {
     </Provider>
   );
   try {
-    expect(screen.queryByText('Baseline')).toBeNull();
-    await act(async () => fireEvent.press(screen.getByText('Record IMU')));
+    const actions = within(screen.getByTestId('imu-recording-start-actions'));
+    expect(actions.getAllByRole('button')).toHaveLength(3);
+    expect(actions.getByRole('button', { name: '‹' })).toBeTruthy();
+    expect(actions.getByRole('button', { name: '›' })).toBeTruthy();
+    await act(async () =>
+      fireEvent.press(actions.getByRole('button', { name: 'Record IMU' }))
+    );
     expect(screen.getByText('Finish & export')).toBeTruthy();
     expect(store.get(shadowRecordingActiveAtom)).toBe(true);
     expect(store.get(imuRecordingActiveAtom)).toBe(true);
