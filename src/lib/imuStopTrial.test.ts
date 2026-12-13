@@ -1993,6 +1993,53 @@ test.each<[string, number, boolean]>([
   }
 );
 
+test.each(['missing field', 'rotation', 'probability boundary'] as const)(
+  'retains the settled pressure wave until magnetic evidence changes (%s)',
+  (release) => {
+    const primary = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/stop-forest.json'
+      ),
+      'trees',
+      [[[0.2]]]
+    );
+    const barometer = new BarometerWindow();
+    const trial = new ImuStopTrial();
+    let stopMs: number | null = null;
+    try {
+      for (let t = 0; t <= 43_000; t += 100) {
+        if (t % 1000 === 0)
+          barometer.add(t, t >= 10_000 && t < 20_000 ? 1021 : 1020);
+        if (release !== 'missing field' || t < 41_000)
+          trial.addField(t, t % 200 === 0 ? 70 : 50);
+        if (release === 'probability boundary' && t === 41_000)
+          primary.replaceValue([[[0.5]]]);
+        const x = t >= 1000 && t < 3500 ? 0.6 : 0;
+        const decision = trial.step(
+          {
+            timeMs: t,
+            acceleration: { x, y: 0, z: 0 },
+            accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+            rotationDegPerSecond:
+              release === 'rotation' && t >= 41_000 ? 60 : 0,
+          },
+          true,
+          undefined,
+          barometer
+        );
+        if (decision?.assistedPhase === 'stop') {
+          expect(decision.pressureReleaseConfirmed).toBe(true);
+          stopMs = t;
+          break;
+        }
+      }
+      expect(stopMs).toBe(release === 'probability boundary' ? 41_100 : 41_600);
+    } finally {
+      primary.restore();
+    }
+  }
+);
+
 test('does not confirm tunnel barometer stop while sustained horizontal acceleration is active', () => {
   const primary = jest.replaceProperty(
     jest.requireActual<{ trees: number[][][] }>(
