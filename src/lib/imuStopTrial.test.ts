@@ -1033,6 +1033,115 @@ describe('stop detection after sustained running vibration', () => {
     expect(departureSensorMs).toBeLessThanOrEqual(27000);
   });
 
+  test.each([
+    'fading rebound',
+    'constant vibration after stop',
+    'no reversal',
+    'no decay',
+    'phone turn',
+    'renewed acceleration',
+    'magnetic veto',
+    'missing field',
+    'no tunnel wave',
+    'departure wave',
+    'stale pressure',
+    'early arrival',
+    'changed departure',
+    'sparse motion',
+  ])(
+    'checks a low-score tunnel stop after vibration departure: %s',
+    (scenario) => {
+      for (const model of [
+        jest.requireActual('../../assets/imu/stop-forest.json'),
+        jest.requireActual('../../assets/imu/brake-release-forest.json'),
+      ])
+        jest.replaceProperty(model, 'trees', [[[0.1]]]);
+      const trial = new ImuStopTrial();
+      const barometer = new BarometerWindow();
+      const stops: number[] = [];
+      const runs: number[] = [];
+      let phase = 'waiting';
+      for (let i = 0; i <= 920; i++) {
+        if (scenario === 'sparse motion' && (i === 650 || i === 651)) continue;
+        const t = i * 100;
+        if (i % 10 === 0 && !(scenario === 'stale pressure' && i >= 700)) {
+          let value = 1020;
+          if (i >= 450 && i < 550 && scenario !== 'no tunnel wave') value++;
+          if (i >= 550 && i % 20 === 0)
+            value += scenario === 'departure wave' ? 0.4 : 0.2;
+          barometer.add(t, value);
+        }
+        if (i < 710 || scenario !== 'missing field')
+          trial.addField(
+            t,
+            scenario === 'magnetic veto' ? 50 + 10 * (i % 2) : 50
+          );
+
+        // The initial vibration supplies no train axis. The oldest four
+        // seconds at t=75s are braking, the newest four are the rebound.
+        let x = i >= 260 ? 0.2 * (-1) ** i : 0;
+        if (i >= 510 && i < 550) x = scenario === 'no reversal' ? 0.7 : -0.7;
+        if (i >= 710) x = i < 730 || scenario === 'no decay' ? 0.48 : 0.36;
+        if (scenario === 'renewed acceleration' && i >= 745) x = 0.8;
+        if (
+          i > 750 &&
+          scenario !== 'no decay' &&
+          scenario !== 'renewed acceleration'
+        ) {
+          const residual =
+            scenario === 'constant vibration after stop'
+              ? 0
+              : 0.24 * Math.exp(-(i - 750) / 70);
+          x = residual + 0.2 * (-1) ** i;
+        }
+        if (i >= 900) x = 0.7;
+        const decision = trial.step(
+          {
+            ...sample(i),
+            acceleration: { x, y: 0, z: 0 },
+            accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+            rotationDegPerSecond:
+              scenario === 'phone turn' && i >= 600 && i < 620 ? 60 : 0,
+          },
+          true,
+          undefined,
+          barometer
+        );
+        if (!decision) continue;
+        if (decision.vibrationStartMs != null && !trial.guidanceLeg) {
+          const departure = decision.vibrationStartMs;
+          trial.guidanceLeg = {
+            distanceM: null,
+            etaSeconds: scenario === 'early arrival' ? 100 : 60,
+            getDepartureSensorMs: () =>
+              scenario === 'changed departure' ? null : departure,
+          };
+        }
+        if (phase === decision.assistedPhase) continue;
+        phase = decision.assistedPhase ?? 'waiting';
+        if (phase === 'running') runs.push(t);
+        if (phase === 'stop') {
+          stops.push(t);
+          expect(decision.guardedRestart).toBe('running');
+          trial.markArrivalApplied();
+        }
+      }
+      expect(runs[0]).toBeLessThan(51_000);
+      if (
+        scenario === 'fading rebound' ||
+        scenario === 'constant vibration after stop'
+      ) {
+        expect(stops).toHaveLength(1);
+        expect(stops[0]).toBeGreaterThanOrEqual(74_500);
+        expect(stops[0]).toBeLessThanOrEqual(75_000);
+        expect(runs).toHaveLength(2);
+        if (scenario === 'fading rebound')
+          expect(runs[1]).toBeGreaterThanOrEqual(90_000);
+        else expect(runs[1]).toBeLessThan(90_000);
+      } else expect(stops).toEqual([]);
+    }
+  );
+
   test('arms the post-stop restart guard after a vibration-only stop', () => {
     const primary = jest.replaceProperty(
       jest.requireActual<{ trees: number[][][] }>(
