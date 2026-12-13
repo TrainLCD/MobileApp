@@ -394,6 +394,62 @@ describe('useTelemetrySender', () => {
     );
   });
 
+  test.each([1700000000123, undefined, Number.NaN, -1, 1.5])(
+    'preserves a cached measurement time or omits an invalid one (%s)',
+    async (sampleTime) => {
+      const sentAt = 1700000045123;
+      jest.setSystemTime(sentAt);
+      (useAtomValue as jest.Mock).mockReturnValue({
+        coords: { latitude: 35, longitude: 139 },
+        timestamp: 1700000000123,
+        locationTimestampMs: sampleTime,
+      });
+      renderHook(
+        () => useTelemetrySender(true, 'https://example.com', 'token'),
+        { wrapper }
+      );
+      await waitFor(() =>
+        expect(findGraphQLCall('sendLocation')).toBeDefined()
+      );
+      const input = JSON.parse(findGraphQLCall('sendLocation')[1].body)
+        .variables.input;
+      expect(input.timestamp).toBe(sentAt);
+      expect(input.coords).toEqual({
+        latitude: 35,
+        longitude: 139,
+        speed: null,
+        ...(sampleTime === 1700000000123
+          ? { locationTimestampMs: sampleTime }
+          : {}),
+      });
+    }
+  );
+
+  test('sending the same cached fix again updates only the send time', async () => {
+    const sampleTime = 1700000000123;
+    (useAtomValue as jest.Mock).mockReturnValue({
+      coords: { latitude: 35, longitude: 139 },
+      timestamp: sampleTime,
+      locationTimestampMs: sampleTime,
+    });
+    for (const delay of [45000, 90000]) {
+      jest.setSystemTime(sampleTime + delay);
+      const { unmount } = renderHook(
+        () => useTelemetrySender(true, 'https://example.com', 'token'),
+        { wrapper }
+      );
+      await waitFor(() =>
+        expect(findGraphQLCall('sendLocation')).toBeDefined()
+      );
+      const input = JSON.parse(findGraphQLCall('sendLocation')[1].body)
+        .variables.input;
+      expect(input.coords.locationTimestampMs).toBe(sampleTime);
+      expect(input.timestamp).toBe(sampleTime + delay);
+      unmount();
+      mockFetch.mockClear();
+    }
+  });
+
   test('should send location payload with null battery level when battery API returns -1', async () => {
     mockGetBatteryLevelAsync.mockResolvedValueOnce(-1);
 
