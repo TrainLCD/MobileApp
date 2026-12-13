@@ -5,7 +5,6 @@ import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import { locationAtom } from '~/store/atoms/location';
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
 import { stationForHeaderAtom } from '~/store/atoms/navigation';
-import { observationStationAtom } from '~/store/atoms/observationStation';
 import { resetFirstSpeechAtom } from '~/store/atoms/speech';
 import stationState, {
   selectedBoundAtom,
@@ -62,21 +61,5 @@ export const useManualCurrentStation = () => {
     },
     [bound, selectableStations, stations, store]
   );
-  const chooseObservedStation = (station: Station) => {
-    if (
-      !bound ||
-      store.get(selectedBoundAtom) !== bound ||
-      store.get(stationsAtom) !== stations ||
-      !selectableStations.includes(station)
-    )
-      return;
-    store.set(observationStationAtom, {
-      station,
-      stations,
-      bound,
-      direction: store.get(selectedDirectionAtom),
-      arrivalMarked: false,
-    });
-  };
-  return { selectableStations, selectStation, chooseObservedStation };
+  return { selectableStations, selectStation };
 };

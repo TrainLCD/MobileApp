@@ -1,7 +1,4 @@
 {
-  "chooseObservedStation": "Choose station for an arrival or departure mark",
-  "markObservedArrival": "Mark arrival",
-  "markObservedDeparture": "Mark departure",
   "specifyStation": "Set current station",
   "errorTitle": "Error",
   "failedToFetchStation": "Failed to get station information.",
