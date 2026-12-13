@@ -21,7 +21,7 @@ import {
   sendInteraction,
 } from './interactionTelemetry';
 
-export type ActualStopMark = 'actual_arrival' | 'actual_departure';
+type ActualStopMark = 'actual_arrival' | 'actual_departure';
 type Kind = ActualStopMark | 'manual_correction' | 'display' | 'display_end';
 let sequence = 0;
 
