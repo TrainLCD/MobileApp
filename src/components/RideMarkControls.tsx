@@ -50,7 +50,7 @@ export function RideMarkControls() {
   const undo = async () => {
     if (sending || !last || store.get(lastActualLabelAtom) !== last) return;
     last.cancelLocal?.();
-    if (last.linked) {
+    if (last.linked && enabled) {
       setSending(true);
       try {
         const delivered = await observeRide(
@@ -74,7 +74,8 @@ export function RideMarkControls() {
       mark?.arrivalMarked &&
       store.get(activeObservationStationAtom) === mark &&
       last.kind === 'actual_arrival' &&
-      last.stationId === mark.station.id
+      last.stationId === mark.station.id &&
+      last.visitId === mark.visitId
     )
       store.set(observationStationAtom, { ...mark, arrivalMarked: false });
   };
@@ -132,8 +133,8 @@ export function RideMarkControls() {
         >
           {translate('close')}
         </Button>
-        {undoButton}
       </View>
+      {undoButton}
     </View>
   );
 }
