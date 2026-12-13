@@ -818,6 +818,8 @@ const ROTATION_FIELD_CUTOFF = 20;
 // wave before confirming a barometer-assisted stop prevents false stops on
 // surface lines while catching subway stops even during phone handling.
 const TUNNEL_PRESSURE_WAVE_HPA = 0.65;
+const MAGNETIC_VETO_WINDOW_MS = 10_000;
+const MAGNETIC_VETO_MAX_GAP_MS = 600;
 const TUNNEL_STOP_STABLE_MS = 5_000;
 // Match BarometerWindow's non-hysteresis STABLE entry threshold (0.08 hPa) so
 // hysteresis drift up to 0.144 hPa cannot accumulate toward the 5 s timer,
@@ -1369,6 +1371,28 @@ export class ImuStopTrial {
   private committedGuidance: GuidedStop | null = null;
   private tunnelPeakRangeHpa = 0;
   private tunnelStableSinceMs: number | null = null;
+  private magneticScores: { timeMs: number; veto: boolean }[] = [];
+  private lastMagneticStopProbability: number | null = null;
+
+  private shouldHoldPressureStop(t: number) {
+    const scores = this.magneticScores;
+    const last = scores.at(-1);
+    return (
+      last != null &&
+      t - last.timeMs <= MAGNETIC_VETO_MAX_GAP_MS &&
+      t - scores[0].timeMs >=
+        MAGNETIC_VETO_WINDOW_MS - MAGNETIC_VETO_MAX_GAP_MS &&
+      this.lastMagneticStopProbability != null &&
+      this.lastMagneticStopProbability < 0.5 &&
+      scores.every(
+        (score, i) =>
+          score.veto &&
+          (i === 0 ||
+            score.timeMs - scores[i - 1].timeMs <= MAGNETIC_VETO_MAX_GAP_MS)
+      )
+    );
+  }
+
   private shortPressureScore: {
     timeMs: number;
     departureSensorMs: number;
@@ -1490,6 +1514,7 @@ export class ImuStopTrial {
       ![norm, rotation, a.x, a.y, a.z].every(Number.isFinite)
     ) {
       this.frames = [];
+      this.magneticScores.length = 0;
       this.tunnelStableSinceMs = null;
       this.shortPressureScore = null;
       if (this.previous) {
@@ -1509,6 +1534,7 @@ export class ImuStopTrial {
     if (gapMs > MAX_GAP_SECONDS * 1000) {
       // Restart the model window without resetting the confirmed travel phase.
       this.frames = [];
+      this.magneticScores.length = 0;
       this.tunnelStableSinceMs = null;
       this.shortPressureScore = null;
       diagnose?.({
@@ -1736,7 +1762,8 @@ export class ImuStopTrial {
       const stableLongEnough =
         settled &&
         this.tunnelStableSinceMs != null &&
-        t - this.tunnelStableSinceMs >= TUNNEL_STOP_STABLE_MS;
+        t - this.tunnelStableSinceMs >= TUNNEL_STOP_STABLE_MS &&
+        !(useMagneticGuidance && this.shouldHoldPressureStop(t));
       const departureSensorMs =
         observedTunnelWave &&
         p != null &&
@@ -1803,6 +1830,14 @@ export class ImuStopTrial {
     } else if (tunnelDepartureConfirmed) {
       this.assisted ??= new GuidedStop();
       this.assisted.syncRunning(t, tunnelDepartureStartMs ?? t);
+    }
+    // Pressure confirmation uses the preceding completed scores, including
+    // between model ticks. An unavailable field breaks the observed streak.
+    if (scoreDue) {
+      this.magneticScores.push({ timeMs: t, veto: fieldVeto === true });
+      while (this.magneticScores[0].timeMs < t - MAGNETIC_VETO_WINDOW_MS)
+        this.magneticScores.shift();
+      this.lastMagneticStopProbability = p;
     }
     const effectivePhase = this.liveDetector.guidancePhase;
     const guardedPhase = this.guardedRestart.guidancePhase;
