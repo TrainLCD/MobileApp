@@ -5,6 +5,7 @@ import {
   activeObservationStationAtom,
   lastActualLabelAtom,
   observationStationAtom,
+  pendingCancellationsAtom,
 } from '~/store/atoms/observationStation';
 import { pictureInPictureActiveAtom } from '~/store/atoms/pictureInPicture';
 import { telemetryEnabledAtom } from '~/store/atoms/telemetry';
@@ -43,33 +44,41 @@ export function RideMarkControls() {
       store.set(observationStationAtom, null);
   }, [store, mark]);
   const last = useAtomValue(lastActualLabelAtom);
-  const [retry, setRetry] = useState<string | null>(null);
+  const pending = useAtomValue(pendingCancellationsAtom);
   const [sending, setSending] = useState(false);
   const enabled = useAtomValue(telemetryEnabledAtom);
-  if ((!enabled && !last?.cancelLocal) || (!mark && !last) || pip) return null;
-  const undo = async () => {
+  useEffect(() => {
+    if (!enabled) store.set(pendingCancellationsAtom, []);
+  }, [enabled, store]);
+  const retry = enabled && pending[0];
+  if ((!enabled && !last?.cancelLocal) || (!mark && !last && !retry) || pip)
+    return null;
+
+  const sendCancellation = async (targetLabelId: string) => {
+    if (sending || !store.get(telemetryEnabledAtom)) return;
+    setSending(true);
+    try {
+      const delivered = await observeRide(store, 'cancel_actual', Date.now(), {
+        targetLabelId,
+      });
+      if (delivered) {
+        store.set(pendingCancellationsAtom, (ids) =>
+          ids.filter((id) => id !== targetLabelId)
+        );
+      } else if (store.get(telemetryEnabledAtom)) {
+        store.set(pendingCancellationsAtom, (ids) =>
+          ids.includes(targetLabelId) ? ids : [...ids, targetLabelId]
+        );
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+  const undo = () => {
     if (sending || !last || store.get(lastActualLabelAtom) !== last) return;
     last.cancelLocal?.();
-    if (last.linked && enabled) {
-      setSending(true);
-      try {
-        const delivered = await observeRide(
-          store,
-          'cancel_actual',
-          Date.now(),
-          { targetLabelId: last.labelId }
-        );
-        if (!delivered) {
-          setRetry(last.labelId);
-          return;
-        }
-      } finally {
-        setSending(false);
-      }
-    }
-    if (store.get(lastActualLabelAtom) !== last) return;
     store.set(lastActualLabelAtom, null);
-    setRetry(null);
+    if (last.linked && enabled) void sendCancellation(last.labelId);
     if (
       mark?.arrivalMarked &&
       store.get(activeObservationStationAtom) === mark &&
@@ -79,12 +88,23 @@ export function RideMarkControls() {
     )
       store.set(observationStationAtom, { ...mark, arrivalMarked: false });
   };
-  const undoButton = last && (
-    <Button style={styles.action} disabled={sending} onPress={undo}>
-      {translate(
-        retry === last.labelId ? 'retryUndoActualMark' : 'undoActualMark'
+  const undoButton = (
+    <>
+      {last && (
+        <Button style={styles.action} disabled={sending} onPress={undo}>
+          {translate('undoActualMark')}
+        </Button>
       )}
-    </Button>
+      {retry && (
+        <Button
+          style={styles.action}
+          disabled={sending}
+          onPress={() => void sendCancellation(retry)}
+        >
+          {translate('retryUndoActualMark')}
+        </Button>
+      )}
+    </>
   );
   if (!mark) return <View style={styles.panel}>{undoButton}</View>;
 

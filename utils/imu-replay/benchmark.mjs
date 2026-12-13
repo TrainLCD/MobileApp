@@ -91,6 +91,7 @@ export async function runBenchmark(manifestPath, split, Estimator, estimatorHash
     if (result.error || result.status !== 0) throw new Error('Dataset preparation failed');
   }
   const cases = [];
+  const excluded = [];
   for (const c of chosen) {
     let fingerprint = null;
     try {
@@ -98,7 +99,13 @@ export async function runBenchmark(manifestPath, split, Estimator, estimatorHash
         const bytes = await readFile(datasetPath(root, c.shadowFile));
         fingerprint = hash(JSON.stringify([c.id, c.group, c.kind, c.provenance, c.legIndex, hash(bytes)]));
         const recording = await curatedRecording(JSON.parse(bytes));
-        if (recording.actualLabels?.some((label) => label.legIndex === c.legIndex && recording.disabledLabelIds.includes(label.id))) continue;
+        const disabled = recording.actualLabels?.filter((label) =>
+          label.legIndex === c.legIndex && recording.disabledLabelIds.includes(label.id)
+        );
+        if (disabled?.length) {
+          excluded.push({ id: c.id, reason: 'disabled-label', labels: disabled.map((label) => label.id) });
+          continue;
+        }
         const report = evaluateShadow(Estimator, recording, c.legIndex);
         cases.push({ id: c.id, group: c.group, fingerprint, report });
         continue;
@@ -115,11 +122,12 @@ export async function runBenchmark(manifestPath, split, Estimator, estimatorHash
     }
   }
   const protocol = hash(JSON.stringify(await Promise.all(['benchmark.mjs', 'replay.mjs', 'shadow.mjs', 'curated-recording.cjs'].map(async (name) => hash(await readFile(resolve(here, name)))))));
-  return { version: 1, protocol, estimatorHash, split, kind: chosen[0].kind, cases, summary: summarize(cases) };
+  return { version: 1, protocol, estimatorHash, split, kind: chosen[0].kind, cases, excluded, summary: { ...summarize(cases), excluded: excluded.length, scored: cases.filter((row) => row.report).length } };
 }
 
 export function compare(before, after) {
   if (before.version !== 1 || after.version !== 1 || before.protocol !== after.protocol || before.split !== after.split || before.kind !== after.kind) throw new Error('Evaluation protocol or split differs');
+  if (JSON.stringify(before.excluded ?? []) !== JSON.stringify(after.excluded ?? [])) throw new Error('Different excluded cases');
   if (!before.cases.length || before.cases.length !== after.cases.length) throw new Error('Case count differs');
   for (const [index, a] of before.cases.entries()) {
     const b = after.cases[index];
@@ -145,7 +153,8 @@ async function main() {
     const report = await runBenchmark(a, b, ImuShadowEstimator, hash(await readFile(path)), { download: flags.includes('--download') });
     await writeFile(c, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
     console.log(JSON.stringify(report.summary, null, 2));
-    if (report.summary.inputFailures) process.exitCode = 2;
+    if (report.summary.scored === 0) console.error('No scoreable cases');
+    if (report.summary.inputFailures || report.summary.scored === 0) process.exitCode = 2;
   } else if (command === 'compare' && a && b && c) {
     const result = compare(JSON.parse(await readFile(a, 'utf8')), JSON.parse(await readFile(b, 'utf8')));
     await writeFile(c, JSON.stringify(result, null, 2) + '\n', { flag: 'wx' });

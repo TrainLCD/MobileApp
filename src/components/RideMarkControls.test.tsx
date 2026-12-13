@@ -3,6 +3,7 @@ import { createStore, Provider } from 'jotai';
 import {
   lastActualLabelAtom,
   observationStationAtom,
+  pendingCancellationsAtom,
 } from '~/store/atoms/observationStation';
 import { selectedBoundAtom, stationsAtom } from '~/store/atoms/station';
 import tuningState from '~/store/atoms/tuning';
@@ -96,4 +97,49 @@ test('undo after closing the station panel cancels only the last input once', as
     { targetLabelId: 'label/135-2' }
   );
   expect(store.get(lastActualLabelAtom)).toBeNull();
+});
+
+test('a failed cancellation can be retried after a new departure is recorded', async () => {
+  const store = createStore();
+  store.set(tuningState, (old) => ({ ...old, telemetryEnabled: true }));
+  const arrival = {
+    labelId: 'label/123-1',
+    visitId: 'first',
+    stationId: 1,
+    kind: 'actual_arrival' as const,
+    linked: true,
+  };
+  const departure = {
+    ...arrival,
+    kind: 'actual_departure' as const,
+    labelId: 'label/456-2',
+  };
+  store.set(lastActualLabelAtom, arrival);
+  jest
+    .mocked(observeRide)
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(true);
+  const ui = render(
+    <Provider store={store}>
+      <RideMarkControls />
+    </Provider>
+  );
+  const buttons = () =>
+    ui.UNSAFE_getAllByType(require('react-native').TouchableOpacity);
+  await act(async () => {
+    fireEvent.press(buttons()[0]);
+  });
+  expect(store.get(pendingCancellationsAtom)).toEqual([arrival.labelId]);
+  act(() => store.set(lastActualLabelAtom, departure));
+  await act(async () => {
+    fireEvent.press(buttons()[1]);
+  });
+  expect(observeRide).toHaveBeenLastCalledWith(
+    store,
+    'cancel_actual',
+    expect.any(Number),
+    { targetLabelId: arrival.labelId }
+  );
+  expect(store.get(lastActualLabelAtom)).toBe(departure);
+  expect(store.get(pendingCancellationsAtom)).toEqual([]);
 });

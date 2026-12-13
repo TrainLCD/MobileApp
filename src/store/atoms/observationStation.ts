@@ -40,3 +40,5 @@ export const lastActualLabelAtom = atom<{
   visitId: string;
   kind: 'actual_arrival' | 'actual_departure';
 } | null>(null);
+
+export const pendingCancellationsAtom = atom<string[]>([]);
