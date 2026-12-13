@@ -2,11 +2,12 @@ import type { LocationObject } from 'expo-location';
 import getDistance from 'geolib/es/getDistance';
 import { atom, type ExtractAtomValue } from 'jotai';
 import type { Station } from '~/@types/graphql';
+import type { AppLocation } from '~/utils/osLocation';
 import { sameStop } from '~/utils/stationVisits';
 import type { manualStationCorrectionAtom } from './manualStationCorrection';
 
 // Shared by the location pipeline and station transitions without importing the pipeline.
-export const locationAtom = atom<LocationObject | null>(null);
+export const locationAtom = atom<AppLocation | null>(null);
 
 // GPS can pick a passing line-specific alias at a shared station. Only use
 // the served platform while the observation still covers that platform.

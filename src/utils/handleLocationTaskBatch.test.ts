@@ -54,6 +54,7 @@ afterEach(() => {
 it('preserves the batch tail policy and records excluded samples separately from filter rejections', () => {
   handleLocationTaskBatch([fix(1000), fix(2000)]);
   expect(store.get(locationAtom)?.timestamp).toBe(2000);
+  expect(store.get(locationAtom)?.locationTimestampMs).toBe(2000);
   expect(getLocationDeliveryDiagnostics().recent.map((r) => r.outcome)).toEqual(
     ['not-selected', 'accepted']
   );

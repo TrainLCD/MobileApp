@@ -64,6 +64,7 @@ const LocationEventInput = z.object({
   stationId: z.number().nullable().optional(),
   lineId: z.number(),
   coords: z.object({
+    locationTimestampMs: z.number().int().positive().optional(),
     latitude: z.number(),
     longitude: z.number(),
     accuracy: z.number().nullable().optional(),
@@ -118,7 +119,9 @@ export const useTelemetrySender = (
   const station = useCurrentStation();
   const line = useCurrentLine();
 
-  const coords = useAtomValue(locationAtom)?.coords;
+  const location = useAtomValue(locationAtom);
+  const coords = location?.coords;
+  const sampleTime = location?.locationTimestampMs;
 
   const arrivedFromState = useAtomValue(arrivedAtom);
   const approachingFromState = useAtomValue(approachingAtom);
@@ -209,6 +212,12 @@ export const useTelemetrySender = (
       lineId: line.id,
       stationId: station?.id ?? null,
       coords: {
+        locationTimestampMs:
+          typeof sampleTime === 'number' &&
+          Number.isSafeInteger(sampleTime) &&
+          sampleTime > 0
+            ? sampleTime
+            : undefined,
         latitude: coords.latitude,
         longitude: coords.longitude,
         accuracy: coords.accuracy,
@@ -276,6 +285,7 @@ export const useTelemetrySender = (
     }
   }, [
     coords,
+    sampleTime,
     state,
     isTelemetryEnabled,
     line?.id,

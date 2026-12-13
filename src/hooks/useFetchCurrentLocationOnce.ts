@@ -3,6 +3,8 @@ import { useAtomValue } from 'jotai';
 import { useCallback, useState } from 'react';
 import { locationAtom } from '~/store/atoms/location';
 
+import { tagOsLocation } from '~/utils/osLocation';
+
 export const useFetchCurrentLocationOnce = () => {
   const lastKnownLocation = useAtomValue(locationAtom);
   const [loading, setLoading] = useState(false);
@@ -19,7 +21,7 @@ export const useFetchCurrentLocationOnce = () => {
           accuracy: Location.Accuracy.Balanced,
         });
         setLoading(false);
-        return pos;
+        return tagOsLocation(pos);
       } catch (err) {
         setLoading(false);
         setError(err as Error);
