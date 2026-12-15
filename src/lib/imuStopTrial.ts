@@ -1324,6 +1324,7 @@ class GuidedStop extends ConfirmedStop {
       this.vibrationConfirmedAt = null;
       this.vibrationRunningSince = null;
     }
+    const favorsStop = motion != null && motion >= 0.5 && !sustainedAccel;
     let guidanceFieldSettled = false;
     if (motion != null) {
       const continuous = t - this.lastScore <= MAX_SCORE_GAP_MS;
@@ -1332,7 +1333,7 @@ class GuidedStop extends ConfirmedStop {
       if (!continuous) this.clearEvidence();
       this.previousGuidanceVeto = veto === true || rotationSuppressed;
       this.lastScore = t;
-      if (motion >= 0.5 && !sustainedAccel) this.recentPeak = t;
+      if (favorsStop) this.recentPeak = t;
       const directVibrating =
         rest != null &&
         (rest <= 0.2 || (veto === true && motion < 0.5 && rest < 0.5));
@@ -1378,7 +1379,9 @@ class GuidedStop extends ConfirmedStop {
       if (
         this.guidancePhase === 'stop' &&
         dwellFrames &&
-        isDampingDuringDwell(dwellFrames, t / 1000)
+        // A vibration restart backdates departure by the entire streak.
+        // Discard it if the stop model still favors a dwell at confirmation.
+        (favorsStop || isDampingDuringDwell(dwellFrames, t / 1000))
       ) {
         this.runningVibrationSince = null;
         this.lastStableVibrationAt = null;
@@ -1462,6 +1465,7 @@ export class ImuStopTrial {
   // Guidance may have advanced to a station that the reference never detected.
   // Retain that accepted trajectory as the fallback for subsequent live legs.
   private committedGuidance: GuidedStop | null = null;
+  private pressureSeries?: symbol;
   private tunnelPeakRangeHpa = 0;
   private tunnelStableSinceMs: number | null = null;
   private magneticScores: { timeMs: number; veto: boolean }[] = [];
@@ -1497,8 +1501,8 @@ export class ImuStopTrial {
     return this.assisted ?? this.committedGuidance ?? this.guardedRestart;
   }
 
-  private resetTunnelBarometerState() {
-    this.tunnelPeakRangeHpa = 0;
+  private resetTunnelBarometerState(peakRangeHpa = 0) {
+    this.tunnelPeakRangeHpa = peakRangeHpa;
     this.tunnelStableSinceMs = null;
     this.shortPressureScore = null;
     this.baroStableWhileStopped = false;
@@ -1666,6 +1670,7 @@ export class ImuStopTrial {
     let p: number | null = null;
     let magneticSd: number | null = null;
     let stableRotation = true;
+    let strongHandling = false;
     let veto = false;
     let quietField = false;
     const scoreDue = seconds >= this.nextScoreSeconds;
@@ -1679,6 +1684,14 @@ export class ImuStopTrial {
           recent.map((row) => row.signals[2]),
           0.9
         ) <= MAX_ROTATION_DEG_PER_SECOND;
+      // Shaking can alternate direction and cancel in the acceleration
+      // vector. Compare RMS with the handling limit over the rotation window.
+      strongHandling =
+        this.assisted != null &&
+        !stableRotation &&
+        recent.length >= 8 &&
+        recent.reduce((sum, row) => sum + row.signals[0] ** 2, 0) >
+          recent.length * MAX_HORIZONTAL_ACCEL ** 2;
       const field = this.field.filter(
         (f) => f.timeMs >= t - 2000 && f.timeMs <= t
       );
@@ -1712,6 +1725,10 @@ export class ImuStopTrial {
       magneticSd != null &&
       magneticSd > ROTATION_FIELD_CUTOFF &&
       fieldVeto === false;
+    if (this.pressureSeries !== pressureWindow?.seriesId) {
+      this.resetTunnelBarometerState();
+      this.pressureSeries = pressureWindow?.seriesId;
+    }
     const baroEvidence = pressureWindow
       ? pressureWindow.evidence(t)
       : undefined;
@@ -1727,6 +1744,7 @@ export class ImuStopTrial {
         this.tunnelPeakRangeHpa >= TUNNEL_PRESSURE_WAVE_HPA);
     const assistedRotationSuppressed =
       rotationMagneticSuppressed ||
+      (strongHandling && baroEvidence?.status === 'VARIABLE') ||
       (p != null && baroTunnelRunning && !stableRotation);
     const sustainedAccel =
       p != null && hasSustainedHorizontalAcceleration(this.frames, seconds);
@@ -1841,7 +1859,14 @@ export class ImuStopTrial {
       baroEvidence.status === 'STALE' ||
       baroEvidence.status === 'WARMING'
     ) {
-      this.resetTunnelBarometerState();
+      // A motion gap can interrupt lag compensation without breaking the
+      // pressure series. Only the past wave survives, never stability time.
+      this.resetTunnelBarometerState(
+        baroEvidence?.status === 'STALE' &&
+          this.liveDetector.guidancePhase === 'running'
+          ? this.tunnelPeakRangeHpa
+          : 0
+      );
     } else if (this.liveDetector.guidancePhase === 'running') {
       this.baroStableWhileStopped = false;
       this.baroVariableSinceMs = null;

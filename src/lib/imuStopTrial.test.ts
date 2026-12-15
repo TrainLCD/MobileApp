@@ -2283,6 +2283,161 @@ test('recovers tunnel departure from barometer wave when phone rotation blocks I
   }
 });
 
+describe('pressure-assisted stops and restarts', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  test.each(['continuous', 'gap', 'invalid', 'replacement'] as const)(
+    'reuses a tunnel wave after a stale reading only on the same pressure stream (%s)',
+    (stream) => {
+      jest.replaceProperty(
+        jest.requireActual('../../assets/imu/stop-forest.json'),
+        'trees',
+        [[[0.2]]]
+      );
+      const trial = new ImuStopTrial();
+      let barometer = new BarometerWindow();
+      let stoppedAt: number | undefined;
+      // Pressure arrives 2.7 s behind motion. Two ticks share a motion
+      // clock during the gap, so the second gets no lag compensation.
+      for (let i = 0; i <= 650; i++) {
+        const t = i * 100;
+        if (i % 10 === 0 && i >= 30) {
+          const at = t - 2700;
+          if (t === 40_000) {
+            if (stream === 'invalid') barometer.add(at, Number.NaN);
+            if (stream === 'replacement') barometer = new BarometerWindow();
+          }
+          if (stream !== 'gap' || t < 40_000 || t >= 43_000)
+            barometer.add(at, t >= 10_000 && t < 20_000 ? 1021 : 1020);
+        }
+        if (i >= 379 && i < 394) continue;
+        // No motion callback observes the replacement window warming up.
+        if (stream !== 'continuous' && i >= 400 && i < 600) continue;
+        if (i === 394) expect(barometer.evidence(t).status).toBe('STALE');
+        const x = i >= 10 && i < 35 ? 0.6 : 0;
+        const observation = trial.step(
+          {
+            ...sample(i),
+            acceleration: { x, y: 0, z: 0 },
+            accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+          },
+          true,
+          undefined,
+          barometer
+        );
+        if (observation?.assistedPhase === 'stop') stoppedAt ??= t;
+      }
+      expect(stoppedAt).toBe(stream === 'continuous' ? 45_000 : undefined);
+    }
+  );
+
+  test.each([
+    ['shaking', 3, 60, true],
+    ['at handling limit', 2.5, 60, false],
+    ['stable orientation', 3, 0, false],
+    ['single jolt', 0, 60, false],
+  ] as const)(
+    'checks rotation and horizontal acceleration after a pressure restart (%s)',
+    (scenario, magnitude, rotation, suppress) => {
+      const primary = jest.replaceProperty(
+        jest.requireActual<{ trees: number[][][] }>(
+          '../../assets/imu/stop-forest.json'
+        ),
+        'trees',
+        [[[0.1]]]
+      );
+      const trial = new ImuStopTrial();
+      const barometer = new BarometerWindow();
+      let restarted = false;
+      let stoppedAt: number | undefined;
+      for (let i = 0; i <= 540; i++) {
+        const t = i * 100;
+        if (i === 250) trial.syncStopped(t);
+        if (i % 10 === 0) {
+          // Restart at 0.4 hPa, then keep the range variable but below
+          // the departure threshold once the original readings roll off.
+          const change = i < 300 ? 0 : i % 20 === 0 ? 0.4 : 0.2;
+          barometer.add(t, 1020 + change);
+        }
+        if (i === 470) primary.replaceValue([[[0.8]]]);
+        const handling = i >= 440 && i < 500;
+        const x =
+          scenario === 'single jolt' && i === 470
+            ? 5
+            : handling
+              ? magnitude * (-1) ** i
+              : 0;
+        const observation = trial.step(
+          {
+            ...sample(i),
+            acceleration: { x, y: 0, z: 0 },
+            accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+            rotationDegPerSecond: handling ? rotation : 0,
+          },
+          true,
+          undefined,
+          barometer
+        );
+        if (observation?.assistedPhase === 'running') restarted = true;
+        if (restarted && observation?.assistedPhase === 'stop') stoppedAt ??= t;
+      }
+      expect(restarted).toBe(true);
+      expect(stoppedAt).toBeDefined();
+      if (suppress) expect(stoppedAt).toBeGreaterThanOrEqual(50_000);
+      else expect(stoppedAt).toBe(48_000);
+    }
+  );
+
+  test.each([
+    [0.5, true],
+    [0.49, false],
+  ] as const)(
+    'checks the stop score at a vibration-only restart (%s)',
+    (score, held) => {
+      const primary = jest.replaceProperty(
+        jest.requireActual<{ trees: number[][][] }>(
+          '../../assets/imu/stop-forest.json'
+        ),
+        'trees',
+        [[[0.1]]]
+      );
+      jest.replaceProperty(
+        jest.requireActual('../../assets/imu/brake-release-forest.json'),
+        'trees',
+        [[[0.1]]]
+      );
+      const trial = new ImuStopTrial();
+      const barometer = new BarometerWindow();
+      let stopped = false;
+      let restart: number | undefined;
+      for (let i = 0; i <= 600; i++) {
+        const t = i * 100;
+        if (i % 10 === 0) barometer.add(t, i >= 100 && i < 200 ? 1021 : 1020);
+        trial.addField(t, 50);
+        if (i === 510) primary.replaceValue([[[score]]]);
+        const x = i >= 10 && i < 35 ? 0.6 : 0.2 * (-1) ** i;
+        const observation = trial.step(
+          {
+            ...sample(i),
+            acceleration: { x, y: 0, z: 0 },
+            accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+          },
+          true,
+          undefined,
+          barometer
+        );
+        if (!stopped && observation?.pressureReleaseConfirmed) {
+          stopped = true;
+          trial.markArrivalApplied();
+        }
+        if (stopped && observation?.assistedPhase === 'running') restart ??= t;
+      }
+      expect(stopped).toBe(true);
+      expect(restart == null).toBe(held);
+    }
+  );
+});
+
 test('resets tunnel barometer stability timer when rangeHpa drifts into the STABLE hysteresis band (> 0.08 hPa)', () => {
   const primary = jest.replaceProperty(
     jest.requireActual<{ trees: number[][][] }>(
