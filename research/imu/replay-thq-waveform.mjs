@@ -11,7 +11,7 @@ const query = `query RecordedWaveforms($session: String!, $from: DateTime!, $to:
   }
 }`;
 
-async function request(endpoint, token, query, variables) {
+export async function request(endpoint, token, query, variables) {
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: {
@@ -27,7 +27,7 @@ async function request(endpoint, token, query, variables) {
   return data;
 }
 
-function timeRange(from, to) {
+export function timeRange(from, to) {
   assert.ok(
     Number.isSafeInteger(from) && Number.isSafeInteger(to) && from < to,
     'Specify an ascending time range with a time zone.'
