@@ -56,7 +56,7 @@ Hot fix の文脈（`head` が `hotfix/` で始まる、または件名に `Hotf
 - カレントディレクトリが `git rev-parse --show-toplevel` で解決できるリポジトリ内。
 - `git` と `gh` CLI が使える（`gh` は認証済み）。破壊的な操作（`git reset --hard` / `git clean -fd` / force push）は使わない（AGENTS.md「Version Control (Git)」）。
 - `head` ブランチが origin に push 済み。未 push の場合はユーザーに push の可否を確認する（勝手に push しない）。
-- `screenshots` を使う場合のみ: `node`（このリポジトリは Node 24.x 前提）が使え、`gh` の認証トークンに当該リポジトリへの `contents:write` 権限があること。画像アップロードは `gh api` の Contents API 経由で行い、ローカルの作業ツリーや Git の状態には一切触れない。
+- `screenshots` を使う場合のみ: `node`（このリポジトリは Node 26.x 前提）が使え、`gh` の認証トークンに当該リポジトリへの `contents:write` 権限があること。画像アップロードは `gh api` の Contents API 経由で行い、ローカルの作業ツリーや Git の状態には一切触れない。
 
 ## Issueの確定（新規作成・更新とも必須）
 

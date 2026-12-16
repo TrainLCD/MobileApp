@@ -29,7 +29,7 @@ GitHub Actions run number.
 
 ## Prerequisites
 
-- A GitHub-hosted `xcode-27` runner with Node.js 24 and CocoaPods available.
+- A GitHub-hosted `xcode-27` runner with Node.js 26 and CocoaPods available.
 - An App Store Connect API key whose role permits build upload and provisioning
   management for both app identifiers.
 - Apple development and distribution certificates, each exported with its

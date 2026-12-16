@@ -101,7 +101,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26
 
       # OPENAI_API_KEY 未設定でも PR を止めないよう、警告を出して後続をスキップする。
       - name: Check OpenAI credentials

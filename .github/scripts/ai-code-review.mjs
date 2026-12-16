@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // GPT-5.6 Sol に Pull Request の差分をレビューさせ、投稿用の Markdown を組み立てる。
 // .github/workflows/ai_code_review.yml から呼ばれる前提で、追加依存を持たず
-// Node 24 標準機能（グローバル fetch / ESM）だけで完結させている。
+// Node 26 標準機能（グローバル fetch / ESM）だけで完結させている。
 
 import { realpathSync } from 'node:fs';
 import { appendFile, readFile, writeFile } from 'node:fs/promises';
