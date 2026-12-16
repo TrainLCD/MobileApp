@@ -2,7 +2,7 @@
 // TrainLCD/Issues のフィードバック issue を読み、自動修正の対象かどうかを見極め、
 // プロンプトへ渡す Markdown を書き出す。
 // .github/workflows/auto_fix_from_feedback.yml から呼ばれる前提で、追加の依存を
-// 持たず Node 24 の標準機能（ESM）だけで動くようにしている。
+// 持たず Node 26 の標準機能（ESM）だけで動くようにしている。
 //
 // このスクリプトの役割は 2 つある。
 //  1) 条件の確認: ラベルの条件を、dispatch を投げてきた側とは別にもう一度

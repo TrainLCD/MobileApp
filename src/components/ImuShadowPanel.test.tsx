@@ -410,6 +410,44 @@ test('starts automatically at a known stopped station and advances after a singl
   }
 });
 
+test('undo marks the local departure as cancelled without removing its time', async () => {
+  jest.useFakeTimers();
+  const originalState = AppState.currentState;
+  AppState.currentState = 'active';
+  const store = createStore();
+  store.set(stationAtom, { id: 1 } as Station);
+  store.set(selectedBoundAtom, { id: 3 } as Station);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  store.set(arrivedAtom, true);
+  try {
+    const screen = render(
+      <Provider store={store}>
+        <ImuShadowPanel />
+      </Provider>
+    );
+    await act(async () => {});
+    act(() => jest.advanceTimersByTime(1000));
+    jest
+      .requireMock('~/utils/rideObservation')
+      .observeRide.mockImplementationOnce(
+        jest.requireActual('~/utils/rideObservation').observeRide
+      );
+    fireEvent.press(screen.getByText('Mark departure for replay'));
+    const recording = getLastImuShadowRecording();
+    const undo = screen.getByText('Undo last actual stop mark');
+    fireEvent.press(undo);
+    expect(recording?.actualLabels).toMatchObject([
+      { kind: 'actual_departure', cancelled: true, linked: false },
+    ]);
+    expect(recording?.legs[0].actualDepartureAtMs).toBe(Date.now());
+    expect(screen.queryByText('Undo last actual stop mark')).toBeNull();
+    screen.unmount();
+  } finally {
+    AppState.currentState = originalState;
+    jest.useRealTimers();
+  }
+});
+
 test('retains ten seconds after a manually labelled arrival and resets the departure mark on the next leg', async () => {
   jest.useFakeTimers();
   const originalState = AppState.currentState;
@@ -436,7 +474,12 @@ test('retains ten seconds after a manually labelled arrival and resets the depar
       expect.anything(),
       'actual_departure',
       Date.now(),
-      { stationId: recording?.legs[0].leg.fromId, source: 'recorder_tap' }
+      {
+        stationId: recording?.legs[0].leg.fromId,
+        source: 'recorder_tap',
+        stationName: null,
+        visitId: `recorder-${recording?.startedAtMs}-0`,
+      }
     );
     act(() => jest.advanceTimersByTime(1000));
     fireEvent.press(screen.getByText('Actual next arrival'));
@@ -446,7 +489,12 @@ test('retains ten seconds after a manually labelled arrival and resets the depar
       expect.anything(),
       'actual_arrival',
       Date.now(),
-      { stationId: recording?.legs[0].leg.toId, source: 'recorder_tap' }
+      {
+        stationId: recording?.legs[0].leg.toId,
+        source: 'recorder_tap',
+        stationName: null,
+        visitId: `recorder-${recording?.startedAtMs}-1`,
+      }
     );
     act(() => jest.advanceTimersByTime(9000));
     expect(recording?.legs).toHaveLength(1);

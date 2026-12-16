@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 自動修正の結果を TrainLCD/Issues へ返すコメントの本文を組み立てる。
 // .github/workflows/auto_fix_from_feedback.yml から呼ばれる前提で、追加の依存を
-// 持たず Node 24 の標準機能（ESM）だけで動くようにしている。
+// 持たず Node 26 の標準機能（ESM）だけで動くようにしている。
 //
 // エージェントには Issues リポジトリのトークンを渡していない。そのため判断は、
 // ワークフローの一時ディレクトリに置かれた verdict.json を通して受け取る。

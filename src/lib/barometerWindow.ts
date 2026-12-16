@@ -36,8 +36,21 @@ type Sample = {
 
 export class BarometerWindow {
   private samples: Sample[] = [];
+  private series = Symbol();
   private lastClockMs: number | null = null;
   private lastSampleClockMs: number | null = null;
+
+  // The rolling window can refill during a motion gap, so a consumer
+  // may never see WARMING after pressure readings were interrupted.
+  get seriesId() {
+    return this.series;
+  }
+
+  private resetSamples() {
+    this.samples = [];
+    this.series = Symbol();
+    this.lastSampleClockMs = null;
+  }
 
   observeClock(timeMs: number) {
     if (
@@ -56,14 +69,12 @@ export class BarometerWindow {
       !Number.isFinite(pressure) ||
       pressure <= 0
     ) {
-      this.samples = [];
-      this.lastSampleClockMs = null;
+      this.resetSamples();
       return;
     }
     if (previous && timeMs <= previous.timeMs) return;
     if (previous && timeMs - previous.timeMs > MAX_GAP_MS) {
-      this.samples = [];
-      this.lastSampleClockMs = null;
+      this.resetSamples();
     }
     // Only treat a positive clock offset as hardware filter lag (e.g. iOS
     // CMAltimeter) when motion samples keep arriving between barometer ticks.

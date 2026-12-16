@@ -185,7 +185,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         if: steps.feedback.outputs.eligible == 'true'
         with:
-          node-version: 24
+          node-version: 26
           cache: "npm"
 
       # エージェントに lint / test / typecheck を走らせるので、先に依存を入れる。

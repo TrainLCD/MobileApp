@@ -1,4 +1,6 @@
 {
+  "retryUndoActualMark": "Retry sending cancellation",
+  "undoActualMark": "Undo last actual stop mark",
   "specifyStation": "Set current station",
   "errorTitle": "Error",
   "failedToFetchStation": "Failed to get station information.",

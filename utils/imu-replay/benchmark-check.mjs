@@ -96,6 +96,14 @@ test('shadow replay scores receipt time, preserves native sample time and reject
       return (await runBenchmark(path, 'train', Stub, 'stub')).cases[0];
     };
     assert.equal((await run()).report.matchedCandidateErrorSeconds, 0.1);
+    recording.actualLabels = [{id:'tap', legIndex:0,kind:'actual_arrival',atMs:20000,cancelled:true,linked:false}];
+    await writeFile(join(dir,c.shadowFile),JSON.stringify(recording));
+    const excluded = await runBenchmark(path, 'train', Stub, 'stub');
+    assert.deepEqual(excluded.excluded, [{id:c.id,reason:'disabled-label',labels:['tap']}]);
+    assert.equal(excluded.summary.scored,0);
+    assert.equal(excluded.summary.excluded,1);
+    assert.equal(excluded.summary.inputFailures,0);
+    delete recording.actualLabels;
     const originalMotion = recording.motion;
     recording.motion = originalMotion.map(row => ({...row, sample: originalMotion[0].sample}));
     assert.match((await run()).error ?? '', /coverage is incomplete/);
