@@ -1,4 +1,4 @@
-import { act, fireEvent, render } from '@testing-library/react-native';
+import { act, fireEvent, render, within } from '@testing-library/react-native';
 import * as Battery from 'expo-battery';
 import type { DeviceMotionMeasurement } from 'expo-sensors';
 import { createStore, Provider } from 'jotai';
@@ -125,36 +125,34 @@ jest.mock('~/utils/exportImuShadow', () => ({
   ),
 }));
 
-test.each([
-  ['Baseline', false],
-  ['Record IMU', true],
-] as const)(
-  '%s takes over ride guidance only when supplying motion phases',
-  async (button, suppliesPhases) => {
-    const previousState = AppState.currentState;
-    AppState.currentState = 'active';
-    const store = createStore();
-    const screen = render(
-      <Provider store={store}>
-        <ImuShadowPanel />
-      </Provider>
+test('offers only IMU recording and releases guidance on finish', async () => {
+  const previousState = AppState.currentState;
+  AppState.currentState = 'active';
+  const store = createStore();
+  const screen = render(
+    <Provider store={store}>
+      <ImuShadowPanel />
+    </Provider>
+  );
+  try {
+    const actions = within(screen.getByTestId('imu-recording-start-actions'));
+    expect(actions.getAllByRole('button')).toHaveLength(3);
+    expect(actions.getByRole('button', { name: '‹' })).toBeTruthy();
+    expect(actions.getByRole('button', { name: '›' })).toBeTruthy();
+    await act(async () =>
+      fireEvent.press(actions.getByRole('button', { name: 'Record IMU' }))
     );
-    try {
-      await act(async () => fireEvent.press(screen.getByText(button)));
-      expect(screen.getByText('Finish & export')).toBeTruthy();
-      expect(store.get(shadowRecordingActiveAtom)).toBe(true);
-      expect(store.get(imuRecordingActiveAtom)).toBe(suppliesPhases);
-      await act(async () =>
-        fireEvent.press(screen.getByText('Finish & export'))
-      );
-      expect(store.get(shadowRecordingActiveAtom)).toBe(false);
-      expect(store.get(imuRecordingActiveAtom)).toBe(false);
-    } finally {
-      screen.unmount();
-      AppState.currentState = previousState;
-    }
+    expect(screen.getByText('Finish & export')).toBeTruthy();
+    expect(store.get(shadowRecordingActiveAtom)).toBe(true);
+    expect(store.get(imuRecordingActiveAtom)).toBe(true);
+    await act(async () => fireEvent.press(screen.getByText('Finish & export')));
+    expect(store.get(shadowRecordingActiveAtom)).toBe(false);
+    expect(store.get(imuRecordingActiveAtom)).toBe(false);
+  } finally {
+    screen.unmount();
+    AppState.currentState = previousState;
   }
-);
+});
 
 test('records Android motion without requesting physical activity permission', async () => {
   const os = jest.replaceProperty(Platform, 'OS', 'android');
@@ -408,6 +406,44 @@ test('starts automatically at a known stopped station and advances after a singl
   } finally {
     AppState.currentState = originalState;
     jest.restoreAllMocks();
+    jest.useRealTimers();
+  }
+});
+
+test('undo marks the local departure as cancelled without removing its time', async () => {
+  jest.useFakeTimers();
+  const originalState = AppState.currentState;
+  AppState.currentState = 'active';
+  const store = createStore();
+  store.set(stationAtom, { id: 1 } as Station);
+  store.set(selectedBoundAtom, { id: 3 } as Station);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  store.set(arrivedAtom, true);
+  try {
+    const screen = render(
+      <Provider store={store}>
+        <ImuShadowPanel />
+      </Provider>
+    );
+    await act(async () => {});
+    act(() => jest.advanceTimersByTime(1000));
+    jest
+      .requireMock('~/utils/rideObservation')
+      .observeRide.mockImplementationOnce(
+        jest.requireActual('~/utils/rideObservation').observeRide
+      );
+    fireEvent.press(screen.getByText('Mark departure for replay'));
+    const recording = getLastImuShadowRecording();
+    const undo = screen.getByText('Undo last actual stop mark');
+    fireEvent.press(undo);
+    expect(recording?.actualLabels).toMatchObject([
+      { kind: 'actual_departure', cancelled: true, linked: false },
+    ]);
+    expect(recording?.legs[0].actualDepartureAtMs).toBe(Date.now());
+    expect(screen.queryByText('Undo last actual stop mark')).toBeNull();
+    screen.unmount();
+  } finally {
+    AppState.currentState = originalState;
     jest.useRealTimers();
   }
 });

@@ -818,6 +818,8 @@ const ROTATION_FIELD_CUTOFF = 20;
 // wave before confirming a barometer-assisted stop prevents false stops on
 // surface lines while catching subway stops even during phone handling.
 const TUNNEL_PRESSURE_WAVE_HPA = 0.65;
+const MAGNETIC_VETO_WINDOW_MS = 10_000;
+const MAGNETIC_VETO_MAX_GAP_MS = 600;
 const TUNNEL_STOP_STABLE_MS = 5_000;
 // Match BarometerWindow's non-hysteresis STABLE entry threshold (0.08 hPa) so
 // hysteresis drift up to 0.144 hPa cannot accumulate toward the 5 s timer,
@@ -869,6 +871,89 @@ function hasSettledHorizontalAcceleration(frames: Frame[], seconds: number) {
     ) &&
     !hasCoherentHorizontalAcceleration(current) &&
     assessSustainedHorizontalAcceleration(frames, seconds) === false
+  );
+}
+
+// A vibration-only departure has no calibrated train axis. Compare the
+// oldest four seconds of the model window with two independent two-second
+// windows of fading force in the opposite direction. A change of grip must
+// not account for the reversal, even if all rotation was in one direction.
+function hasFadingRebound(frames: Frame[], seconds: number) {
+  const window = BRAKE_WINDOW_MS / 1000;
+  const oldest = seconds - BRAKE_MEMORY_MS / 1000;
+  const brake = frames.filter((row) => row.seconds < oldest + 2 * window);
+  const peak = frames.filter(
+    (row) =>
+      row.seconds >= seconds - 2 * window && row.seconds < seconds - window
+  );
+  const tail = frames.filter((row) => row.seconds >= seconds - window);
+  if (brake.length < 16 || peak.length < 8 || tail.length < 8) return false;
+
+  const initial = meanHorizontal(brake);
+  const braking = Math.hypot(...initial);
+  const rebound = meanHorizontal(peak);
+  const fading = meanHorizontal(tail);
+  const magnitude = Math.hypot(...rebound);
+  const current = Math.hypot(...fading);
+  if (
+    braking < DEPARTURE_ACCEL ||
+    magnitude >= SUSTAINED_ACCEL_MPS2 ||
+    current < DEPARTURE_ACCEL ||
+    // Require a drop of at least 15% between the two complete windows.
+    current > magnitude * 0.85 ||
+    dot(rebound, fading) < magnitude * current * SUSTAINED_ACCEL_COHERENCE
+  )
+    return false;
+
+  for (const [rows, force] of [
+    [brake, braking],
+    [peak, magnitude],
+    [tail, current],
+  ] as const) {
+    if (
+      force <
+      SUSTAINED_ACCEL_COHERENCE * mean(rows.map((row) => row.signals[0]))
+    )
+      return false;
+  }
+
+  let turn = 0;
+  let previous = oldest;
+  for (const row of frames) {
+    if (row.seconds - previous > 0.25) return false;
+    turn += Math.abs(row.signals[2]) * (row.seconds - previous);
+    previous = row.seconds;
+  }
+  // The angle must still exceed 90 degrees after subtracting phone rotation.
+  const cosine = dot(initial, rebound) / (braking * magnitude);
+  return (
+    Math.acos(Math.max(-1, Math.min(1, cosine))) >
+      ((90 + turn) * Math.PI) / 180 &&
+    hasSettledHorizontalAcceleration(frames, seconds)
+  );
+}
+
+// The magnetic field can change while a train is standing. If the net
+// horizontal force continues to decay throughout the vibration streak,
+// discard that streak rather than backdating a later departure into the dwell.
+function isDampingDuringDwell(frames: Frame[], seconds: number) {
+  const span = VIBRATION_CONFIRM_MS / 1000 / 3;
+  const forces: number[] = [];
+  for (let index = 0; index < 3; index++) {
+    const end = seconds - span * index;
+    const rows = frames.filter(
+      (row) => row.seconds > end - span && row.seconds <= end
+    );
+    if (rows.length < 4 * span) return false;
+    forces.push(Math.hypot(...meanHorizontal(rows)));
+  }
+  const [last, middle, first] = forces;
+  return (
+    first >= DEPARTURE_ACCEL / 2 &&
+    first < DEPARTURE_ACCEL &&
+    first > middle &&
+    middle > last &&
+    last < first / 2
   );
 }
 
@@ -1230,7 +1315,8 @@ class GuidedStop extends ConfirmedStop {
     quietField: boolean,
     magneticActive = false,
     sustainedAccel = false,
-    rotationSuppressed = false
+    rotationSuppressed = false,
+    dwellFrames?: Frame[]
   ) {
     if (gapMs > MAX_GAP_SECONDS * 1000) {
       this.clearEvidence();
@@ -1238,6 +1324,7 @@ class GuidedStop extends ConfirmedStop {
       this.vibrationConfirmedAt = null;
       this.vibrationRunningSince = null;
     }
+    const favorsStop = motion != null && motion >= 0.5 && !sustainedAccel;
     let guidanceFieldSettled = false;
     if (motion != null) {
       const continuous = t - this.lastScore <= MAX_SCORE_GAP_MS;
@@ -1246,7 +1333,7 @@ class GuidedStop extends ConfirmedStop {
       if (!continuous) this.clearEvidence();
       this.previousGuidanceVeto = veto === true || rotationSuppressed;
       this.lastScore = t;
-      if (motion >= 0.5 && !sustainedAccel) this.recentPeak = t;
+      if (favorsStop) this.recentPeak = t;
       const directVibrating =
         rest != null &&
         (rest <= 0.2 || (veto === true && motion < 0.5 && rest < 0.5));
@@ -1289,6 +1376,17 @@ class GuidedStop extends ConfirmedStop {
       this.runningVibrationSince != null &&
       t - this.runningVibrationSince >= VIBRATION_CONFIRM_MS
     ) {
+      if (
+        this.guidancePhase === 'stop' &&
+        dwellFrames &&
+        // A vibration restart backdates departure by the entire streak.
+        // Discard it if the stop model still favors a dwell at confirmation.
+        (favorsStop || isDampingDuringDwell(dwellFrames, t / 1000))
+      ) {
+        this.runningVibrationSince = null;
+        this.lastStableVibrationAt = null;
+        return;
+      }
       if (this.guidancePhase !== 'running') {
         this.vibrationConfirmedAt = t;
         this.vibrationRunningSince = this.runningVibrationSince;
@@ -1367,8 +1465,31 @@ export class ImuStopTrial {
   // Guidance may have advanced to a station that the reference never detected.
   // Retain that accepted trajectory as the fallback for subsequent live legs.
   private committedGuidance: GuidedStop | null = null;
+  private pressureSeries?: symbol;
   private tunnelPeakRangeHpa = 0;
   private tunnelStableSinceMs: number | null = null;
+  private magneticScores: { timeMs: number; veto: boolean }[] = [];
+  private lastMagneticStopProbability: number | null = null;
+
+  private shouldHoldPressureStop(t: number) {
+    const scores = this.magneticScores;
+    const last = scores.at(-1);
+    return (
+      last != null &&
+      t - last.timeMs <= MAGNETIC_VETO_MAX_GAP_MS &&
+      t - scores[0].timeMs >=
+        MAGNETIC_VETO_WINDOW_MS - MAGNETIC_VETO_MAX_GAP_MS &&
+      this.lastMagneticStopProbability != null &&
+      this.lastMagneticStopProbability < 0.5 &&
+      scores.every(
+        (score, i) =>
+          score.veto &&
+          (i === 0 ||
+            score.timeMs - scores[i - 1].timeMs <= MAGNETIC_VETO_MAX_GAP_MS)
+      )
+    );
+  }
+
   private shortPressureScore: {
     timeMs: number;
     departureSensorMs: number;
@@ -1380,8 +1501,8 @@ export class ImuStopTrial {
     return this.assisted ?? this.committedGuidance ?? this.guardedRestart;
   }
 
-  private resetTunnelBarometerState() {
-    this.tunnelPeakRangeHpa = 0;
+  private resetTunnelBarometerState(peakRangeHpa = 0) {
+    this.tunnelPeakRangeHpa = peakRangeHpa;
     this.tunnelStableSinceMs = null;
     this.shortPressureScore = null;
     this.baroStableWhileStopped = false;
@@ -1490,6 +1611,7 @@ export class ImuStopTrial {
       ![norm, rotation, a.x, a.y, a.z].every(Number.isFinite)
     ) {
       this.frames = [];
+      this.magneticScores.length = 0;
       this.tunnelStableSinceMs = null;
       this.shortPressureScore = null;
       if (this.previous) {
@@ -1509,6 +1631,7 @@ export class ImuStopTrial {
     if (gapMs > MAX_GAP_SECONDS * 1000) {
       // Restart the model window without resetting the confirmed travel phase.
       this.frames = [];
+      this.magneticScores.length = 0;
       this.tunnelStableSinceMs = null;
       this.shortPressureScore = null;
       diagnose?.({
@@ -1547,6 +1670,7 @@ export class ImuStopTrial {
     let p: number | null = null;
     let magneticSd: number | null = null;
     let stableRotation = true;
+    let strongHandling = false;
     let veto = false;
     let quietField = false;
     const scoreDue = seconds >= this.nextScoreSeconds;
@@ -1560,6 +1684,14 @@ export class ImuStopTrial {
           recent.map((row) => row.signals[2]),
           0.9
         ) <= MAX_ROTATION_DEG_PER_SECOND;
+      // Shaking can alternate direction and cancel in the acceleration
+      // vector. Compare RMS with the handling limit over the rotation window.
+      strongHandling =
+        this.assisted != null &&
+        !stableRotation &&
+        recent.length >= 8 &&
+        recent.reduce((sum, row) => sum + row.signals[0] ** 2, 0) >
+          recent.length * MAX_HORIZONTAL_ACCEL ** 2;
       const field = this.field.filter(
         (f) => f.timeMs >= t - 2000 && f.timeMs <= t
       );
@@ -1593,9 +1725,18 @@ export class ImuStopTrial {
       magneticSd != null &&
       magneticSd > ROTATION_FIELD_CUTOFF &&
       fieldVeto === false;
+    if (this.pressureSeries !== pressureWindow?.seriesId) {
+      this.resetTunnelBarometerState();
+      this.pressureSeries = pressureWindow?.seriesId;
+    }
     const baroEvidence = pressureWindow
       ? pressureWindow.evidence(t)
       : undefined;
+    const belowDepartureWave =
+      baroEvidence?.rangeHpa != null &&
+      (baroEvidence.status === 'STABLE' ||
+        baroEvidence.status === 'VARIABLE') &&
+      baroEvidence.rangeHpa < TUNNEL_DEPARTURE_WAVE_HPA;
     const baroTunnelRunning =
       baroEvidence?.status === 'VARIABLE' &&
       baroEvidence.rangeHpa != null &&
@@ -1603,6 +1744,7 @@ export class ImuStopTrial {
         this.tunnelPeakRangeHpa >= TUNNEL_PRESSURE_WAVE_HPA);
     const assistedRotationSuppressed =
       rotationMagneticSuppressed ||
+      (strongHandling && baroEvidence?.status === 'VARIABLE') ||
       (p != null && baroTunnelRunning && !stableRotation);
     const sustainedAccel =
       p != null && hasSustainedHorizontalAcceleration(this.frames, seconds);
@@ -1680,7 +1822,13 @@ export class ImuStopTrial {
         sustainedAccel,
         detector === this.assisted
           ? assistedRotationSuppressed
-          : rotationMagneticSuppressed
+          : rotationMagneticSuppressed,
+        detector !== this.guardedRestart &&
+          useMagneticGuidance &&
+          magneticSd != null &&
+          belowDepartureWave
+          ? this.frames
+          : undefined
       );
     }
     // If the unassisted detector falsely stopped mid-tunnel during phone
@@ -1711,7 +1859,14 @@ export class ImuStopTrial {
       baroEvidence.status === 'STALE' ||
       baroEvidence.status === 'WARMING'
     ) {
-      this.resetTunnelBarometerState();
+      // A motion gap can interrupt lag compensation without breaking the
+      // pressure series. Only the past wave survives, never stability time.
+      this.resetTunnelBarometerState(
+        baroEvidence?.status === 'STALE' &&
+          this.liveDetector.guidancePhase === 'running'
+          ? this.tunnelPeakRangeHpa
+          : 0
+      );
     } else if (this.liveDetector.guidancePhase === 'running') {
       this.baroStableWhileStopped = false;
       this.baroVariableSinceMs = null;
@@ -1736,7 +1891,8 @@ export class ImuStopTrial {
       const stableLongEnough =
         settled &&
         this.tunnelStableSinceMs != null &&
-        t - this.tunnelStableSinceMs >= TUNNEL_STOP_STABLE_MS;
+        t - this.tunnelStableSinceMs >= TUNNEL_STOP_STABLE_MS &&
+        !(useMagneticGuidance && this.shouldHoldPressureStop(t));
       const departureSensorMs =
         observedTunnelWave &&
         p != null &&
@@ -1769,6 +1925,24 @@ export class ImuStopTrial {
             this.shortPressureScore = { timeMs: t, departureSensorMs };
         }
       }
+      // Keep the pressure-only timer and magnetic veto intact. A fading
+      // reversal requires a complete run window and a quiet magnetic field.
+      if (
+        !tunnelStopConfirmed &&
+        observedTunnelWave &&
+        p != null &&
+        p < 0.5 &&
+        useMagneticGuidance &&
+        quietField &&
+        belowDepartureWave &&
+        t - this.liveDetector.runStartMs >= BRAKE_MEMORY_MS &&
+        (!this.guidanceLeg ||
+          (eligibleDepartureSensorMs(this.guidanceLeg, t) ??
+            Number.POSITIVE_INFINITY) <=
+            t - BRAKE_MEMORY_MS) &&
+        hasFadingRebound(this.frames, seconds)
+      )
+        tunnelStopConfirmed = true;
       if (tunnelStopConfirmed) {
         this.tunnelPeakRangeHpa = 0;
         this.tunnelStableSinceMs = null;
@@ -1803,6 +1977,14 @@ export class ImuStopTrial {
     } else if (tunnelDepartureConfirmed) {
       this.assisted ??= new GuidedStop();
       this.assisted.syncRunning(t, tunnelDepartureStartMs ?? t);
+    }
+    // Pressure confirmation uses the preceding completed scores, including
+    // between model ticks. An unavailable field breaks the observed streak.
+    if (scoreDue) {
+      this.magneticScores.push({ timeMs: t, veto: fieldVeto === true });
+      while (this.magneticScores[0].timeMs < t - MAGNETIC_VETO_WINDOW_MS)
+        this.magneticScores.shift();
+      this.lastMagneticStopProbability = p;
     }
     const effectivePhase = this.liveDetector.guidancePhase;
     const guardedPhase = this.guardedRestart.guidancePhase;

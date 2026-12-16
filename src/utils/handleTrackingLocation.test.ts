@@ -79,7 +79,10 @@ describe('handleTrackingLocation', () => {
     jest.spyOn(Date, 'now').mockReturnValue(80_000);
     expect(isNewTrackingLocation(80_000)).toBe(true);
     handleTrackingLocation(makeLocation(30, 80_000));
-    expect(mockSetLocation).toHaveBeenLastCalledWith(makeLocation(30, 80_000));
+    expect(mockSetLocation).toHaveBeenLastCalledWith({
+      ...makeLocation(30, 80_000),
+      locationTimestampMs: 80_000,
+    });
     expect(isNewTrackingLocation(80_000)).toBe(false);
   });
 
@@ -94,7 +97,10 @@ describe('handleTrackingLocation', () => {
     const loc = makeLocation(MAX_PERMIT_ACCURACY);
     handleTrackingLocation(loc);
 
-    expect(mockSetLocation).toHaveBeenCalledWith(loc);
+    expect(mockSetLocation).toHaveBeenCalledWith({
+      ...loc,
+      locationTimestampMs: Math.trunc(loc.timestamp),
+    });
     // 解除はsetLocation側に集約したため、本関数からは外れ値フラグを操作しない
     expect(mockSetLocationAccuracyOutlier).not.toHaveBeenCalled();
   });
@@ -111,7 +117,10 @@ describe('handleTrackingLocation', () => {
     const loc = makeLocation(null);
     handleTrackingLocation(loc);
 
-    expect(mockSetLocation).toHaveBeenCalledWith(loc);
+    expect(mockSetLocation).toHaveBeenCalledWith({
+      ...loc,
+      locationTimestampMs: Math.trunc(loc.timestamp),
+    });
   });
 
   it('isDevApp時はフィルタで棄却される測位も生の値として記録する', () => {
@@ -130,7 +139,10 @@ describe('handleTrackingLocation', () => {
     handleTrackingLocation(loc);
 
     expect(mockSetRawLocation).not.toHaveBeenCalled();
-    expect(mockSetLocation).toHaveBeenCalledWith(loc);
+    expect(mockSetLocation).toHaveBeenCalledWith({
+      ...loc,
+      locationTimestampMs: Math.trunc(loc.timestamp),
+    });
   });
 
   it.each([servicePatternDetectionEnabledAtom, shadowRecordingActiveAtom])(
@@ -210,7 +222,10 @@ describe('handleTrackingLocation', () => {
       handleTrackingLocation(makeLocation(30, 6000));
       expect(mockSetLocation).not.toHaveBeenCalled();
       handleTrackingLocation(makeLocation(30, 6001));
-      expect(mockSetLocation).toHaveBeenCalledWith(makeLocation(30, 6001));
+      expect(mockSetLocation).toHaveBeenCalledWith({
+        ...makeLocation(30, 6001),
+        locationTimestampMs: 6001,
+      });
     });
 
     it('最大許容精度フィルタや継続測位の配信記録を適用しない', () => {

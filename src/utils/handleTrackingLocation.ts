@@ -16,6 +16,7 @@ import {
   recordLocationInput,
 } from './locationPipelineStats';
 import { monotonicNow } from './monotonicNow';
+import { tagOsLocation } from './osLocation';
 
 // システム時計の巻き戻りとみなす閾値(ms)。処理済みタイムスタンプが現在時刻より
 // これ以上未来にある場合は時計が巻き戻されたと判断し、重複排除ガードをリセットする
@@ -170,5 +171,5 @@ const processTrackingLocation = (
     return 'rejectedByAccuracy' as const;
   }
 
-  return setLocation(location);
+  return setLocation(tagOsLocation(location));
 };

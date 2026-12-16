@@ -136,7 +136,6 @@ type Props = {
   onThemePress?: () => void;
   stations?: Station[];
   onStationSelect?: (station: Station) => void;
-  onChooseObservedStation?: (station: Station) => void;
 };
 
 export const SelectBoundSettingListModal: React.FC<Props> = ({
@@ -156,20 +155,12 @@ export const SelectBoundSettingListModal: React.FC<Props> = ({
   onThemePress,
   stations = [],
   onStationSelect,
-  onChooseObservedStation,
 }) => {
   const { height: windowHeight } = useWindowDimensions();
-  const [selectingStation, setSelectingStation] = useState<
-    'correction' | 'observation' | null
-  >(null);
+  const [selectingStation, setSelectingStation] = useState(false);
   useEffect(() => {
-    if (
-      !visible ||
-      (selectingStation === 'observation' && !onChooseObservedStation)
-    ) {
-      setSelectingStation(null);
-    }
-  }, [visible, selectingStation, onChooseObservedStation]);
+    if (!visible) setSelectingStation(false);
+  }, [visible]);
   const isLEDTheme = useAtomValue(isLEDThemeAtom);
   const colors = useAtomValue(appColorsAtom);
 
@@ -223,11 +214,7 @@ export const SelectBoundSettingListModal: React.FC<Props> = ({
       {selectingStation ? (
         <View style={{ flex: 1, paddingTop: 24, paddingBottom: 72 }}>
           <Heading style={{ paddingHorizontal: 24 }}>
-            {translate(
-              selectingStation === 'observation'
-                ? 'chooseObservedStation'
-                : 'specifyStation'
-            )}
+            {translate('specifyStation')}
           </Heading>
           <FlatList
             style={{ flex: 1 }}
@@ -250,11 +237,6 @@ export const SelectBoundSettingListModal: React.FC<Props> = ({
                       : item.line.nameRoman || item.line.nameShort) || undefined
                   }
                   onPress={() => {
-                    if (selectingStation === 'observation') {
-                      onChooseObservedStation?.(item);
-                      onClose();
-                      return;
-                    }
                     onStationSelect?.(item);
                     onClose();
                   }}
@@ -348,7 +330,7 @@ export const SelectBoundSettingListModal: React.FC<Props> = ({
               <Button
                 outline
                 disabled={stations.length === 0}
-                onPress={() => setSelectingStation('correction')}
+                onPress={() => setSelectingStation(true)}
                 style={styles.trainTypeButton}
                 textStyle={[
                   styles.trainTypeLabel,
@@ -357,16 +339,6 @@ export const SelectBoundSettingListModal: React.FC<Props> = ({
                 ]}
               >
                 {translate('specifyStation')}
-              </Button>
-            )}
-            {onChooseObservedStation && (
-              <Button
-                outline
-                disabled={!stations.length}
-                style={styles.trainTypeButton}
-                onPress={() => setSelectingStation('observation')}
-              >
-                {translate('chooseObservedStation')}
               </Button>
             )}
             {onThemePress && (

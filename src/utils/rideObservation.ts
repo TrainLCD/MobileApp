@@ -4,6 +4,7 @@ import {
   EXPERIMENTAL_TELEMETRY_ENDPOINT_URL,
   EXPERIMENTAL_TELEMETRY_TOKEN,
 } from 'react-native-dotenv';
+import { lastActualLabelAtom } from '~/store/atoms/actualLabel';
 import {
   imuShadowEnabledAtom,
   shadowRecordingActiveAtom,
@@ -11,7 +12,6 @@ import {
 import { selectedLineAtom } from '~/store/atoms/line';
 import { rawLocationAtom } from '~/store/atoms/location';
 import { autoModeEnabledAtom, trainTypeAtom } from '~/store/atoms/navigation';
-import { lastActualLabelAtom } from '~/store/atoms/observationStation';
 import {
   selectedBoundAtom,
   selectedDirectionAtom,
@@ -22,7 +22,7 @@ import {
   sendInteraction,
 } from './interactionTelemetry';
 
-export type ActualStopMark = 'actual_arrival' | 'actual_departure';
+type ActualStopMark = 'actual_arrival' | 'actual_departure';
 type Kind =
   | ActualStopMark
   | 'cancel_actual'

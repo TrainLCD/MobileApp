@@ -18,7 +18,6 @@ import {
   getLastImuShadowRecording,
   getLocationArrivalStationId,
   isManualCorrectionActive,
-  type Mode,
   type Recording,
   rememberFinalBatteryObservation,
   rememberImuShadowRecording,
@@ -34,6 +33,7 @@ import type {
   StopTrialPhase,
 } from '~/lib/imuStopTrial';
 import { getTrackDistance } from '~/lib/trackDistances';
+import { lastActualLabelAtom } from '~/store/atoms/actualLabel';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import {
   backgroundTrialHandoffAtom,
@@ -51,7 +51,6 @@ import {
 } from '~/store/atoms/location';
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
-import { lastActualLabelAtom } from '~/store/atoms/observationStation';
 import {
   arrivedAtom,
   displayArrivedAtom,
@@ -70,6 +69,7 @@ import { recordStopScore } from '~/utils/imuDecisionDiagnostics';
 import { getTimetableService } from '~/utils/isPass';
 import { observeRide } from '~/utils/rideObservation';
 import { getTelemetryEventContext } from '~/utils/telemetryEvents';
+import { ImuMarkUndo } from './ImuMarkUndo';
 
 type Subscription = { remove(): void };
 const MAX_DURATION_MS = 30 * 60 * 1000;
@@ -266,7 +266,7 @@ export const ImuShadowPanel = () => {
       rememberFinalBatteryObservation(recording, recordBattery(recording));
     }
     const leg = recording?.legs.at(-1)?.leg;
-    if (recording?.mode === 'imu') {
+    if (recording) {
       const handoff =
         reason === 'foreground-ended' &&
         store.get(backgroundLocationTrackingAtom)
@@ -372,10 +372,10 @@ export const ImuShadowPanel = () => {
     }
     recording.legs.push({ startedAtMs: Date.now(), leg: result.leg });
     nextIndexRef.current = result.nextIndex;
-    estimatorRef.current =
-      recording.mode === 'imu'
-        ? new ImuShadowEstimator(result.leg, performance.now())
-        : null;
+    estimatorRef.current = new ImuShadowEstimator(
+      result.leg,
+      performance.now()
+    );
     lastCandidateRef.current = false;
     departureRecordedRef.current = false;
     // Keep the actual line-specific station ID even if it is absent from ETA stops.
@@ -532,7 +532,7 @@ export const ImuShadowPanel = () => {
     );
   };
 
-  const start = async (mode: Mode, index = selected, automatic = false) => {
+  const start = async (index = selected, automatic = false) => {
     if (
       index == null ||
       recordingRef.current != null ||
@@ -568,34 +568,27 @@ export const ImuShadowPanel = () => {
     };
     try {
       // Do not resolve the native module on existing JS-only builds unless explicitly requested.
-      const sensor = mode === 'imu' ? await loadImuShadowSensor() : null;
+      const sensor = await loadImuShadowSensor();
       if (!stillEligible()) return;
-      if (sensor) {
-        const available = await sensor.isAvailableAsync();
+      const available = await sensor.isAvailableAsync();
+      if (!stillEligible()) return;
+      if (!available) {
+        throw new Error('sensor-unavailable');
+      }
+      if (Platform.OS !== 'android') {
+        const permission = await sensor.requestPermissionsAsync();
         if (!stillEligible()) return;
-        if (!available) {
-          throw new Error('sensor-unavailable');
-        }
-        if (Platform.OS !== 'android') {
-          const permission = await sensor.requestPermissionsAsync();
-          if (!stillEligible()) return;
-          if (!permission.granted) {
-            throw new Error('sensor-permission-denied');
-          }
+        if (!permission.granted) {
+          throw new Error('sensor-permission-denied');
         }
       }
-      if (!stillEligible()) return;
       if (AppState.currentState !== 'active') {
         throw new Error('foreground-required');
       }
-      const trialModule: typeof import('~/lib/imuStopTrial') | null = sensor
-        ? require('~/lib/imuStopTrial')
-        : null;
-      const trial =
-        trialModule &&
-        new trialModule.ImuStopTrial((entry) =>
-          recordStopScore('recording', entry)
-        );
+      const trialModule: typeof import('~/lib/imuStopTrial') = require('~/lib/imuStopTrial');
+      const trial = new trialModule.ImuStopTrial((entry) =>
+        recordStopScore('recording', entry)
+      );
       setTrialOutput(null);
       setTrialMotionFresh(false);
       let latestTrialMotion = Number.NEGATIVE_INFINITY;
@@ -610,7 +603,7 @@ export const ImuShadowPanel = () => {
       const magneticGuidanceEnabled = store.get(imuMagneticGuidanceAtom);
       const recording: Recording = {
         schemaVersion: 1,
-        mode,
+        mode: 'imu',
         appVersion: Application.nativeApplicationVersion,
         buildNumber: Application.nativeBuildVersion,
         platform: Platform.OS,
@@ -624,24 +617,20 @@ export const ImuShadowPanel = () => {
         observations: [],
         events: [],
         battery: [],
-        ...(trialModule && {
-          stopTrial: {
-            model: trialModule.STOP_MODEL_ID,
-            magneticGuidanceEnabled,
-            field: [],
-            decisions: [],
-          },
-        }),
+        stopTrial: {
+          model: trialModule.STOP_MODEL_ID,
+          magneticGuidanceEnabled,
+          field: [],
+          decisions: [],
+        },
       };
       if (!initializeLeg(recording, index)) {
         throw new Error('route-unavailable');
       }
       recordingRef.current = recording;
       store.set(shadowRecordingActiveAtom, true);
-      if (mode === 'imu') {
-        trialRef.current = trial;
-        store.set(imuRecordingActiveAtom, true);
-      }
+      trialRef.current = trial;
+      store.set(imuRecordingActiveAtom, true);
       rememberImuShadowRecording(recording);
       void recordBattery(recording);
       let lastBatteryAt = recording.startedAtMs;
@@ -682,128 +671,126 @@ export const ImuShadowPanel = () => {
       };
       intervalRef.current = setInterval(tick, 1000);
       tick();
-      if (sensor && trial) {
-        const trialLog = recording.stopTrial;
-        const active = () =>
-          recordingRef.current === recording &&
-          AppState.currentState === 'active';
-        // The reference arm continues to run when the optional field sensor is unavailable.
-        void subscribeImuTrialField((timeMs, magnitude) => {
-          if (!active() || !trialLog) return;
-          if (trialLog.field.length >= MAX_MOTION_SAMPLES) {
-            stopRef.current('sample-limit');
-            return;
-          }
-          if (trial.addField(timeMs, magnitude))
-            trialLog.field.push({ timeMs, magnitude });
-        }, active)
-          .then((subscription) => {
-            if (active()) fieldSubscription.current = subscription;
-            else subscription?.remove();
-          })
-          .catch(() => {
-            /* IMU-only fallback */
-          });
-        sensor.setUpdateInterval(100);
-        subscriptionRef.current = sensor.addListener((data) => {
+      const trialLog = recording.stopTrial;
+      const active = () =>
+        recordingRef.current === recording &&
+        AppState.currentState === 'active';
+      // The reference arm continues to run when the optional field sensor is unavailable.
+      void subscribeImuTrialField((timeMs, magnitude) => {
+        if (!active() || !trialLog) return;
+        if (trialLog.field.length >= MAX_MOTION_SAMPLES) {
+          stopRef.current('sample-limit');
+          return;
+        }
+        if (trial.addField(timeMs, magnitude))
+          trialLog.field.push({ timeMs, magnitude });
+      }, active)
+        .then((subscription) => {
+          if (active()) fieldSubscription.current = subscription;
+          else subscription?.remove();
+        })
+        .catch(() => {
+          /* IMU-only fallback */
+        });
+      sensor.setUpdateInterval(100);
+      subscriptionRef.current = sensor.addListener((data) => {
+        if (
+          recordingRef.current !== recording ||
+          AppState.currentState !== 'active'
+        ) {
+          return;
+        }
+        if (recording.motion.length >= MAX_MOTION_SAMPLES) {
+          stopRef.current('sample-limit');
+          return;
+        }
+        const atMs = Date.now();
+        const receivedAtMs = performance.now();
+        const estimator = estimatorRef.current;
+        if (!estimator) return;
+        // Android exposes per-sensor timestamps and may reuse the same acceleration event.
+        // Use the gravity-free acceleration timestamp on both platforms, never JS receipt time.
+        const sample = readMotionSample(data);
+        if (!sample) {
+          clearTrialDisplay();
+          const leg = recording.legs.at(-1);
+          if (leg) leg.missingMotionSample = true;
+          const value = estimator.invalidate(
+            !data.acceleration || !data.accelerationIncludingGravity
+              ? 'missing-motion'
+              : 'invalid-time'
+          );
+          recordCandidateChange(recording, atMs, value);
+          return;
+        }
+        recording.motion.push({
+          observedAtMs: atMs,
+          legIndex: recording.legs.length - 1,
+          sample,
+        });
+        const advances =
+          lastAcceptedTimeMs == null || sample.timeMs > lastAcceptedTimeMs;
+        // Use the current guidance route even while collecting manual observations.
+        trial.guidanceLeg = store.get(recordedGuidanceLegAtom);
+        const decision = advances
+          ? trial.step(
+              sample,
+              magneticGuidanceEnabled,
+              undefined,
+              store.get(ridePressureAssistAtom)
+            )
+          : null;
+        if (advances && trial.lastMotionTimeMs === sample.timeMs) {
           if (
-            recordingRef.current !== recording ||
-            AppState.currentState !== 'active'
+            lastAcceptedTimeMs != null &&
+            sample.timeMs - lastAcceptedTimeMs > MAX_GAP_SECONDS * 1000
           ) {
-            return;
+            lastGuidancePhase = 'waiting';
+            store.set(recordedRidePhaseAtom, null);
+            setTrialOutput(null);
           }
-          if (recording.motion.length >= MAX_MOTION_SAMPLES) {
-            stopRef.current('sample-limit');
-            return;
+          latestTrialMotion = receivedAtMs;
+          lastAcceptedTimeMs = sample.timeMs;
+        } else if (advances) {
+          clearTrialDisplay();
+        }
+        if (decision && trialLog) {
+          const phase = decision.assistedPhase ?? decision.guardedRestart;
+          // A manual selection retires the old leg's departure. Send the next
+          // live running observation so the new leg can start its own clock.
+          const correction = store.get(manualStationCorrectionAtom);
+          const correctedLeg =
+            correction !== lastCorrection &&
+            correction != null &&
+            correction.stations === store.get(stationsAtom) &&
+            correction.station === store.get(stationAtom) &&
+            trial.guidanceLeg != null;
+          if (
+            (correctedLeg && phase === 'running') ||
+            phase !== lastGuidancePhase ||
+            phase === 'stop' ||
+            decision.comparisonChanged
+          ) {
+            lastCorrection = correction;
+            lastGuidancePhase = phase;
+            store.set(recordedRidePhaseAtom, {
+              phase: lastGuidancePhase,
+              observation: decision,
+              trial,
+              timeMs: decision.timeMs,
+            });
           }
-          const atMs = Date.now();
-          const receivedAtMs = performance.now();
-          const estimator = estimatorRef.current;
-          if (!estimator) return;
-          // Android exposes per-sensor timestamps and may reuse the same acceleration event.
-          // Use the gravity-free acceleration timestamp on both platforms, never JS receipt time.
-          const sample = readMotionSample(data);
-          if (!sample) {
-            clearTrialDisplay();
-            const leg = recording.legs.at(-1);
-            if (leg) leg.missingMotionSample = true;
-            const value = estimator.invalidate(
-              !data.acceleration || !data.accelerationIncludingGravity
-                ? 'missing-motion'
-                : 'invalid-time'
-            );
-            recordCandidateChange(recording, atMs, value);
-            return;
-          }
-          recording.motion.push({
+          trialLog.decisions.push({
+            ...decision,
             observedAtMs: atMs,
             legIndex: recording.legs.length - 1,
-            sample,
           });
-          const advances =
-            lastAcceptedTimeMs == null || sample.timeMs > lastAcceptedTimeMs;
-          // Use the current guidance route even while collecting manual observations.
-          trial.guidanceLeg = store.get(recordedGuidanceLegAtom);
-          const decision = advances
-            ? trial.step(
-                sample,
-                magneticGuidanceEnabled,
-                undefined,
-                store.get(ridePressureAssistAtom)
-              )
-            : null;
-          if (advances && trial.lastMotionTimeMs === sample.timeMs) {
-            if (
-              lastAcceptedTimeMs != null &&
-              sample.timeMs - lastAcceptedTimeMs > MAX_GAP_SECONDS * 1000
-            ) {
-              lastGuidancePhase = 'waiting';
-              store.set(recordedRidePhaseAtom, null);
-              setTrialOutput(null);
-            }
-            latestTrialMotion = receivedAtMs;
-            lastAcceptedTimeMs = sample.timeMs;
-          } else if (advances) {
-            clearTrialDisplay();
-          }
-          if (decision && trialLog) {
-            const phase = decision.assistedPhase ?? decision.guardedRestart;
-            // A manual selection retires the old leg's departure. Send the next
-            // live running observation so the new leg can start its own clock.
-            const correction = store.get(manualStationCorrectionAtom);
-            const correctedLeg =
-              correction !== lastCorrection &&
-              correction != null &&
-              correction.stations === store.get(stationsAtom) &&
-              correction.station === store.get(stationAtom) &&
-              trial.guidanceLeg != null;
-            if (
-              (correctedLeg && phase === 'running') ||
-              phase !== lastGuidancePhase ||
-              phase === 'stop' ||
-              decision.comparisonChanged
-            ) {
-              lastCorrection = correction;
-              lastGuidancePhase = phase;
-              store.set(recordedRidePhaseAtom, {
-                phase: lastGuidancePhase,
-                observation: decision,
-                trial,
-                timeMs: decision.timeMs,
-              });
-            }
-            trialLog.decisions.push({
-              ...decision,
-              observedAtMs: atMs,
-              legIndex: recording.legs.length - 1,
-            });
-            setTrialOutput(decision);
-          }
-          const value = estimator.step(sample, receivedAtMs);
-          recordDeparture(recording, atMs, value);
-          recordCandidateChange(recording, atMs, value);
-        });
-      }
+          setTrialOutput(decision);
+        }
+        const value = estimator.step(sample, receivedAtMs);
+        recordDeparture(recording, atMs, value);
+        recordCandidateChange(recording, atMs, value);
+      });
       setRunning(true);
       setStarting(false);
       setMessage('');
@@ -833,7 +820,7 @@ export const ImuShadowPanel = () => {
       bound != null &&
       direction != null
     ) {
-      void startRef.current('imu', autoStartIndex, true);
+      void startRef.current(autoStartIndex, true);
     }
   }, [
     focused,
@@ -903,7 +890,7 @@ export const ImuShadowPanel = () => {
         stations.find((station) => station.id === leg.toId)?.name ?? null,
     });
     attachRecordedLabel(recording, 'actual_arrival', atMs);
-    if (recording.mode === 'imu') store.set(resetImuSensorDepartureAtom, leg);
+    store.set(resetImuSensorDepartureAtom, leg);
     arrivalMarkedAtRef.current = atMs;
     setArrivalMarked(true);
   };
@@ -994,45 +981,43 @@ export const ImuShadowPanel = () => {
           </Typography>
         </View>
       )}
-      {!collapsed &&
-        running &&
-        recordingRef.current?.mode === 'imu' &&
-        !arrivalMarked && (
-          <Action
-            text={
-              departureMarked
-                ? translate('imuDepartureMarked')
-                : translate('imuMarkDepartureForReplay')
-            }
-            disabled={departureMarked}
-            onPress={() => {
-              const recording = recordingRef.current;
-              const leg = recording?.legs.at(-1);
-              if (
-                !recording ||
-                !leg ||
-                leg.actualDepartureAtMs != null ||
-                arrivalMarkedAtRef.current != null
-              )
-                return;
-              leg.actualDepartureAtMs = Date.now();
-              observeRide(store, 'actual_departure', leg.actualDepartureAtMs, {
-                stationId: leg.leg.fromId,
-                source: 'recorder_tap',
-                visitId: `recorder-${recording.startedAtMs}-${recording.legs.length - 1}`,
-                stationName:
-                  stations.find((station) => station.id === leg.leg.fromId)
-                    ?.name ?? null,
-              });
-              attachRecordedLabel(
-                recording,
-                'actual_departure',
-                leg.actualDepartureAtMs
-              );
-              setDepartureMarked(true);
-            }}
-          />
-        )}
+      {!collapsed && running && recordingRef.current && !arrivalMarked && (
+        <Action
+          text={
+            departureMarked
+              ? translate('imuDepartureMarked')
+              : translate('imuMarkDepartureForReplay')
+          }
+          disabled={departureMarked}
+          onPress={() => {
+            const recording = recordingRef.current;
+            const leg = recording?.legs.at(-1);
+            if (
+              !recording ||
+              !leg ||
+              leg.actualDepartureAtMs != null ||
+              arrivalMarkedAtRef.current != null
+            )
+              return;
+            leg.actualDepartureAtMs = Date.now();
+            observeRide(store, 'actual_departure', leg.actualDepartureAtMs, {
+              stationId: leg.leg.fromId,
+              source: 'recorder_tap',
+              visitId: `recorder-${recording.startedAtMs}-${recording.legs.length - 1}`,
+              stationName:
+                stations.find((station) => station.id === leg.leg.fromId)
+                  ?.name ?? null,
+            });
+            attachRecordedLabel(
+              recording,
+              'actual_departure',
+              leg.actualDepartureAtMs
+            );
+            setDepartureMarked(true);
+          }}
+        />
+      )}
+      <ImuMarkUndo />
       {running && displayLeg && (
         <Action
           text={
@@ -1067,7 +1052,7 @@ export const ImuShadowPanel = () => {
                   selected == null ? null : stops[selected]?.stationId
                 )}
               </Typography>
-              <View style={styles.buttons}>
+              <View style={styles.buttons} testID="imu-recording-start-actions">
                 <Action
                   text="‹"
                   disabled={starting || selectedPosition <= 0}
@@ -1090,14 +1075,7 @@ export const ImuShadowPanel = () => {
                   text={translate('imuRecordMotion')}
                   disabled={starting || selected == null || autoMode}
                   onPress={() => {
-                    void start('imu');
-                  }}
-                />
-                <Action
-                  text={translate('imuBaseline')}
-                  disabled={starting || selected == null || autoMode}
-                  onPress={() => {
-                    void start('baseline');
+                    void start();
                   }}
                 />
               </View>

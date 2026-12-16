@@ -21,12 +21,10 @@ import {
 } from '~/providers/RunningSettingsContext';
 import { resolvedAppColorsAtom } from '~/store/atoms/colorScheme';
 import reportModalVisibleAtom from '~/store/atoms/reportModal';
-import { telemetryEnabledAtom } from '~/store/atoms/telemetry';
 import tuningState from '~/store/atoms/tuning';
 import { getActionSheetColorOptions } from '~/utils/actionSheetColors';
 import { showDialog } from '~/utils/dialogPresentation';
 import { isDevApp } from '~/utils/isDevApp';
-import { isBusLine } from '~/utils/line';
 import { getSettingsThemes } from '~/utils/theme';
 import {
   ALL_AVAILABLE_LANGUAGES,
@@ -166,9 +164,7 @@ const PermittedLayout: React.FC<Props> = ({ children }: Props) => {
     handleTrainTypeModalSelect,
   } = useTrainTypeModal();
 
-  const shareObservations = useAtomValue(telemetryEnabledAtom);
-  const { selectableStations, selectStation, chooseObservedStation } =
-    useManualCurrentStation();
+  const { selectableStations, selectStation } = useManualCurrentStation();
 
   const viewShotRef = useRef<ViewShotRef>(null);
 
@@ -748,14 +744,6 @@ const PermittedLayout: React.FC<Props> = ({ children }: Props) => {
         themeLabel={themeLabel}
         themeColor={themeRowColor}
         onThemePress={handleThemePress}
-        onChooseObservedStation={
-          shareObservations &&
-          selectedBound &&
-          !autoModeEnabled &&
-          !isBusLine(currentLine)
-            ? chooseObservedStation
-            : undefined
-        }
         stations={selectableStations}
         onStationSelect={selectedBound ? selectStation : undefined}
       />

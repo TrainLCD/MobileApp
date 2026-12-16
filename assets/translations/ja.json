@@ -1,9 +1,6 @@
 {
-  "chooseObservedStation": "実発着を記録する駅を選ぶ",
-  "markObservedArrival": "実到着を記録",
   "retryUndoActualMark": "取消の送信を再試行",
   "undoActualMark": "直前の実入力を取り消す",
-  "markObservedDeparture": "実発車を記録",
   "specifyStation": "駅を指定する",
   "errorTitle": "エラー",
   "failedToFetchStation": "駅情報の取得に失敗しました。",
@@ -538,7 +535,6 @@
   "imuAutomaticRecordingDescription": "停車駅を特定できると自動記録します。手動でも開始できます。",
   "imuSelectActualStoppedStation": "実際の停車駅を選択:",
   "imuRecordMotion": "IMU記録",
-  "imuBaseline": "比較記録",
   "imuExportJson": "JSON書き出し",
   "lineWithoutService": "%{line}内",
   "companyLine": "%{company}線",

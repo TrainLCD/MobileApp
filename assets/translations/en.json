@@ -1,9 +1,6 @@
 {
-  "chooseObservedStation": "Choose station for an arrival or departure mark",
-  "markObservedArrival": "Mark arrival",
   "retryUndoActualMark": "Retry sending cancellation",
   "undoActualMark": "Undo last actual stop mark",
-  "markObservedDeparture": "Mark departure",
   "specifyStation": "Set current station",
   "errorTitle": "Error",
   "failedToFetchStation": "Failed to get station information.",
@@ -537,7 +534,6 @@
   "imuAutomaticRecordingDescription": "Records automatically at a known stopped station; manual start is also available.",
   "imuSelectActualStoppedStation": "Select actual stopped station:",
   "imuRecordMotion": "Record IMU",
-  "imuBaseline": "Baseline",
   "imuExportJson": "Export JSON",
   "lineWithoutService": "%{line}",
   "companyLine": "%{company} Line",

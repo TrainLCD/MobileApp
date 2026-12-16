@@ -28,7 +28,7 @@ test('sends the occurrence time, service, provenance and mark to the interaction
         store,
         'actual_departure',
         1700000000100,
-        { stationId: 123, source: 'station_tap' },
+        { stationId: 123, source: 'recorder_tap' },
         'https://example.test',
         'fixture'
       );
@@ -46,7 +46,7 @@ test('sends the occurrence time, service, provenance and mark to the interaction
       properties: {
         kind: 'actual_departure',
         stationId: 123,
-        source: 'station_tap',
+        source: 'recorder_tap',
         physicalDevice: true,
         selectedTrainGroupId: 12,
         selectedTrainTypeId: 8,
