@@ -933,6 +933,69 @@ function hasFadingRebound(frames: Frame[], seconds: number) {
   );
 }
 
+// The field may settle only after the rebound has decayed below the
+// departure threshold. Require a strong brake and a full quiet tail so
+// that smooth coasting alone cannot substitute for the earlier reversal.
+function hasSettledRebound(frames: Frame[], seconds: number) {
+  if (
+    !hasLowVibration(frames) ||
+    !hasSettledHorizontalAcceleration(frames, seconds)
+  )
+    return false;
+
+  const minHz = 4;
+  const start = seconds - BRAKE_MEMORY_MS / 1000;
+  let previous = start;
+  for (const row of frames) {
+    if (row.seconds - previous > 1 / minHz) return false;
+    previous = row.seconds;
+  }
+  // Compare four-second means, as for the initial brake in hasFadingRebound.
+  const span = (2 * BRAKE_WINDOW_MS) / 1000;
+  const brake = frames.filter((row) => row.seconds < start + span);
+  if (brake.length < minHz * span) return false;
+  // Compare clipped vectors to raw magnitudes to reject isolated spikes.
+  const coherent = (rows: Frame[], force: number) =>
+    force >=
+    SUSTAINED_ACCEL_COHERENCE * mean(rows.map((row) => row.signals[0]));
+  const initial = meanHorizontal(brake);
+  const braking = Math.hypot(...initial);
+  if (braking < SUSTAINED_ACCEL_MPS2 || !coherent(brake, braking)) return false;
+  const intervals = [3, 2, 1].map((i) =>
+    frames.filter(
+      (row) =>
+        row.seconds > seconds - i * span &&
+        row.seconds <= seconds - (i - 1) * span
+    )
+  );
+  if (intervals.some((rows) => rows.length < minHz * span)) return false;
+  const [peak, middle, tail] = intervals.map(meanHorizontal);
+  const magnitude = Math.hypot(...peak);
+  const residual = Math.hypot(...middle);
+  const final = Math.hypot(...tail);
+  if (
+    magnitude < DEPARTURE_ACCEL ||
+    magnitude >= SUSTAINED_ACCEL_MPS2 ||
+    !coherent(intervals[0], magnitude) ||
+    !coherent(intervals[1], residual) ||
+    dot(peak, middle) < SUSTAINED_ACCEL_COHERENCE * magnitude * residual ||
+    !(magnitude > residual && residual > final && final < magnitude / 2)
+  )
+    return false;
+
+  // Bound the difference between any two poses in the force averages.
+  // Unlike integrated turn, this allows handling between the two windows
+  // only if the phone returns to a comparable attitude.
+  const reference = brake.at(-1)?.attitude;
+  const excursion = (rows: Frame[]) =>
+    Math.max(...rows.map((row) => attitudeChange(reference, row.attitude)));
+  const angleBudget = excursion(brake) + excursion(intervals[0]);
+  const cosine = dot(initial, peak) / (braking * magnitude);
+  return (
+    Math.acos(Math.max(-1, Math.min(1, cosine))) > Math.PI / 2 + angleBudget
+  );
+}
+
 // The magnetic field can change while a train is standing. If the net
 // horizontal force continues to decay throughout the vibration streak,
 // discard that streak rather than backdating a later departure into the dwell.
@@ -1940,7 +2003,8 @@ export class ImuStopTrial {
           (eligibleDepartureSensorMs(this.guidanceLeg, t) ??
             Number.POSITIVE_INFINITY) <=
             t - BRAKE_MEMORY_MS) &&
-        hasFadingRebound(this.frames, seconds)
+        (hasFadingRebound(this.frames, seconds) ||
+          hasSettledRebound(this.frames, seconds))
       )
         tunnelStopConfirmed = true;
       if (tunnelStopConfirmed) {
