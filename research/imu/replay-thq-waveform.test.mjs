@@ -35,3 +35,30 @@ test('resumes after the last displayed capture when timestamps are equal', async
     { ...range, after: cursor },
   ]);
 });
+
+test('normal scoring of a linked export drops disabled labels and preserves raw data', async (t) => {
+  const { curatedRecording } = await import('../../utils/imu-replay/curated-recording.cjs');
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    const {query, variables} = JSON.parse(options.body);
+    assert.equal(variables.session, 'ride');
+    assert.doesNotMatch(query, /includeDisabled/);
+    return Response.json({data:{rideLabels:[{labelId:'active'}]}});
+  });
+  const oldUrl = process.env.THQ_GRAPHQL_URL, oldToken = process.env.THQ_OBSERVER_AUTH_TOKEN;
+  process.env.THQ_GRAPHQL_URL = 'http://localhost';
+  process.env.THQ_OBSERVER_AUTH_TOKEN = 'observer';
+  t.after(() => {
+    for (const [k,v] of [['THQ_GRAPHQL_URL',oldUrl],['THQ_OBSERVER_AUTH_TOKEN',oldToken]]) {
+      if (v == null) delete process.env[k]; else process.env[k] = v;
+    }
+  });
+  const recording = {telemetrySessionId:'ride', actualLabels:[
+    {id:'deleted',kind:'actual_departure',legIndex:0,atMs:1},
+    {id:'active',kind:'actual_arrival',legIndex:0,atMs:2}],
+    legs:[{actualDepartureAtMs:1}],events:[{kind:'arrival',legIndex:0,atMs:2}],motion:[1,2]};
+  const scored = await curatedRecording(recording);
+  assert.equal(scored.legs[0].actualDepartureAtMs, undefined);
+  assert.equal(recording.legs[0].actualDepartureAtMs, 1);
+  assert.deepEqual(scored.events, recording.events);
+  assert.deepEqual(scored.motion, recording.motion);
+});

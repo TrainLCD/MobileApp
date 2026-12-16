@@ -1,4 +1,6 @@
 {
+  "retryUndoActualMark": "取消の送信を再試行",
+  "undoActualMark": "直前の実入力を取り消す",
   "specifyStation": "駅を指定する",
   "errorTitle": "エラー",
   "failedToFetchStation": "駅情報の取得に失敗しました。",

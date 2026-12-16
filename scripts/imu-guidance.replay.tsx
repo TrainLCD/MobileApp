@@ -32,6 +32,10 @@ import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
 import katakanaToHiragana from '~/utils/kanaToHiragana';
 import { createStation } from '~/utils/test/factories';
 
+const { curatedRecording } = require('../utils/imu-replay/curated-recording.cjs') as {
+  curatedRecording: (recording: Recording) => Promise<Recording>;
+};
+
 let mockRoute: { stops: RouteStop[] };
 let mockNext: Map<number, Station>;
 const mockMotionListeners = new Set<(data: DeviceMotionMeasurement) => void>();
@@ -544,20 +548,22 @@ it.each([true, false])(
       const departures = data.events.filter(
         (event) => event.kind === 'departure'
       );
-      const dwellScores = arrivals.map((arrival, i) => {
+      const scored = await curatedRecording(data);
+      const dwellScores = arrivals.flatMap((arrival, i) => {
+        if (!scored.events.includes(arrival)) return [];
         const start = required(
           departures.find((e) => e.legIndex === arrival.legIndex),
           'IMU departure'
         );
         const next = departures.find((e) => e.atMs > arrival.atMs);
-        return scoreDwell(
+        return [scoreDwell(
           currentChanges,
           updates[i].id,
           start.atMs,
           arrival.atMs,
           next?.atMs ?? data.motion[data.motion.length - 1].observedAtMs,
           next == null
-        );
+        )];
       });
       expect(dwellScores.every((row) => row.duringDwell)).toBe(true);
       total += arrivals.length;
@@ -568,7 +574,7 @@ it.each([true, false])(
           dwellEndSource: 'imu-departure-or-record-end',
           summary: summarizeDwells(dwellScores),
           dwellScores,
-          offsetsMs: arrivals.map((e, i) => updates[i].atMs - e.atMs),
+          offsetsMs: arrivals.flatMap((e, i) => scored.events.includes(e) ? [updates[i].atMs - e.atMs] : []),
         })}\n`
       );
     }

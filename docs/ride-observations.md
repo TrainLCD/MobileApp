@@ -5,6 +5,7 @@
 | kind | 時刻と駅の意味 |
 | --- | --- |
 | actual_arrival / actual_departure | IMU の録画画面で実到着・実発車のボタンを押した時刻と対象の駅 ID です。 |
+| cancel_actual | 取り消した実入力の識別子を targetLabelId に記録します。 |
 | manual_correction | 手動補正が適用された時刻と、補正前後の駅 ID です。 |
 | display | 乗車画面にコミットされた案内状態と駅です。連続観測中に対象駅で最初に CURRENT に変わった時刻が、初回の「ただいま」に相当します。reason=initial は画面・観測の開始時点の表示です。ARRIVING は「まもなく」です。英語などへの切替のみでは追加送信しません。 |
 | display_end | アプリの非アクティブ化、画面の切替、走行中の設定を開くなどで表示の観測が途切れた時刻です。 |
@@ -26,6 +27,10 @@ query RideObservations($session: String!, $from: DateTime!, $to: DateTime!) {
   }
 }
 ```
+
+IMU 録画画面で実発着を記録した後は「直前の実入力を取り消す」でその到着または発車だけを採点対象から外せます。取消も同じセッションの観測として記録されます。THQ の `rideLabels(sessionId: ...)` は有効なラベルを返し、`includeDisabled: true` を指定すると取消済みおよび停車単位の除外も確認できます。Theia の復元操作は停車の除外だけを解除します。
+
+録画の書き出しには元の実入力とセンサー試料が残ります。THQ に紐付く録画の再採点には `THQ_GRAPHQL_URL` と `THQ_OBSERVER_AUTH_TOKEN` を設定してください。接続情報のない旧形式のローカル録画は従来のラベルで評価します。
 
 ## 実到着の記録がない乗車を調べる
 
