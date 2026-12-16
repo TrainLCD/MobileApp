@@ -20,8 +20,8 @@ for scheme in Dev Prod; do
   fi
 done
 
-brew install node@24
-brew link node@24 --force --overwrite
+brew install node@26
+brew link node@26 --force --overwrite
 
 npm ci
 pod install --repo-update
