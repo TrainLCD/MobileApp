@@ -1142,6 +1142,97 @@ describe('stop detection after sustained running vibration', () => {
     }
   );
 
+  test.each([
+    'settled rebound',
+    'settled rebound at 4 Hz',
+    'no braking',
+    'isolated spike',
+    'no reversal',
+    'no decay',
+    'oscillating residual',
+    'still vibrating',
+    'renewed acceleration',
+    'phone turned',
+    'missing attitude',
+    'sparse motion',
+    'no tunnel wave',
+    'magnetic veto',
+    'missing field',
+    'missing departure',
+    'too early',
+  ])('checks a rebound that faded before the field settled: %s', (scenario) => {
+    for (const model of [
+      jest.requireActual('../../assets/imu/stop-forest.json'),
+      jest.requireActual('../../assets/imu/brake-release-forest.json'),
+    ])
+      jest.replaceProperty(model, 'trees', [[[0.24]]]);
+
+    const trial = new ImuStopTrial();
+    const pressure = new BarometerWindow();
+    trial.startFromMovingFix(0);
+    trial.guidanceLeg = {
+      distanceM: null,
+      etaSeconds: scenario === 'too early' ? 60 : 50,
+      getDepartureSensorMs: () => (scenario === 'missing departure' ? null : 0),
+    };
+    const stops: number[] = [];
+    const hz = scenario === 'settled rebound at 4 Hz' ? 4 : 10;
+    for (let i = 0; i <= 30 * hz; i++) {
+      const seconds = i / hz;
+      const t = seconds * 1000;
+      if (Number.isInteger(seconds)) {
+        const wave = seconds < 15 && scenario !== 'no tunnel wave';
+        pressure.add(t, 1020 + (wave ? 1 : seconds % 2 === 0 ? 0.15 : 0));
+      }
+      if (scenario === 'sparse motion' && (i === 130 || i === 131)) continue;
+      if (scenario !== 'missing field')
+        trial.addField(
+          t,
+          50 + (scenario === 'magnetic veto' || seconds < 28 ? 10 * (i % 2) : 0)
+        );
+
+      // At 30 s the initial brake occupies 6–10 s. The field stays
+      // variable throughout the rebound, until the phone is nearly still.
+      let x = 0.2 * (-1) ** i;
+      if (seconds >= 6 && seconds < 10 && scenario !== 'no braking') {
+        x = scenario === 'no reversal' ? 0.8 : -0.8;
+        if (scenario === 'isolated spike') x = i === 80 ? -30 : 0;
+      }
+      if (seconds > 18) x = 0.35;
+      if (seconds > 22 && scenario !== 'no decay')
+        x = scenario === 'oscillating residual' ? 0.2 + 0.5 * (-1) ** i : 0.2;
+      if (seconds > 26)
+        x = scenario === 'still vibrating' ? 0.2 * (-1) ** i : 0.05;
+      if (scenario === 'renewed acceleration' && seconds >= 29.5) x = 0.8;
+      const decision = trial.step(
+        {
+          timeMs: t,
+          rotationDegPerSecond: 0,
+          acceleration: { x, y: 0, z: 0 },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+          rotation: {
+            alpha: scenario === 'phone turned' && seconds > 15 ? Math.PI : 0,
+            beta: 0,
+            gamma: 0,
+            timestamp:
+              scenario === 'missing attitude' && seconds > 18 ? 0 : seconds,
+          },
+        },
+        true,
+        undefined,
+        pressure
+      );
+      if (decision?.assistedPhase === 'stop') {
+        stops.push(t);
+        expect(decision.guardedRestart).toBe('running');
+        expect(decision.pressureReleaseConfirmed).toBe(true);
+      }
+    }
+    expect(stops).toEqual(
+      scenario.startsWith('settled rebound') ? [30_000] : []
+    );
+  });
+
   test('arms the post-stop restart guard after a vibration-only stop', () => {
     const primary = jest.replaceProperty(
       jest.requireActual<{ trees: number[][][] }>(
