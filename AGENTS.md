@@ -67,7 +67,7 @@ After:  精度が足りないことは失敗の理由になりません。粗い
 
 ## Tooling & Commands
 
-- Node.js 24.x (`.nvmrc`) and npm 11 or later (`engines` in `package.json`). Keep `node-version` in `.github/workflows/` on the same Node major, or `npm ci` can fail on a runner with an older npm.
+- Node.js 26.x (`.nvmrc`) and npm 11 or later (`engines` in `package.json`). Keep `node-version` in `.github/workflows/` on the same Node major, or `npm ci` can fail on a runner with an older npm.
 - Run `npm install` when dependencies change; do not re-lock packages unless asked.
 - `npm run start` (Expo Dev Client), `npm run android` / `npm run ios` (native builds), `npm run web`.
 - `npm run lint` (Biome), `npm run format`, `npm test` (Jest in UTC; `-- --updateSnapshot` for intentional snapshot changes), `npm run typecheck`.

@@ -1,7 +1,7 @@
 # IMU benchmark workflow
 
 This extends the one-segment replay in `README.md` with batch evaluation,
-reproducible comparisons and agent instructions. Requires Node.js 24 and, for
+reproducible comparisons and agent instructions. Requires Node.js 26 and, for
 archive preparation, Python 3.11 or later. No additional packages are required.
 
 ## Smoke test (synthetic only)

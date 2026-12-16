@@ -244,7 +244,7 @@ gh workflow run ai_code_review.yml -f pr_number=1234 -f reasoning_effort=xhigh
 
 ## スクリプトの環境変数
 
-`.github/scripts/ai-code-review.mjs` は追加依存を持たず、Node 24 標準機能
+`.github/scripts/ai-code-review.mjs` は追加依存を持たず、Node 26 標準機能
 のみで動作します。ワークフロー以外から呼ぶ場合は以下を設定してください。
 
 | 変数 | 必須 | 既定値 | 説明 |
