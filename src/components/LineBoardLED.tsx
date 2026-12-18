@@ -21,6 +21,7 @@ import {
   appendBusPlatform,
   getBusPlatformCodeForStop,
 } from '../utils/busPlatform';
+import { isBusLine } from '../utils/line';
 import Marquee from './Marquee';
 import Typography from './Typography';
 
@@ -156,7 +157,7 @@ const ArrivingContent = ({
   </>
 );
 
-// Helper component for current state content
+// 路線名と同じ現在路線を基準に、日英の案内でバスと電車を区別する。
 const CurrentContent = ({
   line,
   trainTypeTexts,
@@ -165,26 +166,30 @@ const CurrentContent = ({
   line: ReturnType<typeof useCurrentLine>;
   trainTypeTexts: [string, string];
   boundTexts: [string, string];
-}) => (
-  <>
-    <GreenText>
-      この電車は、{line?.nameShort?.replace(parenthesisRegexp, '')}
-    </GreenText>
-    <OrangeText>
-      {trainTypeTexts[0]} {boundTexts[0]}行き
-    </OrangeText>
-    <GreenText>です。</GreenText>
-    <GreenText>
-      This is the {line?.nameRoman?.replace(parenthesisRegexp, '')}
-    </GreenText>
-    <OrangeText>{trainTypeTexts[1]}</OrangeText>
-    <GreenText>train for</GreenText>
-    <Typography numberOfLines={1}>
-      <OrangeText>{boundTexts[1]}</OrangeText>
-      <GreenText>.</GreenText>
-    </Typography>
-  </>
-);
+}) => {
+  const isBus = isBusLine(line);
+  return (
+    <>
+      <GreenText>
+        {isBus ? 'このバスは、' : 'この電車は、'}
+        {line?.nameShort?.replace(parenthesisRegexp, '')}
+      </GreenText>
+      <OrangeText>
+        {trainTypeTexts[0]} {boundTexts[0]}行き
+      </OrangeText>
+      <GreenText>です。</GreenText>
+      <GreenText>
+        This is the {line?.nameRoman?.replace(parenthesisRegexp, '')}
+      </GreenText>
+      <OrangeText>{trainTypeTexts[1]}</OrangeText>
+      <GreenText>{isBus ? 'bus for' : 'train for'}</GreenText>
+      <Typography numberOfLines={1}>
+        <OrangeText>{boundTexts[1]}</OrangeText>
+        <GreenText>.</GreenText>
+      </Typography>
+    </>
+  );
+};
 
 // Helper component for next stop content
 const NextStopContent = ({
