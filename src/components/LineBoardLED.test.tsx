@@ -1,6 +1,6 @@
 import { render } from '@testing-library/react-native';
 import type { Line, Station } from '~/@types/graphql';
-import { StopCondition } from '~/@types/graphql';
+import { StopCondition, TransportType } from '~/@types/graphql';
 import { setI18nConfig } from '~/translation';
 import LineBoardLED from './LineBoardLED';
 
@@ -160,7 +160,34 @@ describe('LineBoardLED', () => {
 
     const { getByText } = render(<LineBoardLED />);
     expect(getByText(/この電車は/)).toBeTruthy();
+    expect(getByText('train for')).toBeTruthy();
     expect(getByText(/です。/)).toBeTruthy();
+  });
+
+  it('CURRENT状態でバス路線を日英でバスと案内する', () => {
+    setAtomValues({ headerState: 'CURRENT' });
+    useCurrentLine.mockReturnValue({
+      ...mockLine,
+      nameShort: '都01',
+      nameRoman: 'To 01',
+      transportType: TransportType.Bus,
+    });
+
+    const { getByText, queryByText } = render(<LineBoardLED />);
+    expect(getByText('このバスは、都01')).toBeTruthy();
+    expect(getByText('bus for')).toBeTruthy();
+    expect(queryByText(/この電車は|train for/)).toBeNull();
+  });
+
+  it('CURRENT状態で鉄道路線を日英で電車と案内する', () => {
+    setAtomValues({ headerState: 'CURRENT' });
+    useCurrentLine.mockReturnValue({
+      ...mockLine,
+      transportType: TransportType.Rail,
+    });
+    const { getByText } = render(<LineBoardLED />);
+    expect(getByText('この電車は、山手線')).toBeTruthy();
+    expect(getByText('train for')).toBeTruthy();
   });
 
   it('NEXT状態で次駅情報が表示される', () => {
