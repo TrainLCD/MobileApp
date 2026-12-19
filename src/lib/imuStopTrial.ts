@@ -828,6 +828,51 @@ const TUNNEL_STOP_STABLE_HPA = 0.08;
 const TUNNEL_STOP_RANGE_HPA = 0.06;
 const TUNNEL_DEPARTURE_WAVE_HPA = 0.3;
 
+type HandlingScore = {
+  timeMs: number;
+  pressureMs: number;
+  settledPressure: boolean;
+  rotating: boolean;
+  lowFieldVariation: boolean;
+  horizontalMean: number;
+  stop: number;
+  rest: number;
+};
+
+// Compare complete windows. A brief dip in pressure followed by a brief
+// dip in the field must not count as sustained agreement from either one.
+function corroboratesHandlingStop(scores: HandlingScore[]) {
+  const last = scores.at(-1);
+  const previous = scores.at(-2);
+  if (
+    !last?.rotating ||
+    !previous?.rotating ||
+    last.timeMs - scores[0].timeMs < BRAKE_WINDOW_MS ||
+    last.pressureMs <= scores[0].pressureMs ||
+    last.horizontalMean >= SUSTAINED_ACCEL_MPS2 ||
+    mean(scores.map((s) => s.rest)) < 0.5
+  )
+    return false;
+
+  // The field can settle late. Require two complete quiet field readings
+  // and weak horizontal force throughout, including before the phone turned.
+  if (
+    last.lowFieldVariation &&
+    previous.lowFieldVariation &&
+    scores.every((s) => s.horizontalMean < DEPARTURE_ACCEL)
+  )
+    return true;
+
+  // With a moving phone the field may never become quiet. Require either
+  // settled tunnel pressure or both motion models to support the stop.
+  return (
+    scores.every((s) => s.rotating) &&
+    (scores.every((s) => s.settledPressure) ||
+      (scores.every((s) => s.rest >= 0.7 && s.stop >= 0.5) &&
+        mean(scores.map((s) => s.stop)) >= STOP_PROBABILITY))
+  );
+}
+
 function hasCoherentHorizontalAcceleration(recent: Frame[]): boolean {
   let sx = 0;
   let sy = 0;
@@ -1557,8 +1602,87 @@ export class ImuStopTrial {
     timeMs: number;
     departureSensorMs: number;
   } | null = null;
+  private handlingFieldStartMs: number | null = null;
+  private handlingStop: {
+    departureMs: number;
+    runningFieldMs: number;
+    scores: HandlingScore[];
+  } | null = null;
   private baroStableWhileStopped = false;
   private baroVariableSinceMs: number | null = null;
+
+  // Rotation disables the ordinary magnetic veto. Only consider a stop
+  // after the stronger field that suppresses stops even during rotation.
+  private confirmsStopDuringHandling(
+    t: number,
+    magneticSd: number,
+    rotating: boolean,
+    recent: Frame[] | null,
+    stop: number,
+    rest: number | null,
+    pressure: BarometerEvidence
+  ) {
+    const evidence = this.handlingStop;
+    if (!evidence && magneticSd <= ROTATION_FIELD_CUTOFF) return false;
+    const departureMs = eligibleDepartureSensorMs(this.guidanceLeg, t);
+    if (
+      departureMs == null ||
+      t - departureMs < BRAKE_MEMORY_MS ||
+      t - this.liveDetector.runStartMs < BRAKE_MEMORY_MS
+    ) {
+      this.handlingStop = null;
+      return false;
+    }
+    if (magneticSd > ROTATION_FIELD_CUTOFF) {
+      if (evidence?.departureMs === departureMs) {
+        evidence.runningFieldMs = t;
+        evidence.scores.length = 0;
+      } else {
+        this.handlingStop = { departureMs, runningFieldMs: t, scores: [] };
+      }
+      return false;
+    }
+    if (
+      evidence?.departureMs !== departureMs ||
+      t - evidence.runningFieldMs > BRAKE_MEMORY_MS
+    ) {
+      this.handlingStop = null;
+      return false;
+    }
+
+    // As in GuidedStop.updateGuidance, a direct vibration score breaks
+    // the streak even if the other scores would bring the average up.
+    const { scores } = evidence;
+    if (
+      !recent ||
+      rest == null ||
+      rest <= 0.2 ||
+      pressure.sampleSensorMs == null ||
+      pressure.rangeHpa == null ||
+      pressure.rangeHpa >= TUNNEL_DEPARTURE_WAVE_HPA
+    ) {
+      scores.length = 0;
+      return false;
+    }
+    const previous = scores.at(-1);
+    if (previous && t - previous.timeMs > MAX_SCORE_GAP_MS) scores.length = 0;
+    scores.push({
+      timeMs: t,
+      pressureMs: pressure.sampleSensorMs,
+      settledPressure: pressure.rangeHpa <= TUNNEL_STOP_RANGE_HPA,
+      rotating,
+      lowFieldVariation: magneticSd <= FIELD_CUTOFF,
+      horizontalMean: Math.hypot(...meanHorizontal(recent)),
+      stop,
+      rest,
+    });
+    while (scores.length > 1 && t - scores[1].timeMs >= BRAKE_WINDOW_MS)
+      scores.shift();
+    return (
+      corroboratesHandlingStop(scores) &&
+      hasSettledHorizontalAcceleration(this.frames, t / 1000)
+    );
+  }
 
   private get liveDetector() {
     return this.assisted ?? this.committedGuidance ?? this.guardedRestart;
@@ -1568,6 +1692,7 @@ export class ImuStopTrial {
     this.tunnelPeakRangeHpa = peakRangeHpa;
     this.tunnelStableSinceMs = null;
     this.shortPressureScore = null;
+    this.handlingStop = null;
     this.baroStableWhileStopped = false;
     this.baroVariableSinceMs = null;
   }
@@ -1624,6 +1749,20 @@ export class ImuStopTrial {
     return this.previous?.timeMs ?? null;
   }
 
+  private resetHandlingMotion() {
+    this.handlingStop = null;
+    this.handlingFieldStartMs = null;
+  }
+
+  // Partial callbacks filtered before step must break the handling evidence
+  // without advancing the motion clock or restarting the 24 s model window.
+  // Android can resend an old acceleration event as other sensors update.
+  noteIncompleteMotion(timeMs: number | null) {
+    if (!this.previous || (timeMs != null && timeMs <= this.previous.timeMs))
+      return;
+    this.resetHandlingMotion();
+  }
+
   // A restart is backdated to the start of acceleration, continuous vibration
   // or the first variable pressure sample. Allow one more sample to confirm it.
   get restartLookbackMs() {
@@ -1677,6 +1816,7 @@ export class ImuStopTrial {
       this.magneticScores.length = 0;
       this.tunnelStableSinceMs = null;
       this.shortPressureScore = null;
+      this.resetHandlingMotion();
       if (this.previous) {
         this.guidanceLeg?.onInvalidMotion?.();
         diagnose?.({ kind: 'window', sensorMs: t, reason: 'invalid' });
@@ -1697,6 +1837,7 @@ export class ImuStopTrial {
       this.magneticScores.length = 0;
       this.tunnelStableSinceMs = null;
       this.shortPressureScore = null;
+      this.resetHandlingMotion();
       diagnose?.({
         kind: 'window',
         sensorMs: t,
@@ -1727,13 +1868,16 @@ export class ImuStopTrial {
       ],
     });
     this.previous = sample;
+    this.handlingFieldStartMs ??= t;
     while (this.frames.length && this.frames[0].seconds < seconds - 24)
       this.frames.shift();
 
     let p: number | null = null;
     let magneticSd: number | null = null;
+    let handlingMagneticSd: number | null = null;
     let stableRotation = true;
     let strongHandling = false;
+    let handlingFrames: Frame[] | null = null;
     let veto = false;
     let quietField = false;
     const scoreDue = seconds >= this.nextScoreSeconds;
@@ -1749,12 +1893,16 @@ export class ImuStopTrial {
         ) <= MAX_ROTATION_DEG_PER_SECOND;
       // Shaking can alternate direction and cancel in the acceleration
       // vector. Compare RMS with the handling limit over the rotation window.
-      strongHandling =
-        this.assisted != null &&
-        !stableRotation &&
-        recent.length >= 8 &&
-        recent.reduce((sum, row) => sum + row.signals[0] ** 2, 0) >
+      if (
+        (this.handlingStop || (this.assisted && !stableRotation)) &&
+        recent.length >= 8
+      ) {
+        const shaking =
+          recent.reduce((sum, row) => sum + row.signals[0] ** 2, 0) >
           recent.length * MAX_HORIZONTAL_ACCEL ** 2;
+        strongHandling = this.assisted != null && !stableRotation && shaking;
+        if (!shaking) handlingFrames = recent;
+      }
       const field = this.field.filter(
         (f) => f.timeMs >= t - 2000 && f.timeMs <= t
       );
@@ -1766,6 +1914,10 @@ export class ImuStopTrial {
         )
       ) {
         magneticSd = sd(field.map((f) => f.magnitude));
+        // The ordinary veto still needs the full magnetic window. Only the
+        // handling path must wait until it contains no pre-interruption data.
+        if (field[0].timeMs >= this.handlingFieldStartMs)
+          handlingMagneticSd = magneticSd;
         veto = stableRotation && magneticSd > FIELD_CUTOFF;
         quietField = stableRotation && magneticSd <= FIELD_CUTOFF;
       }
@@ -2007,6 +2159,25 @@ export class ImuStopTrial {
           hasSettledRebound(this.frames, seconds))
       )
         tunnelStopConfirmed = true;
+      if (
+        !tunnelStopConfirmed &&
+        observedTunnelWave &&
+        useMagneticGuidance &&
+        p != null &&
+        handlingMagneticSd != null
+      ) {
+        tunnelStopConfirmed = this.confirmsStopDuringHandling(
+          t,
+          handlingMagneticSd,
+          !stableRotation,
+          sustainedAccel ? null : handlingFrames,
+          p,
+          rest,
+          baroEvidence
+        );
+      } else if (scoreDue || !useMagneticGuidance) {
+        this.handlingStop = null;
+      }
       if (tunnelStopConfirmed) {
         this.tunnelPeakRangeHpa = 0;
         this.tunnelStableSinceMs = null;
@@ -2015,6 +2186,7 @@ export class ImuStopTrial {
       this.tunnelPeakRangeHpa = 0;
       this.tunnelStableSinceMs = null;
       this.shortPressureScore = null;
+      this.handlingStop = null;
       if (baroEvidence.status === 'STABLE') {
         this.baroStableWhileStopped = true;
         this.baroVariableSinceMs = null;
@@ -2036,6 +2208,7 @@ export class ImuStopTrial {
     const pressureConfirmed =
       candidatePressure?.status === 'STABLE' || tunnelStopConfirmed;
     if (pressureConfirmed) {
+      this.handlingStop = null;
       this.assisted ??= new GuidedStop();
       this.assisted.syncStopped(t);
     } else if (tunnelDepartureConfirmed) {

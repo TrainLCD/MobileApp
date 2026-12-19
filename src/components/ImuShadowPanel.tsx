@@ -10,6 +10,7 @@ import { useThreshold } from '~/hooks/useThreshold';
 import {
   buildLeg,
   type Estimate,
+  getMotionSampleTimeMs,
   ImuShadowEstimator,
   MAX_GAP_SECONDS,
   type RouteStop,
@@ -712,6 +713,9 @@ export const ImuShadowPanel = () => {
         // Use the gravity-free acceleration timestamp on both platforms, never JS receipt time.
         const sample = readMotionSample(data);
         if (!sample) {
+          trial.noteIncompleteMotion(
+            getMotionSampleTimeMs(data.acceleration?.timestamp)
+          );
           clearTrialDisplay();
           const leg = recording.legs.at(-1);
           if (leg) leg.missingMotionSample = true;

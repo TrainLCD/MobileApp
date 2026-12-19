@@ -31,6 +31,24 @@ test('frozen stop score uses only trailing samples and keeps the missing-field r
   expect(trial.step(sample(251))).toBeNull(); // missing 1 s of motion
 });
 
+test('keeps the independent magnetic veto across an incomplete motion callback', () => {
+  const trial = new ImuStopTrial();
+  for (let i = 0; i < 240; i++) {
+    trial.addField(i * 100, 20 + 12 * (i % 2));
+    if (i === 238) {
+      trial.noteIncompleteMotion(23_800);
+      expect(trial.lastMotionTimeMs).toBe(23_700);
+      expect(trial.addField(23_800, 50)).toBe(false);
+    } else {
+      trial.step(sample(i), true);
+    }
+  }
+  trial.addField(24_000, 20);
+  const score = trial.step(sample(240), true);
+  expect(score?.magneticSd).toBeCloseTo((12 * Math.sqrt(110)) / 21, 10);
+  expect(score?.vetoEvidence).toBe(true);
+});
+
 test.each([true, false])(
   'magnetic suppression in guidance follows the toggle (%s)',
   (enabled) => {
@@ -2376,6 +2394,143 @@ test('recovers tunnel departure from barometer wave when phone rotation blocks I
 
 describe('pressure-assisted stops and restarts', () => {
   afterEach(() => jest.restoreAllMocks());
+
+  test.each([
+    'settled pressure',
+    'settled field',
+    'settled field at 4 Hz',
+    'settled field after rotation begins',
+    'both motion models agree',
+    'high stop score only',
+    'high rest score only',
+    'low mean stop score',
+    'vibration during high scores',
+    'no prior running field',
+    'expired running field',
+    'no tunnel wave',
+    'missing departure',
+    'changed departure',
+    'before arrival window',
+    'no rotation',
+    'magnetic guidance disabled',
+    'missing field',
+    'field still changing',
+    'quiet field with directional force',
+    'pressure still changing',
+    'pressure stream replaced',
+    'mixed evidence',
+    'one pressure sample',
+    'low rest score',
+    'sustained braking',
+    'renewed acceleration',
+    'shaking',
+    'motion gap',
+    'manual stop',
+  ])('checks for a tunnel stop during phone handling: %s', (scenario) => {
+    const primary = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/stop-forest.json'
+      ),
+      'trees',
+      [[[0.24]]]
+    );
+    const both = scenario === 'both motion models agree';
+    const vibration = scenario === 'vibration during high scores';
+    const lowMean = scenario === 'low mean stop score';
+    const highStop = both || vibration || scenario === 'high stop score only';
+    const highRest =
+      both || vibration || lowMean || scenario === 'high rest score only';
+    const release = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/brake-release-forest.json'
+      ),
+      'trees',
+      [[[highRest ? 0.7 : scenario === 'low rest score' ? 0.49 : 0.5]]]
+    );
+    const trial = new ImuStopTrial();
+    let barometer = new BarometerWindow();
+    trial.startFromMovingFix(0);
+    let departure = scenario === 'missing departure' ? null : 0;
+    trial.guidanceLeg = {
+      distanceM: null,
+      etaSeconds: scenario === 'before arrival window' ? 60 : 50,
+      getDepartureSensorMs: () => departure,
+    };
+    const step = scenario === 'settled field at 4 Hz' ? 250 : 100;
+    const lateField = scenario === 'settled field after rotation begins';
+    const directional = scenario === 'quiet field with directional force';
+    const quietField = scenario.startsWith('settled field') || directional;
+    const expired = scenario === 'expired running field';
+    const stops: number[] = [];
+    for (let t = 0; t <= (expired ? 60_000 : 35_000); t += step) {
+      if (scenario === 'motion gap' && t > 33_000 && t < 34_000) continue;
+      if (scenario === 'changed departure' && t === 34_000) departure = 1000;
+      if (scenario === 'manual stop' && t === 34_000) trial.syncStopped(t);
+      if (highStop && t === 33_000) primary.replaceValue([[[0.7]]]);
+      // A single weaker score is common while rotating the phone.
+      if (both && t === 35_000) primary.replaceValue([[[0.55]]]);
+      if (lowMean && t === 33_000) primary.replaceValue([[[0.64]]]);
+      if (vibration && t === 34_000) release.replaceValue([[[0.2]]]);
+      if (vibration && t === 34_500) release.replaceValue([[[0.9]]]);
+      if (scenario === 'pressure stream replaced' && t === 34_000) {
+        barometer = new BarometerWindow();
+        for (let i = 19_000; i < t; i += 1000) barometer.add(i, 1020);
+      }
+      // The 15 s range drops below the departure threshold at 33 s
+      // (58 s when the prior field variation is too old).
+      // The pressure-only timer cannot finish before the end of the ride.
+      if (
+        t % 1000 === 0 &&
+        !(scenario === 'one pressure sample' && t > 33_000)
+      ) {
+        let pressure = 1020;
+        if (t < 18_000 && scenario !== 'no tunnel wave') pressure++;
+        if (expired && t >= 28_000 && t < 43_000) pressure++;
+        if ((quietField || highStop || highRest) && t % 2000 === 0)
+          pressure += 0.15;
+        if (scenario === 'pressure still changing' && t === 34_000)
+          pressure += 0.3;
+        if (scenario === 'mixed evidence' && t === 35_000) pressure += 0.15;
+        barometer.add(t, pressure);
+      }
+      const activeField =
+        (t <= 30_000 && scenario !== 'no prior running field') ||
+        scenario === 'field still changing';
+      const settledField =
+        (quietField && (!lateField || t >= 32_500)) ||
+        (scenario === 'mixed evidence' && t >= 33_000);
+      const variation = activeField ? 60 : settledField ? 0 : 10;
+      if (scenario !== 'missing field' || t < 33_500)
+        trial.addField(t, 50 + ((t / step) % 2) * variation);
+      let x = 0.2 * (-1) ** (t / step);
+      if (directional && t >= 31_000) x = 0.4;
+      if (scenario === 'sustained braking' && t >= 31_000) x = -0.8;
+      if (scenario === 'renewed acceleration' && t >= 34_500) x = 0.9;
+      if (scenario === 'shaking' && t >= 31_000) x *= 20;
+      const decision = trial.step(
+        {
+          timeMs: t,
+          acceleration: { x, y: 0, z: 0 },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+          rotationDegPerSecond:
+            t >= (lateField ? 29_000 : 31_000) && scenario !== 'no rotation'
+              ? 60
+              : 0,
+        },
+        scenario !== 'magnetic guidance disabled',
+        undefined,
+        barometer
+      );
+      if (decision?.pressureReleaseConfirmed) {
+        expect(decision.guardedRestart).toBe(highStop ? 'stop' : 'running');
+        expect(decision.assistedPhase).toBe('stop');
+        stops.push(t);
+      }
+    }
+    expect(stops).toEqual(
+      scenario.startsWith('settled') || both ? [35_000] : []
+    );
+  });
 
   test.each(['continuous', 'gap', 'invalid', 'replacement'] as const)(
     'reuses a tunnel wave after a stale reading only on the same pressure stream (%s)',
