@@ -1748,6 +1748,15 @@ export class ImuStopTrial {
     return this.previous?.timeMs ?? null;
   }
 
+  // Partial callbacks filtered before step must break the handling evidence
+  // without advancing the motion clock or restarting the 24 s model window.
+  // Android can resend an old acceleration event as other sensors update.
+  noteIncompleteMotion(timeMs: number | null) {
+    if (!this.previous || (timeMs != null && timeMs <= this.previous.timeMs))
+      return;
+    this.handlingStop = null;
+  }
+
   // A restart is backdated to the start of acceleration, continuous vibration
   // or the first variable pressure sample. Allow one more sample to confirm it.
   get restartLookbackMs() {

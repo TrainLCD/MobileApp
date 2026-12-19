@@ -60,6 +60,7 @@ import * as appVariant from '~/utils/isDevApp';
 import * as monotonicNowModule from '~/utils/monotonicNow';
 import * as telemetryConfig from '~/utils/telemetryConfig';
 import { createStation, createStationNumber } from '~/utils/test/factories';
+import { feedHandlingStop, handlingStopCases } from '~/utils/test/handlingStop';
 import { EnabledImuArrival } from './DevImuArrival';
 
 let mockTarget = { id: 2, line: { lineType: LineType.Subway } } as Station;
@@ -2678,6 +2679,72 @@ it('advances on magnetic-guided motion after a signal stop and restart without a
     mockRoute = oldRoute;
   }
 });
+
+it.each(handlingStopCases)(
+  'checks motion continuity before a handling stop in normal guidance (%s)',
+  async (scenario, shouldStop) => {
+    const stops = [91, 92].map((id) =>
+      createStation(id, { line: { transportType: TransportType.Rail } })
+    );
+    const priorRoute = mockRoute;
+    mockNextByOrigin = new Map([[91, stops[1]]]);
+    mockRoute = {
+      stops: stops.map((s, i) => ({
+        stationId: s.id,
+        stopsHere: true,
+        cumulativeMinutes: i * 0.75,
+        departureCumulativeMinutes: i * 0.75,
+      })),
+    };
+    jest.spyOn(trackDistances, 'getTrackDistance').mockReturnValue(null);
+    let field: ((ms: number, magnitude: number) => void) | undefined;
+    jest
+      .spyOn(
+        jest.requireMock<typeof import('~/lib/imuShadowSensor')>(
+          '~/lib/imuShadowSensor'
+        ),
+        'subscribeImuTrialField'
+      )
+      .mockImplementation(async (receive) => {
+        field = receive;
+        return { remove: jest.fn() };
+      });
+    const store = createStore();
+    store.set(stationsAtom, stops);
+    store.set(stationAtom, stops[0]);
+    store.set(selectedBoundAtom, stops[1]);
+    store.set(selectedDirectionAtom, 'INBOUND');
+    store.set(imuShadowEnabledAtom, true);
+    const state = AppState.currentState;
+    AppState.currentState = 'active';
+    const view = render(
+      <Provider store={store}>
+        <EnabledImuArrival />
+      </Provider>
+    );
+    try {
+      await act(async () => {});
+      expect(field).toBeDefined();
+      expect(mockListener).toBeDefined();
+      expect(mockPressureListener).toBeDefined();
+      act(() => {
+        feedHandlingStop(
+          scenario,
+          (data) => mockListener?.(data),
+          (ms, value) => field?.(ms, value),
+          (ms, pressure) =>
+            mockPressureListener?.({ timestamp: ms / 1000, pressure })
+        );
+      });
+      expect(store.get(stationAtom)).toBe(shouldStop ? stops[1] : stops[0]);
+      expect(store.get(displayArrivedAtom)).toBe(shouldStop);
+    } finally {
+      view.unmount();
+      mockRoute = priorRoute;
+      AppState.currentState = state;
+    }
+  }
+);
 
 it.each(['enabled', 'stale', 'variable', 'no-brake'])(
   'compares pressure-assisted and unassisted decisions through the normal ride (%s)',
