@@ -2071,6 +2071,101 @@ test('confirms subway station stop from tunnel pressure wave settling even when 
   }
 });
 
+test.each([
+  'stable through drift',
+  'missing ETA',
+  'missing departure',
+  'motion gap',
+  'phone turns',
+  'missing field',
+  'before ETA',
+  'new departure',
+  'weak wave',
+  'pressure changes',
+  'no new pressure',
+  'field changes',
+  'score drops',
+  'renewed acceleration',
+  'disabled assistance',
+])('checks sustained stop evidence after ETA (%s)', (scenario) => {
+  const model = jest.replaceProperty(
+    jest.requireActual<{ trees: number[][][] }>(
+      '../../assets/imu/stop-forest.json'
+    ),
+    'trees',
+    [[[0.2]]]
+  );
+  const trial = new ImuStopTrial();
+  const pressure = new BarometerWindow();
+  let departure = 2000;
+  trial.guidanceLeg = {
+    distanceM: null,
+    etaSeconds:
+      scenario === 'missing ETA' ? null : scenario === 'before ETA' ? 40 : 33,
+    getDepartureSensorMs: () =>
+      scenario === 'missing departure' ? null : departure,
+  };
+  try {
+    let stop = null;
+    for (let t = 0; t <= 38_000; t += 100) {
+      if (scenario === 'motion gap' && t >= 36_000 && t < 37_000) continue;
+      if (t % 1000 === 0 && !(scenario === 'no new pressure' && t > 35_000)) {
+        const wave = t >= 10_000 && t < 20_000;
+        const drift = t < 35_000 ? 0 : 0.07 + (t - 35_000) / 100_000;
+        pressure.add(
+          t,
+          1020 +
+            (wave && scenario !== 'weak wave' ? 1 : drift) +
+            (scenario === 'pressure changes' && t === 37_000 ? 0.2 : 0)
+        );
+      }
+      if (t === 35_000) model.replaceValue([[[0.55]]]);
+      if (t === 37_000) {
+        if (scenario === 'new departure') departure = 3000;
+        if (scenario === 'score drops') model.replaceValue([[[0.49]]]);
+      }
+      if (t === 37_500) model.replaceValue([[[0.55]]]);
+      if (scenario !== 'missing field')
+        trial.addField(
+          t,
+          scenario === 'field changes' && t === 37_000 ? 80 : 50
+        );
+      const x =
+        scenario === 'renewed acceleration' && t >= 37_500
+          ? 0.8
+          : t >= 1000 && t < 3500
+            ? 0.6
+            : 0;
+      const z = t % 200 === 0 ? 0.2 : -0.2;
+      const obs = trial.step(
+        {
+          timeMs: t,
+          acceleration: { x, y: 0, z },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 + z },
+          rotationDegPerSecond:
+            scenario === 'phone turns' && t >= 37_000 ? 60 : 0,
+        },
+        scenario !== 'disabled assistance',
+        undefined,
+        pressure
+      );
+      if (obs?.assistedPhase === 'stop') {
+        stop = obs;
+        break;
+      }
+    }
+    if (scenario === 'stable through drift') {
+      expect(stop).toMatchObject({
+        timeMs: 38_000,
+        guardedRestart: 'running',
+        pressureReleaseConfirmed: true,
+      });
+    } else expect(stop).toBeNull();
+  } finally {
+    model.restore();
+  }
+});
+
 test.each<[string, number, boolean]>([
   ['all sensors agree', 35_000, true],
   ['fresh short pressure window', 35_500, true],
