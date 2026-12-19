@@ -31,6 +31,24 @@ test('frozen stop score uses only trailing samples and keeps the missing-field r
   expect(trial.step(sample(251))).toBeNull(); // missing 1 s of motion
 });
 
+test('keeps the independent magnetic veto across an incomplete motion callback', () => {
+  const trial = new ImuStopTrial();
+  for (let i = 0; i < 240; i++) {
+    trial.addField(i * 100, 20 + 12 * (i % 2));
+    if (i === 238) {
+      trial.noteIncompleteMotion(23_800);
+      expect(trial.lastMotionTimeMs).toBe(23_700);
+      expect(trial.addField(23_800, 50)).toBe(false);
+    } else {
+      trial.step(sample(i), true);
+    }
+  }
+  trial.addField(24_000, 20);
+  const score = trial.step(sample(240), true);
+  expect(score?.magneticSd).toBeCloseTo((12 * Math.sqrt(110)) / 21, 10);
+  expect(score?.vetoEvidence).toBe(true);
+});
+
 test.each([true, false])(
   'magnetic suppression in guidance follows the toggle (%s)',
   (enabled) => {

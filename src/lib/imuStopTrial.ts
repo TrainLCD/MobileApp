@@ -1602,6 +1602,7 @@ export class ImuStopTrial {
     timeMs: number;
     departureSensorMs: number;
   } | null = null;
+  private handlingFieldStartMs: number | null = null;
   private handlingStop: {
     departureMs: number;
     runningFieldMs: number;
@@ -1748,13 +1749,18 @@ export class ImuStopTrial {
     return this.previous?.timeMs ?? null;
   }
 
+  private resetHandlingMotion() {
+    this.handlingStop = null;
+    this.handlingFieldStartMs = null;
+  }
+
   // Partial callbacks filtered before step must break the handling evidence
   // without advancing the motion clock or restarting the 24 s model window.
   // Android can resend an old acceleration event as other sensors update.
   noteIncompleteMotion(timeMs: number | null) {
     if (!this.previous || (timeMs != null && timeMs <= this.previous.timeMs))
       return;
-    this.handlingStop = null;
+    this.resetHandlingMotion();
   }
 
   // A restart is backdated to the start of acceleration, continuous vibration
@@ -1810,7 +1816,7 @@ export class ImuStopTrial {
       this.magneticScores.length = 0;
       this.tunnelStableSinceMs = null;
       this.shortPressureScore = null;
-      this.handlingStop = null;
+      this.resetHandlingMotion();
       if (this.previous) {
         this.guidanceLeg?.onInvalidMotion?.();
         diagnose?.({ kind: 'window', sensorMs: t, reason: 'invalid' });
@@ -1831,7 +1837,7 @@ export class ImuStopTrial {
       this.magneticScores.length = 0;
       this.tunnelStableSinceMs = null;
       this.shortPressureScore = null;
-      this.handlingStop = null;
+      this.resetHandlingMotion();
       diagnose?.({
         kind: 'window',
         sensorMs: t,
@@ -1862,11 +1868,13 @@ export class ImuStopTrial {
       ],
     });
     this.previous = sample;
+    this.handlingFieldStartMs ??= t;
     while (this.frames.length && this.frames[0].seconds < seconds - 24)
       this.frames.shift();
 
     let p: number | null = null;
     let magneticSd: number | null = null;
+    let handlingMagneticSd: number | null = null;
     let stableRotation = true;
     let strongHandling = false;
     let handlingFrames: Frame[] | null = null;
@@ -1906,6 +1914,10 @@ export class ImuStopTrial {
         )
       ) {
         magneticSd = sd(field.map((f) => f.magnitude));
+        // The ordinary veto still needs the full magnetic window. Only the
+        // handling path must wait until it contains no pre-interruption data.
+        if (field[0].timeMs >= this.handlingFieldStartMs)
+          handlingMagneticSd = magneticSd;
         veto = stableRotation && magneticSd > FIELD_CUTOFF;
         quietField = stableRotation && magneticSd <= FIELD_CUTOFF;
       }
@@ -2152,11 +2164,11 @@ export class ImuStopTrial {
         observedTunnelWave &&
         useMagneticGuidance &&
         p != null &&
-        magneticSd != null
+        handlingMagneticSd != null
       ) {
         tunnelStopConfirmed = this.confirmsStopDuringHandling(
           t,
-          magneticSd,
+          handlingMagneticSd,
           !stableRotation,
           sustainedAccel ? null : handlingFrames,
           p,

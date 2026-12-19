@@ -4,6 +4,8 @@ export const handlingStopCases = [
   ['stale gravity', false],
   ['missing rotation', false],
   ['missing acceleration', false],
+  ['missing acceleration just after strong field', false],
+  ['fresh strong field after missing acceleration', true],
   ['incomplete startup', true],
   ['duplicate', true],
   ['out of order', true],
@@ -50,6 +52,15 @@ export function feedHandlingStop(
           timestamp,
         },
       } as DeviceMotionMeasurement;
+      // At 30.2 s the next two-second field window still includes the
+      // strong variation that ended at 30 s. At 27.2 s it can build anew.
+      if (
+        (i === 302 &&
+          scenario === 'missing acceleration just after strong field') ||
+        (i === 272 &&
+          scenario === 'fresh strong field after missing acceleration')
+      )
+        sample.acceleration = null;
       if (i === 342) {
         if (scenario === 'missing rotation') sample.rotationRate = null;
         if (scenario === 'missing acceleration') sample.acceleration = null;
