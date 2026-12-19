@@ -1553,6 +1553,53 @@ export class ImuStopTrial {
     );
   }
 
+  // A platform pressure drift can outlast the brief entry into STABLE.
+  // Require a full rest window in both streams, so repeated motion scores
+  // against one pressure reading cannot confirm a stop.
+  private platformRest: {
+    departureMs: number;
+    sinceMs: number;
+    pressureSinceMs: number;
+    lastScoreMs: number;
+  } | null = null;
+
+  private confirmPlatformRest(t: number, range: number, sampleMs: number) {
+    const leg = this.guidanceLeg;
+    const departureMs = eligibleDepartureSensorMs(leg, t);
+    if (
+      departureMs == null ||
+      leg?.etaSeconds == null ||
+      t - departureMs < leg.etaSeconds * 1000 ||
+      !hasSettledHorizontalAcceleration(this.frames, t / 1000)
+    ) {
+      this.platformRest = null;
+      return false;
+    }
+
+    const prior = this.platformRest;
+    if (
+      !prior ||
+      prior.departureMs !== departureMs ||
+      t - prior.lastScoreMs > MAX_SCORE_GAP_MS
+    ) {
+      this.platformRest =
+        range <= TUNNEL_STOP_STABLE_HPA
+          ? {
+              departureMs,
+              sinceMs: t,
+              pressureSinceMs: sampleMs,
+              lastScoreMs: t,
+            }
+          : null;
+      return false;
+    }
+    prior.lastScoreMs = t;
+    return (
+      t - prior.sinceMs >= REST_WINDOW_MS &&
+      sampleMs - prior.pressureSinceMs >= REST_WINDOW_MS
+    );
+  }
+
   private shortPressureScore: {
     timeMs: number;
     departureSensorMs: number;
@@ -1564,10 +1611,15 @@ export class ImuStopTrial {
     return this.assisted ?? this.committedGuidance ?? this.guardedRestart;
   }
 
+  private resetPressureCandidates() {
+    this.tunnelStableSinceMs = null;
+    this.platformRest = null;
+    this.shortPressureScore = null;
+  }
+
   private resetTunnelBarometerState(peakRangeHpa = 0) {
     this.tunnelPeakRangeHpa = peakRangeHpa;
-    this.tunnelStableSinceMs = null;
-    this.shortPressureScore = null;
+    this.resetPressureCandidates();
     this.baroStableWhileStopped = false;
     this.baroVariableSinceMs = null;
   }
@@ -1675,8 +1727,7 @@ export class ImuStopTrial {
     ) {
       this.frames = [];
       this.magneticScores.length = 0;
-      this.tunnelStableSinceMs = null;
-      this.shortPressureScore = null;
+      this.resetPressureCandidates();
       if (this.previous) {
         this.guidanceLeg?.onInvalidMotion?.();
         diagnose?.({ kind: 'window', sensorMs: t, reason: 'invalid' });
@@ -1695,8 +1746,7 @@ export class ImuStopTrial {
       // Restart the model window without resetting the confirmed travel phase.
       this.frames = [];
       this.magneticScores.length = 0;
-      this.tunnelStableSinceMs = null;
-      this.shortPressureScore = null;
+      this.resetPressureCandidates();
       diagnose?.({
         kind: 'window',
         sensorMs: t,
@@ -1988,6 +2038,24 @@ export class ImuStopTrial {
             this.shortPressureScore = { timeMs: t, departureSensorMs };
         }
       }
+      if (!useMagneticGuidance || stableRange == null || !observedTunnelWave) {
+        this.platformRest = null;
+      } else if (scoreDue && !tunnelStopConfirmed) {
+        if (
+          p != null &&
+          p >= 0.5 &&
+          quietField &&
+          baroEvidence.sampleSensorMs != null
+        ) {
+          tunnelStopConfirmed = this.confirmPlatformRest(
+            t,
+            stableRange,
+            baroEvidence.sampleSensorMs
+          );
+        } else {
+          this.platformRest = null;
+        }
+      }
       // Keep the pressure-only timer and magnetic veto intact. A fading
       // reversal requires a complete run window and a quiet magnetic field.
       if (
@@ -2009,12 +2077,11 @@ export class ImuStopTrial {
         tunnelStopConfirmed = true;
       if (tunnelStopConfirmed) {
         this.tunnelPeakRangeHpa = 0;
-        this.tunnelStableSinceMs = null;
+        this.resetPressureCandidates();
       }
     } else {
       this.tunnelPeakRangeHpa = 0;
-      this.tunnelStableSinceMs = null;
-      this.shortPressureScore = null;
+      this.resetPressureCandidates();
       if (baroEvidence.status === 'STABLE') {
         this.baroStableWhileStopped = true;
         this.baroVariableSinceMs = null;
