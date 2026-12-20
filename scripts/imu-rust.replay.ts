@@ -1,0 +1,559 @@
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { BarometerWindow } from '../src/lib/barometerWindow';
+import {
+  type CompareImu,
+  compareEstimator,
+  compareTrial,
+  eventTimeMs,
+  type ImuEvent,
+  type ImuResult,
+  imuDifference,
+} from '../src/lib/imuParity';
+import { profileInput, profileTypeScript } from '../src/lib/imuProfile';
+import {
+  ImuShadowEstimator,
+  type Leg,
+  type MotionSample,
+} from '../src/lib/imuShadow';
+import type { Recording } from '../src/lib/imuShadowRecording';
+import { ImuStopTrial } from '../src/lib/imuStopTrial';
+import { profileScenario } from './imu-profile-scenario';
+
+const binary = resolve(
+  process.env.CARGO_TARGET_DIR ?? 'rust/imu/target',
+  'debug',
+  process.platform === 'win32' ? 'trainlcd-imu.exe' : 'trainlcd-imu'
+);
+
+function replay() {
+  const stream: { event: ImuEvent; expected: ImuResult }[] = [];
+  const compare: CompareImu = (event, expected) =>
+    stream.push({ event, expected });
+  return {
+    trial: (trial = new ImuStopTrial()) => compareTrial(trial, compare),
+    estimator: (leg: Leg, start?: number) =>
+      compareEstimator(new ImuShadowEstimator(leg, start), compare, start),
+    verify() {
+      expect(stream.length).toBeGreaterThan(0);
+      const { status, stderr, stdout, error } = spawnSync(binary, [], {
+        input: `${stream.map(({ event }) => JSON.stringify(event)).join('\n')}\n`,
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      if (error) throw error;
+      if (status !== 0) throw new Error(stderr);
+      const rows = stdout.trimEnd().split('\n');
+      expect(rows).toHaveLength(stream.length);
+      const counts = {
+        motion: 0,
+        deviceMotion: 0,
+        estimate: 0,
+        scores: 0,
+        arrivals: 0,
+      };
+      for (const [index, { event, expected }] of stream.entries()) {
+        if (
+          event.kind === 'motion' ||
+          event.kind === 'deviceMotion' ||
+          event.kind === 'estimate'
+        )
+          counts[event.kind]++;
+        if (event.kind === 'applied') counts.arrivals++;
+        if (
+          expected &&
+          typeof expected === 'object' &&
+          'decision' in expected &&
+          expected.decision?.stopProbability != null
+        )
+          counts.scores++;
+        const actual = JSON.parse(rows[index]);
+        const field = imuDifference(expected, actual);
+        if (field) {
+          const t = eventTimeMs(event) ?? '-';
+          throw new Error(
+            `#${index} ${event.kind} at ${t} ms: ${field}\nTS ${JSON.stringify(expected)}\nRust ${rows[index]}`
+          );
+        }
+      }
+      return counts;
+    },
+  };
+}
+const leg: Leg = {
+  fromId: 1,
+  toId: 2,
+  distanceM: 300,
+  etaSeconds: 40,
+  missingPairs: [],
+};
+function sample(
+  timeMs: number,
+  x = 0,
+  rotation = 0,
+  y = 0,
+  z = 0
+): MotionSample {
+  return {
+    timeMs,
+    acceleration: { x, y, z },
+    accelerationIncludingGravity: { x, y, z: z + 9.81 },
+    rotationDegPerSecond: rotation,
+    rotation: { alpha: 0, beta: 0, gamma: 0, timestamp: timeMs / 1000 },
+  };
+}
+
+test('departure, coast, braking, stop and a new leg preserve the classifier but restart integration', () => {
+  const run = replay();
+  const trial = run.trial();
+  let estimator = run.estimator(leg);
+  const phases: string[] = [];
+  let candidate = false;
+  let departure: number | null = null;
+  trial.guidanceLeg = { ...leg, getDepartureSensorMs: () => departure };
+  for (let i = 0; i <= 650; i++) {
+    const t = i * 100;
+    if (i === 490) {
+      trial.syncStopped(t - 100);
+      estimator = run.estimator({
+        ...leg,
+        fromId: 2,
+        toId: 3,
+        distanceM: null,
+      });
+      trial.guidanceLeg = {
+        distanceM: null,
+        etaSeconds: 60,
+        getDepartureSensorMs: () => departure,
+      };
+      departure = null;
+    }
+    const x =
+      i === 0
+        ? 0
+        : i <= 100
+          ? 1
+          : i <= 300
+            ? 0
+            : i <= 400
+              ? -1
+              : i < 520
+                ? 0
+                : 0.5;
+    const s = sample(t, x);
+    trial.addField(t, 42);
+    const obs = trial.step(s, true);
+    if (obs && phases.at(-1) !== obs.guardedRestart) {
+      phases.push(obs.guardedRestart);
+      if (obs.guardedRestart === 'running')
+        departure = obs.accelerationStartMs ?? t;
+    }
+    const value = estimator.step(s, t + 10000);
+    if (value.arrivalCandidate) candidate = true;
+  }
+  run.verify();
+  expect(candidate).toBe(true);
+  expect(phases).toEqual(['running', 'stop', 'running']);
+});
+
+test('a missing recorder callback invalidates only the current distance estimate', () => {
+  const run = replay();
+  const trial = run.trial();
+  const first = run.estimator(leg, 0);
+  // Incomplete callbacks are not in recording.motion. Replay the recorder's
+  // explicit invalidation before any valid sample or receipt timeout.
+  first.invalidate('missing-motion');
+  let departed = false;
+  for (let t = 0; t <= 2000; t += 100) {
+    const s = sample(t, 1);
+    if (trial.step(s)?.guardedRestart === 'running') departed = true;
+    first.step(s, t + 100);
+  }
+  expect(departed).toBe(true);
+  expect(first.snapshotForPeriodicObservation(2200)).toMatchObject({
+    phase: 'invalid',
+    reason: 'missing-motion',
+    arrivalCandidate: false,
+  });
+  const next = run.estimator({ ...leg, fromId: 2, toId: 3 }, 2300);
+  for (let t = 2300; t <= 4300; t += 100) next.step(sample(t, 1), t);
+  const recovered = next.snapshotForPeriodicObservation(4400);
+  expect(recovered.reason).toBeNull();
+  expect(recovered.distanceM).toBeGreaterThan(0);
+  run.verify();
+});
+
+test('duplicate, stale receipt, gap, invalid motion, handoff, held stop and moving fix', () => {
+  const run = replay();
+  const estimator = run.estimator(leg, 10000);
+  const trial = run.trial();
+  trial.startFromMovingFix(0);
+  for (const t of [0, 100, 100, 50, 600, 1101]) {
+    trial.addField(t, 50);
+    const s = sample(t, 0.5);
+    estimator.step(s, t + 10000);
+    trial.step(s, true);
+    if (t === 600) estimator.snapshotForPeriodicObservation(11101);
+  }
+  estimator.snapshotAtReceiptTime(13000);
+  trial.step({ ...sample(1200), rotationDegPerSecond: null });
+  trial.step({ ...sample(1300), acceleration: null });
+  trial.step({ ...sample(1400), acceleration: { x: Number.NaN, y: 0, z: 0 } });
+  trial.step({
+    ...sample(1500),
+    rotationDegPerSecond: Number.POSITIVE_INFINITY,
+  });
+  const badTime = run.estimator(leg);
+  badTime.step(sample(Number.NaN));
+  // The recorder hands the same object to the background listener. Refill only the score window.
+  for (let i = 0; i <= 280; i++) {
+    const t = 18000 + i * 100;
+    const obs = trial.step(
+      sample(t, Math.sin(i * 1.1) * 0.7),
+      true,
+      undefined,
+      null
+    );
+    if (i === 240) expect(obs?.guardedRestart).toBe('running');
+  }
+  trial.markArrivalApplied({ observedMs: 43500, acceptedMs: 46000 });
+  for (let t = 46100; t < 49000; t += 100) trial.step(sample(t, 0.6));
+  const fresh = run.trial();
+  fresh.step(sample(0));
+  const stalled = run.estimator(leg, 0);
+  stalled.snapshotForPeriodicObservation(501);
+  stalled.snapshotForPeriodicObservation(1001);
+  stalled.invalidate('missing-motion');
+  run.verify();
+});
+
+test.each([100, 117, 250, 50])(
+  'handling, irregular delivery and field dropout at %i ms',
+  (interval) => {
+    const run = replay();
+    const estimator = run.estimator(leg);
+    const trial = run.trial();
+    trial.guidanceLeg = {
+      distanceM: null,
+      etaSeconds: 32,
+      getDepartureSensorMs: () => 0,
+    };
+    for (let i = 0; i <= 60000 / interval; i++) {
+      const t = i * interval;
+      const x =
+        t < 5000
+          ? 0.6
+          : t < 30000
+            ? Math.sin(i * 0.7) * 0.7
+            : t < 36500
+              ? -0.75
+              : t < 40000
+                ? 0.45
+                : 0;
+      const s = sample(
+        t,
+        x,
+        t >= 11100 && t < 11800 ? 45 : 0,
+        Math.cos(i) * 0.03,
+        Math.sin(i) * 0.04
+      );
+      if (t < 33000 || t > 48000)
+        trial.addField(t, 50 + (t < 32000 ? (i % 2) * 12 : 0));
+      trial.step(s, true);
+      estimator.step(s, t);
+    }
+    expect(estimator.snapshot().reason).toBe('device-motion');
+    run.verify();
+  }
+);
+
+test('pressure series, vibration departure, commit and resume without assistance', () => {
+  const run = replay();
+  const trial = run.trial();
+  let pressure = new BarometerWindow();
+  let departure = false;
+  let stop = false;
+  for (let i = 0; i <= 900; i++) {
+    const t = i * 100;
+    if (i === 250) trial.syncStopped(t);
+    if (i === 810) pressure = new BarometerWindow();
+    if (i % 10 === 0)
+      pressure.add(
+        t,
+        1020 +
+          (i >= 300 && i < 500
+            ? Math.sin(((i - 300) / 200) * Math.PI) * 1.1
+            : 0)
+      );
+    const obs = trial.step(
+      sample(t, 0, i > 250 ? 60 : 0),
+      true,
+      undefined,
+      i >= 820 ? undefined : pressure
+    );
+    if (obs?.vibrationStartMs != null) departure = true;
+    if (obs?.pressureReleaseConfirmed) {
+      stop = true;
+      trial.markArrivalApplied();
+    }
+  }
+  run.verify();
+  expect(departure).toBe(true);
+  expect(stop).toBe(true);
+});
+
+test('training clock boundaries use seconds and the frozen stop forest', () => {
+  const run = replay();
+  const trial = run.trial();
+  for (let i = 0; i <= 240; i++) {
+    const seconds =
+      i === 190 ? 255.37180300000003 : 260.371803 + (i - 240) * 0.1;
+    const x = i === 190 ? 2 : (((i * 13) % 17) / 17) * (i <= 190 ? 1 : 0.2);
+    const obs = trial.step(sample(seconds * 1000, x));
+    if (i === 240)
+      expect(obs?.stopProbability).toBeCloseTo(0.19436220501187185, 12);
+  }
+  run.verify();
+});
+
+function compareProfiles(recording: ReturnType<typeof profileInput>) {
+  const ts = profileTypeScript(recording);
+  const { status, stdout, stderr } = spawnSync(binary, [], {
+    encoding: 'utf8',
+    input: JSON.stringify({ kind: 'profile', recording }),
+  });
+  if (status !== 0) throw new Error(stderr);
+  const rust = JSON.parse(stdout);
+  expect(rust).toEqual({
+    ...ts,
+    computeMs: expect.any(Number),
+    p95SampleMs: expect.any(Number),
+  });
+  return ts;
+}
+
+test('standalone profile returns the same decision times and candidates without ride callbacks', () => {
+  // A distance candidate on the first leg is independent of the classifier.
+  // The second leg supplies a full vibration window before the next dwell.
+  const result = compareProfiles(profileScenario());
+  expect(result.transitions.map(([, phase]) => phase)).toEqual([
+    'running',
+    'stop',
+    'running',
+  ]);
+  expect(result.candidates).toHaveLength(1);
+});
+
+const recordingPath = process.env.IMU_RECORDING;
+if (recordingPath)
+  test('replays the supplied IMU recording', () => {
+    const recording: Recording = JSON.parse(
+      readFileSync(recordingPath, 'utf8')
+    );
+    if (
+      recording.schemaVersion !== 1 ||
+      recording.mode !== 'imu' ||
+      !recording.motion.length
+    )
+      throw new Error('Expected a nonempty IMU recording (schemaVersion 1)');
+    compareProfiles(profileInput(recording));
+    const run = replay();
+    const trial = run.trial();
+    const field = recording.stopTrial?.field ?? [];
+    let nextField = 0;
+    let current = -1;
+    let estimator: ReturnType<typeof run.estimator> | undefined;
+    for (const { legIndex, sample, observedAtMs } of recording.motion) {
+      if (current !== legIndex) {
+        const { leg } = recording.legs[legIndex];
+        estimator = run.estimator(leg);
+        current = legIndex;
+      }
+      while (
+        nextField < field.length &&
+        field[nextField].timeMs <= sample.timeMs
+      ) {
+        const f = field[nextField++];
+        trial.addField(f.timeMs, f.magnitude);
+      }
+      trial.step(sample, recording.stopTrial?.magneticGuidanceEnabled);
+      estimator?.step(sample, observedAtMs);
+    }
+    run.verify();
+  });
+
+// Exercise the actual owners, including guidance leg callbacks and arrival
+// acknowledgements. The existing suite keeps all station and header assertions.
+if (process.env.TRAINLCD_REPLAY_ROOT) {
+  describe('guidance with Rust comparisons', () => {
+    const factories: typeof import('../src/lib/imuRust') = require('../src/lib/imuRust');
+    const totals = { deviceMotion: 0, estimate: 0, scores: 0, arrivals: 0 };
+    let runs: ReturnType<typeof replay>[];
+    beforeEach(() => {
+      runs = [];
+      jest.spyOn(factories, 'rideTrial').mockImplementation((trial) => {
+        const run = replay();
+        runs.push(run);
+        return run.trial(trial);
+      });
+      jest
+        .spyOn(factories, 'rideEstimator')
+        .mockImplementation((leg, receipt) => {
+          const run = replay();
+          runs.push(run);
+          return run.estimator(leg, receipt);
+        });
+    });
+    afterEach(() => {
+      for (const run of runs) {
+        const counts = run.verify();
+        totals.deviceMotion += counts.deviceMotion;
+        totals.estimate += counts.estimate;
+        totals.scores += counts.scores;
+        totals.arrivals += counts.arrivals;
+      }
+    });
+    afterAll(() => {
+      for (const count of Object.values(totals))
+        expect(count).toBeGreaterThan(0);
+      process.stdout.write(
+        `Rust guidance comparisons ${JSON.stringify(totals)}\n`
+      );
+    });
+    require('./imu-guidance.replay');
+  });
+}
+
+// Additional TrainTrack sets use [seconds, linear xyz, gravity xyz, rotation deg/s].
+if (process.env.IMU_VALIDATION_ROOT) {
+  const root = process.env.IMU_VALIDATION_ROOT;
+  test.each([
+    'magnetic-stop',
+    'restart',
+    'stop-release',
+    'recovery',
+    'recovery-diagnostic',
+  ])('%s validation recordings', (name) => {
+    const { sets }: { sets: Record<string, { samples: number[][] }> } =
+      JSON.parse(
+        readFileSync(resolve(root, `${name}-validation`, 'input.json'), 'utf8')
+      );
+    expect(Object.keys(sets).length).toBeGreaterThan(0);
+    for (const [id, { samples }] of Object.entries(sets)) {
+      const run = replay();
+      const trial = run.trial();
+      const estimator = run.estimator(leg);
+      for (const [
+        seconds,
+        x,
+        y,
+        z,
+        gx,
+        gy,
+        gz,
+        rotationDegPerSecond,
+      ] of samples) {
+        const s = {
+          timeMs: seconds * 1000,
+          acceleration: { x, y, z },
+          accelerationIncludingGravity: { x: x + gx, y: y + gy, z: z + gz },
+          rotationDegPerSecond,
+        };
+        trial.step(s);
+        estimator.step(s);
+      }
+      const counts = run.verify();
+      expect(counts.motion).toBe(samples.length);
+      // This diagnostic recording has only three short bursts (longest 1.07 s).
+      if (name === 'recovery-diagnostic' && id === '89843682') {
+        expect(samples).toHaveLength(24);
+        expect(counts.scores).toBe(0);
+      } else expect(counts.scores).toBeGreaterThan(0);
+    }
+  });
+}
+
+test('native feed filters per-sensor clocks and reports only decisions or distance candidates', () => {
+  const { readMotionSample } =
+    require('../src/lib/imuShadowSensor') as typeof import('../src/lib/imuShadowSensor');
+  const trial = new ImuStopTrial();
+  const estimator = new ImuShadowEstimator(leg, 500);
+  const events: unknown[] = [{ kind: 'leg', leg, receivedAtMs: 500 }];
+  const expected: unknown[] = [null];
+  let last: number | null = null;
+  function feed(timeMs: number, x: number, gravityOffset = 0, rateOffset = 0) {
+    const timestamp = timeMs / 1000;
+    const data = {
+      acceleration: { x, y: 0, z: 0, timestamp },
+      accelerationIncludingGravity: {
+        x,
+        y: 0,
+        z: 9.81,
+        timestamp: timestamp + gravityOffset,
+      },
+      rotationRate: {
+        alpha: 3,
+        beta: 4,
+        gamma: 0,
+        timestamp: timestamp + rateOffset,
+      },
+      rotation: { alpha: 0, beta: 0, gamma: 0, timestamp },
+    } as import('expo-sensors').DeviceMotionMeasurement;
+    const receivedAtMs = 500 + events.length * 90;
+    events.push({ kind: 'deviceMotion', data, magnetic: false, receivedAtMs });
+    const s = readMotionSample(data);
+    if (
+      !s ||
+      s.rotationDegPerSecond == null ||
+      (last != null && s.timeMs <= last)
+    ) {
+      expected.push(null);
+      return;
+    }
+    last = s.timeMs;
+    const decision = trial.step(s);
+    const { arrivalCandidate } = estimator.step(s, receivedAtMs);
+    expected.push(
+      decision || arrivalCandidate
+        ? { timeMs: s.timeMs, decision, arrivalCandidate }
+        : null
+    );
+  }
+  feed(-10, 0);
+  feed(8000, 0, 0.501);
+  feed(9000, 0, 0, -0.501);
+  feed(10000, 0, -0.5, 0.5);
+  for (let i = 1; i <= 450; i++) {
+    const t = 10000 + i * 100;
+    if (i === 3) feed(t, -1, 0, 1);
+    if (i === 7) feed(t, -1, -1);
+    feed(t, i <= 100 ? 1 : i <= 300 ? 0 : i <= 400 ? -1 : 0);
+    if (i === 45) feed(t, -1);
+  }
+  const receipt = 500 + (events.length - 1) * 90;
+  feed(55000, 0); // Same acceleration timestamp.
+  feed(55100, 0, 1); // Incomplete gravity packet.
+  for (const nowMs of [receipt + 500, receipt + 501]) {
+    events.push({ kind: 'observe', nowMs, periodic: false });
+    expected.push(estimator.snapshotAtReceiptTime(nowMs));
+  }
+  const { status, stdout, stderr } = spawnSync(binary, [], {
+    encoding: 'utf8',
+    input: events.map((e) => JSON.stringify(e)).join('\n'),
+  });
+  if (status !== 0) throw new Error(stderr);
+  const actual = stdout
+    .trimEnd()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  expect(actual.length).toBe(expected.length);
+  for (const [i, value] of expected.entries())
+    expect(imuDifference(value, actual[i])).toBeNull();
+  expect(actual.some((r) => r?.arrivalCandidate)).toBe(true);
+  expect(actual.at(-2).reason).toBeNull();
+  expect(actual.at(-1).reason).toBe('sample-gap');
+  expect(actual.find((r) => r?.decision)?.decision.guardedRestart).toBe(
+    'running'
+  );
+});
