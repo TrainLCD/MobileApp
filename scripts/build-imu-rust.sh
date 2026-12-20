@@ -18,7 +18,7 @@ build() {
 }
 
 case "${1:-}" in
-  android)
+  android|android-static)
     ndk="${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to the Android NDK directory}"
     case "$(uname -s)" in
       Darwin) host=darwin-x86_64 ;;
@@ -34,6 +34,14 @@ case "${1:-}" in
         *) echo "Unknown Android ABI: $abi" >&2; exit 1 ;;
       esac
       build "$target"
+      # Gradle links both bindings into one library. The standalone Android
+      # profiler still loads a JNI-only library without React Native.
+      if [[ "$1" == android-static ]]; then
+        out="$module/android/build/rustStatic/$abi"
+        mkdir -p "$out"
+        ln -sf "$target_dir/$target/release/libtrainlcd_imu.a" "$out/libtrainlcd_imu.a"
+        continue
+      fi
       out="$module/android/build/rustJniLibs/$abi"
       mkdir -p "$out"
       compiler="${target/armv7-/armv7a-}"
@@ -58,5 +66,5 @@ case "${1:-}" in
       -library "$target_dir/simulator/libtrainlcd_imu.a" -headers "$module/include" \
       -output "$output"
     ;;
-  *) echo "Usage: bash scripts/build-imu-rust.sh android|ios" >&2; exit 1 ;;
+  *) echo "Usage: bash scripts/build-imu-rust.sh android|android-static|ios" >&2; exit 1 ;;
 esac

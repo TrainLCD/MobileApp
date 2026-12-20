@@ -13,17 +13,26 @@ pub(crate) struct Point {
 }
 
 impl Point {
-    pub fn distance(self, to: Self) -> f64 {
+    fn metres(self, to: Self) -> f64 {
         let lat = self.latitude.to_radians();
         let other = to.latitude.to_radians();
         let delta = (self.longitude - to.longitude).to_radians();
         let dot = other.sin() * lat.sin() + other.cos() * lat.cos() * delta.cos();
-        (dot.clamp(-1., 1.).acos() * A).round()
+        dot.clamp(-1., 1.).acos() * A
+    }
+
+    pub fn distance(self, to: Self) -> f64 {
+        self.metres(to).round()
+    }
+
+    // isPointWithinRadius uses centimetres and an open boundary.
+    pub fn within(self, to: Self, radius: f64) -> bool {
+        (self.metres(to) / 0.01).round() * 0.01 < radius
     }
 
     // Vincenty's inverse formula. As in getPreciseDistance, a non-converging
     // pair (near antipodes) takes the same fallback as a missing endpoint.
-    fn precise(self, to: Self) -> Option<f64> {
+    pub(crate) fn precise(self, to: Self) -> Option<f64> {
         let reduced = |lat: f64| ((1. - F) * lat.to_radians().tan()).atan();
         let (s1, c1) = reduced(self.latitude).sin_cos();
         let (s2, c2) = reduced(to.latitude).sin_cos();
@@ -126,9 +135,14 @@ pub(super) fn nearest(
     })
 }
 
-const MIN_ARRIVAL: f64 = 75.;
-const MAX_ARRIVAL: f64 = 200.;
+pub(crate) const MIN_ARRIVAL: f64 = 75.;
+pub(crate) const MAX_ARRIVAL: f64 = 200.;
 const MAX_APPROACH: f64 = 2000.;
+pub(crate) const MAX_BONUS: f64 = 150.;
+
+pub(crate) fn accuracy_bonus(accuracy: f64) -> f64 {
+    (accuracy * 0.5).clamp(0., MAX_BONUS)
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -153,7 +167,7 @@ impl Radii {
 
     pub fn effective(self, accuracy: Option<f64>, target_speed: Option<f64>) -> Self {
         let accuracy = accuracy.filter(|a| *a > 0.).unwrap_or(0.);
-        let bonus = (accuracy * 0.5).min(150.);
+        let bonus = accuracy_bonus(accuracy);
         let fast = target_speed.is_some_and(|v| v >= 9.) && accuracy > 0. && accuracy < MIN_ARRIVAL;
         Self {
             arrived_threshold: if fast {

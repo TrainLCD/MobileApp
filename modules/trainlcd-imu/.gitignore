@@ -1,2 +1,3 @@
 /android/src/debug/jniLibs/
+/android/.cxx/
 /ios/TrainLCDImuCore.xcframework/

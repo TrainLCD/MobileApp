@@ -82,9 +82,7 @@ fi
       rmSync(root, { recursive: true, force: true });
     },
     invocations() {
-      return readFileSync(countFile, 'utf8')
-        .split('\n')
-        .filter(Boolean);
+      return readFileSync(countFile, 'utf8').split('\n').filter(Boolean);
     },
     baseEnv(overrides = {}) {
       return {
@@ -243,6 +241,28 @@ test('separates cache entries when APP_VARIANT or ENTRY_FILE differs', () => {
   }
 });
 
+test('shares an iOS bundle only when ride guidance and profiling match', () => {
+  const fx = createFixture();
+  try {
+    const bundle = (mode, profile) =>
+      execFileSync(wrapperPath, [], {
+        env: fx.baseEnv({
+          EXPO_PUBLIC_RIDE_GUIDANCE: mode,
+          EXPO_PUBLIC_RIDE_PROFILE: profile,
+        }),
+        stdio: 'pipe',
+      });
+    bundle('rust', '1');
+    bundle('rust');
+    bundle('compare');
+    bundle();
+    bundle('rust', '1');
+    assert.equal(fx.invocations().length, 4);
+  } finally {
+    fx.cleanup();
+  }
+});
+
 test('preserves non-Hermes Sentry report structure on cache hit', () => {
   const fx = createFixture();
   try {
@@ -271,7 +291,11 @@ test('preserves non-Hermes Sentry report structure on cache hit', () => {
     assert.equal(fx.invocations().length, 1);
     const parsedReport = JSON.parse(readFileSync(mainReport, 'utf8'));
     assert.deepEqual(parsedReport, {
-      packager_bundle_path: join(fx.buildDir, 'CanaryTrainLCD.app', 'main.jsbundle'),
+      packager_bundle_path: join(
+        fx.buildDir,
+        'CanaryTrainLCD.app',
+        'main.jsbundle'
+      ),
       packager_sourcemap_path: mainMap,
       hermes_bundle_path: null,
       hermes_sourcemap_path: null,

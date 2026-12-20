@@ -83,6 +83,17 @@ react {
     autolinkLibrariesWithApp()
 }
 
+// Gradle can skip Metro altogether on a second release build. Track both
+// exported settings and the files Expo reads when the shell leaves them unset.
+tasks.withType(com.facebook.react.tasks.BundleHermesCTask).configureEach {
+    ["EXPO_PUBLIC_RIDE_GUIDANCE", "EXPO_PUBLIC_RIDE_PROFILE"].each { key ->
+        inputs.property(key, providers.environmentVariable(key)).optional(true)
+    }
+    inputs.files(fileTree(projectRoot) {
+        include ".env", ".env.local", ".env.production", ".env.production.local"
+    })
+}
+
 /**
  * Set this to true in release builds to optimize the app using [R8](https://developer.android.com/topic/performance/app-optimization/enable-app-optimization).
  */

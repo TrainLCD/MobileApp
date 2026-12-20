@@ -16,9 +16,12 @@ class SensitiveNotificationModule: NSObject {
     content.sound = .default
     content.interruptionLevel = .timeSensitive
     let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
-    let request = UNNotificationRequest(identifier: "time-sensitive—trainlcd",
-                                           content: content,
-                                           trigger: trigger)
+    // An approach and arrival can both be pending during this one-second interval.
+    let request = UNNotificationRequest(
+      identifier: UUID().uuidString,
+      content: content,
+      trigger: trigger
+    )
     let center = UNUserNotificationCenter.current()
     center.add(request) { (error) in
       if let error = error {
