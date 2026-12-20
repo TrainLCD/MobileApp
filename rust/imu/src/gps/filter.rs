@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 const HISTORY: usize = 12;
 const UNDERGROUND_M: f64 = 1500.;
-const BAD_M: f64 = 200.;
+pub(crate) const BAD_M: f64 = 200.;
 const MAX_SPEED: f64 = 100.;
 const COARSE_ALPHA: f64 = 0.3;
 

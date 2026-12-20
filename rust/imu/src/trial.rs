@@ -1,6 +1,7 @@
 use super::{detector::*, features::*, *};
 use Phase::*;
 
+const ROTATION_FIELD_CUTOFF: f64 = 20.;
 const FIELD_CUTOFF: f64 = 1.4281582368892662;
 const PRESSURE_WAVE: f64 = 0.65;
 const STABLE_RANGE: f64 = 0.08;
@@ -85,8 +86,117 @@ struct PlatformRest {
     pressure_since: f64,
     last: f64,
 }
+struct HandlingScore {
+    time: f64,
+    pressure_time: f64,
+    settled: bool,
+    rotating: bool,
+    quiet: bool,
+    horizontal: f64,
+    stop: f64,
+    rest: f64,
+}
+
+struct HandlingStop {
+    departure: f64,
+    field_time: f64,
+    scores: Vec<HandlingScore>,
+}
+
+impl HandlingStop {
+    fn corroborated(&self) -> bool {
+        let scores = &self.scores;
+        let n = scores.len();
+        if n < 2 {
+            return false;
+        }
+        let last = &scores[n - 1];
+        let previous = &scores[n - 2];
+        if !last.rotating
+            || !previous.rotating
+            || last.time - scores[0].time < BRAKE_WINDOW
+            || last.pressure_time <= scores[0].pressure_time
+            || last.horizontal >= SUSTAINED
+            || scores.iter().map(|v| v.rest).sum::<f64>() / (n as f64) < 0.5
+        {
+            return false;
+        }
+        (last.quiet && previous.quiet && scores.iter().all(|v| v.horizontal < DEPARTURE_ACCEL))
+            || (scores.iter().all(|v| v.rotating)
+                && (scores.iter().all(|v| v.settled)
+                    || (scores.iter().all(|v| v.rest >= 0.7 && v.stop >= 0.5)
+                        && scores.iter().map(|v| v.stop).sum::<f64>() / n as f64
+                            >= STOP_PROBABILITY)))
+    }
+}
+
+impl Tunnel {
+    fn handling_stop(
+        &mut self,
+        s: &Step,
+        baro: Evidence,
+        context: &TunnelContext,
+        field: f64,
+        stop: f64,
+    ) -> bool {
+        let t = s.sample.time_ms;
+        let Some(departure) = s
+            .leg
+            .and_then(|l| l.eligible(t))
+            .filter(|d| t - d >= BRAKE_MEMORY && t - context.run_start >= BRAKE_MEMORY)
+        else {
+            self.handling = None;
+            return false;
+        };
+        if field > ROTATION_FIELD_CUTOFF {
+            self.handling = Some(HandlingStop {
+                departure,
+                field_time: t,
+                scores: Vec::new(),
+            });
+            return false;
+        }
+        let Some(candidate) = self
+            .handling
+            .as_mut()
+            .filter(|c| c.departure == departure && t - c.field_time <= BRAKE_MEMORY)
+        else {
+            self.handling = None;
+            return false;
+        };
+        let scores = &mut candidate.scores;
+        let (Some(rest), Some(pressure_time), Some(range), Some(horizontal)) = (
+            s.rest.filter(|r| *r > 0.2),
+            baro.sample_sensor_ms,
+            baro.range_hpa.filter(|r| *r < DEPARTURE_WAVE),
+            context.horizontal.filter(|_| !s.sustained),
+        ) else {
+            scores.clear();
+            return false;
+        };
+        if scores.last().is_some_and(|v| t - v.time > SCORE_GAP) {
+            scores.clear();
+        }
+        scores.push(HandlingScore {
+            time: t,
+            pressure_time,
+            settled: range <= SETTLED_RANGE,
+            rotating: context.rotating,
+            quiet: field <= FIELD_CUTOFF,
+            horizontal,
+            stop,
+            rest,
+        });
+        while scores.len() > 1 && t - scores[1].time >= BRAKE_WINDOW {
+            scores.remove(0);
+        }
+        candidate.corroborated() && settled(s.frames, t / 1000.)
+    }
+}
+
 #[derive(Default)]
 struct Tunnel {
+    handling: Option<HandlingStop>,
     peak: f64,
     stable_since: Option<f64>,
     platform: Option<PlatformRest>,
@@ -96,6 +206,7 @@ struct Tunnel {
 }
 impl Tunnel {
     fn clear_candidates(&mut self) {
+        self.handling = None;
         self.stable_since = None;
         self.platform = None;
         self.short = None;
@@ -217,6 +328,15 @@ impl Tunnel {
                 && s.leg
                     .is_none_or(|l| l.eligible(t).is_some_and(|d| d <= t - BRAKE_MEMORY))
                 && rebound(s.frames, now));
+        if !confirmed
+            && wave
+            && context.magnetic
+            && let (Some(field), Some(stop)) = (context.field, s.p)
+        {
+            confirmed = self.handling_stop(s, baro, context, field, stop);
+        } else if context.due || !context.magnetic {
+            self.handling = None;
+        }
         if confirmed {
             self.peak = 0.;
             self.clear_candidates()
@@ -225,6 +345,9 @@ impl Tunnel {
     }
 }
 struct TunnelContext {
+    field: Option<f64>,
+    rotating: bool,
+    horizontal: Option<f64>,
     due: bool,
     magnetic: bool,
     hold: bool,
@@ -263,6 +386,7 @@ impl Field {
 pub(super) struct Trial {
     frames: Vec<Frame>,
     field: Field,
+    handling_start: Option<f64>,
     previous: Option<Sample>,
     next_score: f64,
     baseline: Confirmed,
@@ -351,7 +475,17 @@ impl Trial {
         samples.drain(..samples.partition_point(|s| s.0 < t - 3000.));
         true
     }
+    pub fn incomplete_motion(&mut self, time: Option<f64>) {
+        if self
+            .last()
+            .is_some_and(|last| time.is_none_or(|t| t > last))
+        {
+            self.handling_start = None;
+            self.tunnel.handling = None;
+        }
+    }
     fn clear_window(&mut self) {
+        self.handling_start = None;
         self.frames.clear();
         self.field.scores.clear();
         self.tunnel.clear_candidates();
@@ -383,6 +517,7 @@ impl Trial {
             self.previous = None;
             return None;
         };
+        let start = *self.handling_start.get_or_insert(t);
         self.frames.push(frame);
         self.previous = Some(sample);
         self.frames
@@ -392,22 +527,35 @@ impl Trial {
         let mut stable = true;
         let mut strong = false;
         let mut deviation = None;
+        let mut handling_field = None;
+        let mut force = None;
         if due {
             self.next_score = now + 0.45;
             p = probability(&self.frames, now);
             let recent = since(&self.frames, now - 2.);
             stable = stable_rotation(recent);
-            strong = self.assisted.is_some()
-                && !stable
+            if (self.tunnel.handling.is_some() || (self.assisted.is_some() && !stable))
                 && recent.len() >= 8
-                && recent.iter().map(|f| f.signals[0].powi(2)).sum::<f64>()
+            {
+                let shaking = recent.iter().map(|f| f.signals[0].powi(2)).sum::<f64>()
                     > recent.len() as f64 * MAX_ACCEL.powi(2);
+                strong = self.assisted.is_some() && !stable && shaking;
+                if !shaking {
+                    force = Some(horizontal(recent).norm());
+                }
+            }
             deviation = self.field.deviation(t);
+            // Only the handling path excludes field samples before the interruption.
+            handling_field = deviation.filter(|_| {
+                let rows = &self.field.samples;
+                rows[rows.partition_point(|r| r.0 < t - 2000.)].0 >= start
+            });
         }
         let veto = stable && deviation > Some(FIELD_CUTOFF);
         let quiet = magnetic && stable && deviation.is_some_and(|v| v <= FIELD_CUTOFF);
         let field_veto = (magnetic && deviation.is_some()).then_some(veto);
-        let suppressed = magnetic && deviation > Some(20.) && field_veto == Some(false);
+        let suppressed =
+            magnetic && deviation > Some(ROTATION_FIELD_CUTOFF) && field_veto == Some(false);
         let baseline = self.baseline.phase;
         let reference = self.magnetic.phase;
         let previous = self.live().phase;
@@ -506,6 +654,9 @@ impl Trial {
             Some(e) if matches!(e.status, Stable | Variable) => {
                 if running {
                     let context = TunnelContext {
+                        field: handling_field,
+                        rotating: !stable,
+                        horizontal: force,
                         due,
                         magnetic,
                         hold: magnetic && self.field.hold(t),
@@ -529,6 +680,7 @@ impl Trial {
             }
         }
         if confirmed {
+            self.tunnel.handling = None;
             self.assisted.get_or_insert_default().stop(t)
         } else if let Some(start) = departure {
             self.assisted.get_or_insert_default().run(t, start)

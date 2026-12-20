@@ -23,6 +23,7 @@ import type { RideEstimator, RideTrial } from '~/lib/imuParity';
 import { rideEstimator, rideTrial } from '~/lib/imuRust';
 import {
   buildLeg,
+  getMotionSampleTimeMs,
   hasReachedImuArrivalTime,
   type Leg,
   MAX_GAP_SECONDS,
@@ -34,6 +35,7 @@ import {
   subscribeImuTrialField,
 } from '~/lib/imuShadowSensor';
 import type { StopTrialObservation, StopTrialPhase } from '~/lib/imuStopTrial';
+import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import { getTrackDistance } from '~/lib/trackDistances';
 import type { LineDirection } from '~/models/Bound';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
@@ -65,6 +67,8 @@ import {
   markImuEtaApproachAtom,
   recordUnresolvedImuRestartAtom,
   resetImuSensorDepartureAtom,
+  rideIdentityAtom,
+  rideKeyAtom,
   sameRouteStation,
   sameRouteStops,
   selectedBoundAtom,
@@ -75,7 +79,6 @@ import {
   stationsAtom,
 } from '~/store/atoms/station';
 import { telemetryEnabledAtom } from '~/store/atoms/telemetry';
-import { approachLeadMinutes } from '~/utils/etaFallback';
 import {
   recordImuDecision,
   recordStopScore,
@@ -125,25 +128,6 @@ export const EnabledImuArrival = () => {
   );
 };
 
-const getImuEtaApproachDelayMs = (
-  departure: ExtractAtomValue<typeof activeImuDepartureAtom>,
-  nowClockMs = monotonicNow()
-): number | null => {
-  const etaSeconds = departure?.leg.etaSeconds;
-  if (
-    departure?.etaDeparture == null ||
-    departure.etaApproaching ||
-    departure.ambiguousStopAt != null ||
-    departure.unresolvedRestart != null ||
-    etaSeconds == null
-  )
-    return null;
-  const leadMs = approachLeadMinutes(etaSeconds / 60) * 60_000;
-  return (
-    departure.etaDeparture.clockMs + etaSeconds * 1000 - leadMs - nowClockMs
-  );
-};
-
 export const DevImuArrival = () => {
   const nativeMotion = useMemo(getAndroidRideMotion, []);
   const nativeMagnetometer = useMemo(getAndroidRideMagnetometer, []);
@@ -151,6 +135,7 @@ export const DevImuArrival = () => {
     Platform.OS === 'ios' || !!nativeMotion?.setRideBackgroundEnabled;
   const store = useStore();
   const origin = useAtomValue(stationAtom);
+  const { key: rideKey, service: serviceKey } = useAtomValue(rideIdentityAtom);
   const originObservedAt = useAtomValue(stationObservationTimeAtom);
   // The displayed stop list can combine separately numbered stations in one group.
   const appTarget = useNextStation(true, origin ?? undefined, undefined, true);
@@ -167,20 +152,26 @@ export const DevImuArrival = () => {
   const tracking = useAtomValue(backgroundLocationTrackingAtom);
   const onRideScreen = focused && !simulation;
   const departure = useAtomValue(activeImuDepartureAtom);
+  const etaDeadline = useRef<{
+    departure: typeof departure;
+    at: number | null;
+  } | null>(null);
+
   useEffect(() => {
     if (!shadowEnabled) {
       if (departure?.etaDeparture)
         store.set(clearImuDepartureAtom, departure.leg);
       return;
     }
-    const delay = getImuEtaApproachDelayMs(departure);
-    if (!departure || delay == null) return;
-    const approach = () => store.set(markImuEtaApproachAtom, departure);
-    if (delay <= 0) {
-      approach();
-      return;
-    }
-    const timer = setTimeout(approach, delay);
+    if (!departure?.etaDeparture || departure.etaApproaching) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = () => {
+      const now = monotonicNow();
+      const at = store.set(markImuEtaApproachAtom, departure, now);
+      etaDeadline.current = { departure, at };
+      if (at != null) timer = setTimeout(check, Math.ceil(at - now));
+    };
+    check();
     return () => clearTimeout(timer);
   }, [departure, shadowEnabled, store]);
 
@@ -188,6 +179,7 @@ export const DevImuArrival = () => {
   const displayedLeg = useRef<Leg | null>(null);
   const session = useRef<{
     recording: boolean;
+    serviceKey: symbol;
     requestedMotionPermission: boolean;
     pendingMotionPermission: Promise<boolean> | null;
     awaitingHandoffSample: boolean;
@@ -361,11 +353,20 @@ export const DevImuArrival = () => {
       return;
     }
 
-    const context = { origin, target, stations, direction, bound, etaRoute };
+    const context = {
+      origin,
+      target,
+      stations,
+      direction,
+      bound,
+      etaRoute,
+      rideKey,
+    };
     const saved = session.current;
     const sameRide =
       !!saved &&
       saved.recording === recording &&
+      saved.serviceKey === serviceKey &&
       sameRouteStops(saved.stations, stations) &&
       sameRouteStation(saved.bound, bound) &&
       saved.direction === direction;
@@ -397,6 +398,7 @@ export const DevImuArrival = () => {
       ? saved
       : {
           recording,
+          serviceKey,
           requestedMotionPermission: false,
           pendingMotionPermission: null,
           awaitingHandoffSample: false,
@@ -428,6 +430,7 @@ export const DevImuArrival = () => {
     }
     session.current = ride;
     const showDeparture = () => {
+      if (store.get(rideKeyAtom) !== rideKey) return;
       // A newer stationary fix can withhold a verified mid-leg departure.
       if (
         ride.awaitingMovingSpeed &&
@@ -466,6 +469,7 @@ export const DevImuArrival = () => {
       showDeparture();
     ride.target = target;
     const matchesVisit = () =>
+      store.get(rideKeyAtom) === rideKey &&
       store.get(stationAtom) === origin &&
       store.get(stationObservationTimeAtom) === originObservedAt &&
       store.get(stationsAtom) === stations &&
@@ -476,6 +480,7 @@ export const DevImuArrival = () => {
     // The recording trial can outlive the visit or its departure after a gap.
     const guidanceLeg = {
       ...leg,
+      rideKey,
       getDepartureSensorMs() {
         return ride.firstDeparture && session.current === ride && matchesVisit()
           ? ride.firstDeparture.sensorMs
@@ -821,7 +826,8 @@ export const DevImuArrival = () => {
             fix,
             context,
             ride.firstDeparture.observedAtMs,
-            Date.now()
+            Date.now(),
+            store.get(rideGuidanceAtom)
           )
             ? fix
             : undefined;
@@ -864,6 +870,11 @@ export const DevImuArrival = () => {
       const applyRecordedPhase = () => {
         if (!ride.recording || session.current !== ride) return;
         const change = store.get(recordedRidePhaseAtom);
+        if (
+          store.get(rideKeyAtom) !== rideKey ||
+          (change?.rideKey != null && change.rideKey !== rideKey)
+        )
+          return;
         const handoff = store.get(backgroundTrialHandoffAtom);
         if (
           !change &&
@@ -989,12 +1000,13 @@ export const DevImuArrival = () => {
         const sample = readMotionSample(data);
         // Android may deliver individual sensors before the first complete sample.
         // The estimator checks the elapsed native time between complete samples.
-        if (
-          !sample ||
-          sample.rotationDegPerSecond == null ||
-          (ride.timeMs != null && sample.timeMs <= ride.timeMs)
-        )
+        if (!sample || sample.rotationDegPerSecond == null) {
+          ride.trial?.noteIncompleteMotion(
+            getMotionSampleTimeMs(data.acceleration?.timestamp)
+          );
           return;
+        }
+        if (ride.timeMs != null && sample.timeMs <= ride.timeMs) return;
         // The validated departure fix may age while the native sensors start.
         if (midLeg && ride.timeMs == null && !store.get(arrivedAtom)) {
           // A refreshed route can reach the store before React replaces its
@@ -1066,9 +1078,19 @@ export const DevImuArrival = () => {
         // Drive the ETA approach deadline from incoming sensor samples as well.
         if (shadowEnabled && session.current === ride) {
           const activeDeparture = store.get(activeImuDepartureAtom);
-          const delay = getImuEtaApproachDelayMs(activeDeparture);
-          if (activeDeparture && delay != null && delay <= 0) {
-            store.set(markImuEtaApproachAtom, activeDeparture);
+          const cached = etaDeadline.current;
+          if (
+            activeDeparture?.etaDeparture &&
+            !activeDeparture.etaApproaching &&
+            (cached?.departure !== activeDeparture ||
+              (cached.at != null && monotonicNow() >= cached.at))
+          ) {
+            const at = store.set(
+              markImuEtaApproachAtom,
+              activeDeparture,
+              monotonicNow()
+            );
+            etaDeadline.current = { departure: activeDeparture, at };
           }
         }
       });
@@ -1205,6 +1227,8 @@ export const DevImuArrival = () => {
     travelsInStoredOrder,
     origin,
     originObservedAt,
+    rideKey,
+    serviceKey,
     appTarget,
     bound,
     direction,

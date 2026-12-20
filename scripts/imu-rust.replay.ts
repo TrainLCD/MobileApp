@@ -557,3 +557,42 @@ test('native feed filters per-sensor clocks and reports only decisions or distan
     'running'
   );
 });
+
+test.each([
+  [null, true],
+  [302, false],
+  [342, false],
+  [272, true],
+] as const)(
+  'phone rotation with incomplete motion at tick %s',
+  (missing, expected) => {
+    const run = replay();
+    const trial = run.trial();
+    const pressure = new BarometerWindow();
+    trial.startFromMovingFix(0);
+    trial.guidanceLeg = {
+      ...leg,
+      etaSeconds: 50,
+      getDepartureSensorMs: () => 0,
+    };
+    const stops: number[] = [];
+    for (let i = 0; i <= 350; i++) {
+      const t = i * 100;
+      trial.addField(t, 50 + (i % 2) * (i <= 300 ? 60 : 10));
+      if (i % 10 === 0) pressure.add(t, i < 180 ? 1021 : 1020);
+      if (i === missing) {
+        trial.noteIncompleteMotion(null);
+        continue;
+      }
+      const obs = trial.step(
+        sample(t, 0, i >= 310 ? 60 : 0),
+        true,
+        undefined,
+        pressure
+      );
+      if (obs?.pressureReleaseConfirmed) stops.push(t);
+    }
+    run.verify();
+    expect(stops).toEqual(expected ? [35000] : []);
+  }
+);

@@ -8,15 +8,36 @@ version = '0.1.0'
 
 android {
   namespace "expo.modules.trainlcdimu"
-  sourceSets.main.jniLibs.srcDirs = ["$buildDir/rustJniLibs"]
+  ndkVersion rootProject.ext.ndkVersion
+  defaultConfig {
+    externalNativeBuild {
+      cmake {
+        arguments "-DANDROID_STL=c++_shared", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
+        abiFilters (*project.property("reactNativeArchitectures").split(","))
+      }
+    }
+  }
+  externalNativeBuild { cmake { path "CMakeLists.txt" } }
+  // The app already packages these from their respective dependencies.
+  packagingOptions {
+    jniLibs.excludes += ["**/libNitroModules.so", "**/libc++_shared.so", "**/libjsi.so"]
+  }
   // Ignore stale libraries from the former debug-only build script.
   sourceSets.debug.jniLibs.srcDirs = []
-  buildFeatures { buildConfig true }
+  buildFeatures {
+    buildConfig true
+    prefab true
+  }
 }
 
 def buildRideEngine = tasks.register("buildRideEngine", Exec) {
   environment "ANDROID_NDK_HOME", new File(android.sdkDirectory, "ndk/${rootProject.ext.ndkVersion}")
   environment "IMU_ANDROID_ABIS", project.property("reactNativeArchitectures").replace(",", " ")
-  commandLine "bash", file("../../../scripts/build-imu-rust.sh"), "android"
+  commandLine "bash", file("../../../scripts/build-imu-rust.sh"), "android-static"
 }
 tasks.named("preBuild").configure { dependsOn buildRideEngine }
+
+dependencies {
+  implementation project(":react-native-nitro-modules")
+  implementation "com.facebook.react:react-android"
+}

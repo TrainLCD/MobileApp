@@ -359,6 +359,19 @@ describe('recovery from coarse fixes during an ETA leg', () => {
     expect(store.get(holdingImuArrivalAtom)).toBe(true);
   });
 
+  it('keeps an IMU arrival across an equivalent refetch but releases it on a new direction', () => {
+    const { store, context, now } = depart(true);
+    expect(store.set(applyImuArrivalAtom, context)).toBe(true);
+    store.set(locationAtom, location(35.04, 2400, now + 60_000));
+    const refreshed = context.stations.map((station) => ({ ...station }));
+    store.set(stationsAtom, refreshed);
+    store.set(stationAtom, refreshed[1]);
+    store.set(selectedBoundAtom, refreshed[2]);
+    expect(store.get(holdingImuArrivalAtom)).toBe(true);
+    store.set(selectedDirectionAtom, 'OUTBOUND');
+    expect(store.get(holdingImuArrivalAtom)).toBe(false);
+  });
+
   it.each([
     { withEta: true, lat: 35, accuracy: 366, held: true },
     { withEta: true, lat: 35.02, accuracy: null, held: true },
@@ -412,6 +425,18 @@ it('金曜のIMU到着後、土曜にセンサーが再起動しても平日停�
 
 describe('underground platform fix releasing fresh-location hold', () => {
   it.each([
+    {
+      label: '75 m accuracy at the lower bound',
+      accuracy: 75,
+      offsetLat: 0.001,
+      expectedHold: null,
+    },
+    {
+      label: '199 m accuracy below the upper bound',
+      accuracy: 199,
+      offsetLat: 0.001,
+      expectedHold: null,
+    },
     {
       label: 'underground 120 m accuracy fix 150 m from target',
       accuracy: 120,

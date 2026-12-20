@@ -3,22 +3,35 @@ import * as Battery from 'expo-battery';
 import type { DeviceMotionMeasurement } from 'expo-sensors';
 import { createStore, Provider } from 'jotai';
 import { AppState, Platform } from 'react-native';
-import { type Station, StopCondition, TransportType } from '~/@types/graphql';
+import {
+  type Station,
+  StopCondition,
+  type TrainType,
+  TransportType,
+} from '~/@types/graphql';
+import { BarometerWindow } from '~/lib/barometerWindow';
 import type { RouteStop } from '~/lib/imuShadow';
 import { getLastImuShadowRecording } from '~/lib/imuShadowRecording';
 import { ImuStopTrial } from '~/lib/imuStopTrial';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import {
+  barometerWindowAtom,
   imuRecordingActiveAtom,
+  imuShadowEnabledAtom,
   recordedGuidanceLegAtom,
   recordedRidePhaseAtom,
   shadowRecordingActiveAtom,
 } from '~/store/atoms/imuShadow';
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
-import { autoModeEnabledAtom, headerStateAtom } from '~/store/atoms/navigation';
+import {
+  autoModeEnabledAtom,
+  headerStateAtom,
+  trainTypeAtom,
+} from '~/store/atoms/navigation';
 import {
   arrivedAtom,
   displayArrivedAtom,
+  rideKeyAtom,
   selectedBoundAtom,
   selectedDirectionAtom,
   stationAtom,
@@ -26,6 +39,7 @@ import {
 } from '~/store/atoms/station';
 import { setI18nConfig } from '~/translation';
 import { exportImuShadow } from '~/utils/exportImuShadow';
+import { feedHandlingStop, handlingStopCases } from '~/utils/test/handlingStop';
 import { ImuShadowPanel } from './ImuShadowPanel';
 
 let mockReceive: ((data: DeviceMotionMeasurement) => void) | undefined;
@@ -1029,6 +1043,80 @@ test('manual arrival labels do not select or clear the classifier guidance leg',
   }
 });
 
+test('keeps a recorded departure off the display after a train change with the same stops', async () => {
+  const previousState = AppState.currentState;
+  AppState.currentState = 'active';
+  jest.useFakeTimers();
+  const store = createStore();
+  const stations = [1, 2, 3].map(
+    (id) => ({ id, line: { transportType: TransportType.Rail } }) as Station
+  );
+  store.set(stationsAtom, stations);
+  store.set(stationAtom, stations[0]);
+  store.set(selectedBoundAtom, stations[2]);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  store.set(headerStateAtom, 'CURRENT_EN');
+  const view = render(
+    <Provider store={store}>
+      <ImuShadowPanel />
+    </Provider>
+  );
+  try {
+    await act(async () => {});
+    act(() => store.set(trainTypeAtom, { typeId: 8, groupId: 4 } as TrainType));
+    const sample = (i: number) =>
+      act(() => {
+        jest.advanceTimersByTime(100);
+        const timestamp = 2 + i / 10;
+        mockReceive?.({
+          acceleration: { x: 1, y: 0, z: 0, timestamp },
+          accelerationIncludingGravity: { x: 1, y: 0, z: 9.81, timestamp },
+          rotation: { alpha: 0, beta: 0, gamma: 0, timestamp },
+          rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp },
+          interval: 100,
+          orientation: 0,
+        });
+      });
+    for (let i = 1; i <= 16; i++) sample(i);
+    expect(getLastImuShadowRecording()?.events).toContainEqual(
+      expect.objectContaining({ kind: 'departure', departureSource: 'imu' })
+    );
+    expect(store.get(recordedRidePhaseAtom)?.phase).toBe('running');
+    expect(store.get(displayArrivedAtom)).toBe(true);
+    expect(store.get(headerStateAtom)).toBe('CURRENT_EN');
+    // Keep using the same sensor, but wait for a fresh running observation
+    // from the new guidance leg to start its ETA clock.
+    act(() => {
+      store.set(trainTypeAtom, { typeId: 9, groupId: 4 } as TrainType);
+      store.set(recordedGuidanceLegAtom, {
+        rideKey: store.get(rideKeyAtom),
+        fromId: 1,
+        toId: 2,
+        etaSeconds: 60,
+        distanceM: 300,
+        missingPairs: [],
+      });
+    });
+    // A steady phase yields no further decisions until the 24 s window fills.
+    act(() => {
+      for (let i = 17; i <= 250; i++) sample(i);
+    });
+    const decisions = getLastImuShadowRecording()?.stopTrial?.decisions.filter(
+      (entry) => entry.timeMs > 3600
+    );
+    expect(decisions?.length).toBeGreaterThan(1);
+    expect(store.get(recordedRidePhaseAtom)).toMatchObject({
+      phase: 'running',
+      rideKey: store.get(rideKeyAtom),
+      timeMs: decisions?.[0].timeMs,
+    });
+  } finally {
+    view.unmount();
+    jest.useRealTimers();
+    AppState.currentState = previousState;
+  }
+});
+
 test('publishes a new running observation once for a manually corrected guidance leg', async () => {
   const previousState = AppState.currentState;
   AppState.currentState = 'active';
@@ -1093,6 +1181,48 @@ test('publishes a new running observation once for a manually corrected guidance
     AppState.currentState = previousState;
   }
 });
+
+test.each(handlingStopCases)(
+  'checks motion continuity before publishing a recorded handling stop (%s)',
+  async (scenario, shouldStop) => {
+    const previous = AppState.currentState;
+    AppState.currentState = 'active';
+    const store = createStore();
+    const pressure = new BarometerWindow();
+    store.set(imuShadowEnabledAtom, true);
+    store.set(barometerWindowAtom, pressure);
+    store.set(recordedGuidanceLegAtom, {
+      fromId: 1,
+      toId: 2,
+      etaSeconds: 45,
+      distanceM: null,
+      missingPairs: [],
+      getDepartureSensorMs: () => 1000,
+    });
+    const screen = render(
+      <Provider store={store}>
+        <ImuShadowPanel />
+      </Provider>
+    );
+    try {
+      await act(async () => fireEvent.press(screen.getByText('Record IMU')));
+      act(() => {
+        feedHandlingStop(
+          scenario,
+          (data) => mockReceive?.(data),
+          (ms, value) => mockField?.(ms, value),
+          (ms, value) => pressure.add(ms, value)
+        );
+      });
+      expect(store.get(recordedRidePhaseAtom)?.phase).toBe(
+        shouldStop ? 'stop' : 'running'
+      );
+    } finally {
+      screen.unmount();
+      AppState.currentState = previous;
+    }
+  }
+);
 
 test('republishes running after a gap and clears stale comparison results on missing rotation', async () => {
   jest.useFakeTimers();

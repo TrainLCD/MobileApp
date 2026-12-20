@@ -14,6 +14,8 @@ import {
   nextScheduledVisit,
 } from '~/lib/imuShadow';
 import type { StopTrialPhase } from '~/lib/imuStopTrial';
+import type { RideGuidance } from '~/lib/rideGuidance/engine';
+import { matchesStopFix } from '~/lib/rideGuidance/stopFix';
 import type {
   activeImuDepartureAtom,
   ImuEtaDeparture,
@@ -48,49 +50,13 @@ export const fixCoversStation = (fix: LocationObject, station: Station) => {
   );
 };
 
-// For an early physical stop, require the entire reported error circle inside
-// the smallest arrival radius. Nearby platforms must be outside that circle
-// even after allowing for their own arrival radius.
 export const fixConfirmsEarlyStop = (
   fix: LocationObject | null,
   ctx: ImuLegContext,
   departureMs: number,
-  now: number
-) => {
-  const accuracy = fix?.coords?.accuracy;
-  if (
-    !fix ||
-    accuracy == null ||
-    !Number.isFinite(accuracy) ||
-    accuracy <= 0 ||
-    accuracy >= ARRIVED_MIN_THRESHOLD ||
-    !(
-      fix.timestamp > departureMs &&
-      fix.timestamp <= now &&
-      now - fix.timestamp <= LOCATION_TIME_INTERVAL
-    ) ||
-    !Number.isFinite(fix.coords.latitude) ||
-    !Number.isFinite(fix.coords.longitude)
-  )
-    return false;
-  const distance = (station: Station) =>
-    station.latitude == null || station.longitude == null
-      ? Number.NaN
-      : getDistance(fix.coords, {
-          latitude: station.latitude,
-          longitude: station.longitude,
-        });
-  return (
-    !sameStop(ctx.origin, ctx.target) &&
-    distance(ctx.target) + accuracy < ARRIVED_MIN_THRESHOLD &&
-    ctx.stations.every(
-      (station) =>
-        sameStop(station, ctx.target) ||
-        distance(station) >
-          ARRIVED_MAX_THRESHOLD + accuracy + getAccuracyBonus(accuracy)
-    )
-  );
-};
+  now: number,
+  engine?: RideGuidance
+) => matchesStopFix(engine, fix, ctx, departureMs, now, true);
 
 type HeldStopRun = {
   kind: 'held-stop';
@@ -540,7 +506,8 @@ export const restartedFromOrigin = (
   run: OriginRun,
   fix: LocationObject | null,
   elapsed: number,
-  now: number
+  now: number,
+  engine: RideGuidance
 ) => {
   const { departure, restartAt, restartFix } = run;
   const { origin, target, unresolvedRestart } = departure;
@@ -556,7 +523,8 @@ export const restartedFromOrigin = (
       restartFix,
       { ...departure, origin: target, target: origin },
       restartAt,
-      restartFix.timestamp
+      restartFix.timestamp,
+      engine
     ) ||
     fix.timestamp <= restartFix.timestamp ||
     fix.timestamp > now ||

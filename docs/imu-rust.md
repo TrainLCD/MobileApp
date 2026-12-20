@@ -5,8 +5,11 @@ iOS と Android の開発版、Canary、本番版では、次の処理に Rust �
 - [#7789](https://github.com/TrainLCD/MobileApp/issues/7789) の IMU による走行距離の推定と発車・停車判定
 - [#7791](https://github.com/TrainLCD/MobileApp/issues/7791) の GPS 測位処理、最寄り駅の選択、接近・到着の判定半径の計算
 
-センサーの購読、ETA による測位の棄却、各判定を組み合わせた駅の確定、表示や通知の更新は TypeScript で行います。
-乗車中に同じ入力を TypeScript 版と並行して処理したり、Rust の呼び出しに失敗したときに TypeScript 版へ切り替えたりすることはありません。
+この2つの処理は乗車中に TypeScript 版と並行して実行しません。呼び出しに失敗した場合の切り替えもありません。
+センサーの購読、ETA による測位の棄却、表示や通知の更新はアプリで行います。
+
+駅を確定する段階でも標準で Rust 版を使い、GPS と IMU の結果に ETA を組み合わせます。
+[乗車判定の比較と切り戻し](ride-guidance.md)に、この段階だけを切り替える手順をまとめました。
 
 ## 端末を使わずに比較する
 
@@ -17,10 +20,10 @@ Node.js 26、npm 11 以降、Rust の stable ツールチェーンを使いま�
 cargo test --locked --manifest-path rust/imu/Cargo.toml
 npm run test:imu-rust
 npm run test:gps-rust
-npm test -- --testMatch '**/ride-rust.replay.ts' --runInBand
+npm run test:ride-rust
 ```
 
-最後のコマンドでは、Expo のネイティブモジュールの代わりに Rust の CLI を使います。
+最後のコマンドでは、Expo Modules と Nitro Modules の呼び出し先を Rust の CLI に置き換えます。
 開発版と本番版の両方の設定で、アプリから入力を渡して結果を受け取る経路を検証します。
 
 Rust のビルド時に、`assets/imu/stop-forest.json` と
@@ -101,7 +104,7 @@ F ライナーでは各点に記録した精度を使い、測位が途切れた
 継続測位と単発測位で処理済み時刻を共有します。単発測位では `maxAccuracy` を `null` にします。
 継続測位では受信時の許容上限を使います。地下向け処理に入る基準はどちらも 1,500 m です。
 ETA の上限を超えたかどうかは TypeScript で一度だけ判定し、`etaRejected` で渡します。
-速度の失効による到着の再判定や IMU 到着後の駅の補正は TypeScript で続けます。
+速度の失効による到着の再判定や IMU 到着後の駅の補正には、[駅の確定に選んだ実装](ride-guidance.md#案内元を選ぶ)を使います。
 
 速度と最寄り駅の計算には球面距離を使い、駅間の判定半径には楕円体上の距離を使います。
 どちらもメートル単位に丸めます。最短距離の座標が複数ある場合は、配列で最初の座標を選びます。
@@ -158,7 +161,8 @@ CLI では標準入力に1行ずつ JSON を渡します。各行に対して結
 ### Android
 
 Gradle の `preBuild` で `reactNativeArchitectures` に合わせて Rust をビルドします。
-Debug と Release の両方に共有ライブラリを組み込みます。
+Debug と Release のいずれも、CMake で JNI と駅判定用の C++ コードを同じ共有ライブラリにリンクします。
+端末で IMU だけを計測するスクリプトでは、従来どおり JNI だけを組み込んで使います。
 
 ```bash
 (cd android && ./gradlew :trainlcd-imu:assembleDebug :trainlcd-imu:assembleRelease)

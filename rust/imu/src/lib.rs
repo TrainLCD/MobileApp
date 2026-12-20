@@ -5,6 +5,7 @@ mod estimate;
 mod features;
 mod ffi;
 mod gps;
+mod guidance;
 mod profile;
 mod sensor;
 mod trial;
@@ -162,6 +163,9 @@ enum Event {
     },
     Snapshot,
     TrialStatus,
+    IncompleteMotion {
+        time_ms: Option<f64>,
+    },
     ResetTrial,
     Field {
         time_ms: f64,
@@ -201,6 +205,7 @@ enum Event {
 
 pub struct Session {
     gps: gps::Pipeline,
+    guidance: Option<Box<guidance::History>>,
     trial: Trial,
     estimator: Option<Estimator>,
     // The guidance listener advances even if the classifier rejects gravity
@@ -212,6 +217,7 @@ impl Default for Session {
         Self {
             trial: Trial::new(),
             gps: gps::Pipeline::default(),
+            guidance: None,
             estimator: None,
             last_device_ms: None,
         }
@@ -220,6 +226,9 @@ impl Default for Session {
 impl Session {
     /// Input and output are single JSON values, identical for replay and the mobile bridge.
     pub fn send(&mut self, input: &str) -> Result<String, String> {
+        if input.trim_start().starts_with('[') {
+            return guidance::send(&mut self.guidance, input);
+        }
         let event: Event = serde_json::from_str(input).map_err(|e| e.to_string())?;
         use Event::*;
         match event {
@@ -232,6 +241,7 @@ impl Session {
                 pressure,
             } => return self.device_motion(data, received_at_ms, magnetic, leg, pressure),
             Profile { recording } => return recording.run(),
+            IncompleteMotion { time_ms } => self.trial.incomplete_motion(time_ms),
             TrialStatus => {
                 let (phase, above) = self.trial.status();
                 return Ok(serde_json::json!({

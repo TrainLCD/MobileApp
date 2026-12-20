@@ -1,0 +1,341 @@
+import type { LocationObject } from 'expo-location';
+import { atom } from 'jotai';
+import type { Station } from '~/@types/graphql';
+import { memoizeWeak } from '~/utils/memoizeLastCalls';
+import { imuDifference } from '../imuParity';
+import { type Answers, type Query, validAnswer } from './queries';
+import { decide, emptyHistory } from './reference';
+import { configuredMode, openGuidanceSession } from './session';
+import type {
+  Action,
+  Decision,
+  Fix,
+  History,
+  Input,
+  Notice,
+  Point,
+  Stop,
+} from './types';
+
+const finite = (value: number | null | undefined) =>
+  value != null && Number.isFinite(value) ? value : null;
+
+export function point(
+  s?: Pick<Station, 'latitude' | 'longitude'> | null
+): Point | null {
+  const latitude = finite(s?.latitude);
+  const longitude = finite(s?.longitude);
+  return latitude == null || longitude == null ? null : { latitude, longitude };
+}
+
+export function observation(fix?: LocationObject | null): Fix | null {
+  return fix
+    ? {
+        point: point(fix.coords),
+        timestamp: finite(fix.timestamp),
+        speed: finite(fix.coords?.speed),
+        accuracy: finite(fix.coords?.accuracy),
+      }
+    : null;
+}
+
+const positions = memoizeWeak((stations: Station[]) => {
+  const slots = new Map<Station, number | null>();
+  const ids = new Map<number, number | null>();
+  stations.forEach((s, i) => {
+    slots.set(s, slots.has(s) ? null : i);
+    if (s.id != null) ids.set(s.id, ids.has(s.id) ? null : i);
+  });
+  return (station: Station): Stop => {
+    const id = station.id ?? null;
+    // A day-specific copy has a different identity. Never guess between
+    // multiple occurrences of the same ID on the return journey.
+    const index =
+      slots.get(station) ?? (id == null ? null : (ids.get(id) ?? null));
+    return { id, index };
+  };
+});
+
+export function stopRef(route: Station[], station: Station): Stop;
+export function stopRef(
+  route: Station[],
+  station?: Station | null
+): Stop | null;
+export function stopRef(route: Station[], station?: Station | null) {
+  return station ? positions(route)(station) : null;
+}
+
+export type Mode = 'typescript' | 'compare' | 'rust';
+// The iOS archive cache treats an empty setting as unset. Keep the
+// TypeScript fallback for unrecognized non-empty values.
+const configured = configuredMode || 'rust';
+const initialMode: Mode =
+  configured === 'rust' || configured === 'compare' ? configured : 'typescript';
+
+export type Frame =
+  | { kind: 'decision'; input: Input; output: Decision }
+  | {
+      kind: 'query';
+      input: Query;
+      output: Answers[keyof Answers];
+      reference: () => Answers[keyof Answers];
+    };
+
+type QueuedNotice = {
+  field: 'arrival' | 'wrong';
+  notice: Notice;
+  // Once a newer notice has reached the OS, this one can no longer
+  // restore an older station, even if its own delivery is cancelled.
+  previous: number | null | undefined;
+};
+
+// A checkpoint only contains decision state. Timetable services, native
+// subscriptions, station objects and speech queues stay with the same store.
+export class RideGuidance {
+  private native?: ReturnType<typeof openGuidanceSession>;
+  private history = emptyHistory();
+  private selected: Mode = initialMode;
+  private matches = 0;
+  private failures = 0;
+  private generation = 0;
+  private waiting?: QueuedNotice[];
+  observer?: (frame: Frame, previous: History) => void;
+
+  get mode() {
+    return this.selected;
+  }
+
+  // Include the publisher in memoized read-only operations, even when a
+  // switch reuses exactly the same fix and route objects.
+  get revision() {
+    return this.generation;
+  }
+
+  get status() {
+    return {
+      mode: this.selected,
+      matches: this.matches,
+      failures: this.failures,
+      revision: this.revision,
+      epoch: this.history.epoch,
+    };
+  }
+
+  get ended() {
+    return this.history.epoch > 0 && !this.history.route;
+  }
+
+  // A decision reserves all its notices, but only the first goes to the OS
+  // immediately. Keep later reservations with the ride across engine switches.
+  private queueNotices(notices: Notice[], previous: History) {
+    for (const [index, notice] of notices.entries()) {
+      if (notice.kind === 'approach') continue;
+      const field = notice.kind === 'arrival' ? 'arrival' : 'wrong';
+      if (index === 0) {
+        this.confirmNotice(field);
+        continue;
+      }
+      this.waiting ??= [];
+      this.waiting.push({
+        notice,
+        field,
+        // The warning is scoped to the next station. A change of target
+        // already retired the old warning in the position decision.
+        previous: field === 'arrival' ? previous.notified.arrival : null,
+      });
+    }
+  }
+
+  private confirmNotice(
+    field: QueuedNotice['field'],
+    end = this.waiting?.length
+  ) {
+    if (!this.waiting || !end) return;
+    for (let i = 0; i < end; i++)
+      if (this.waiting[i].field === field) this.waiting[i].previous = undefined;
+  }
+
+  submitNotice(notice: Notice, enabled: boolean) {
+    const waiting = this.waiting;
+    if (!waiting) return false;
+    const index = waiting.findIndex((item) => item.notice === notice);
+    if (index < 0) return false;
+    const [{ field, previous }] = waiting.splice(index, 1);
+    if (!waiting.length) this.waiting = undefined;
+    if (enabled) {
+      this.confirmNotice(field, index);
+      return true;
+    }
+    if (previous === undefined) return false;
+    // If another decision is waiting on the same field, its rollback must
+    // skip this reservation. Never mutate an already recorded checkpoint.
+    const later = waiting.find((item, i) => i >= index && item.field === field);
+    if (later) later.previous = previous;
+    else if (
+      notice.station.id != null &&
+      this.history.notified[field] === notice.station.id
+    )
+      this.send({ op: 'cancelNotice', field, id: notice.station.id, previous });
+    return false;
+  }
+
+  canResume(at: Stop | null) {
+    const { route, position } = this.history;
+    return (
+      !!route?.bound &&
+      !!at &&
+      !!position &&
+      at.id === position.id &&
+      at.index === position.index
+    );
+  }
+
+  isDwellingAt(at: Stop, since: number) {
+    const { arrived, visit } = this.history;
+    return (
+      arrived &&
+      at.index != null &&
+      this.canResume(at) &&
+      visit?.timestamp === since &&
+      visit.station.id === at.id &&
+      visit.station.index === at.index
+    );
+  }
+
+  switchTo(mode: Mode) {
+    if (mode !== 'typescript' && mode !== 'rust' && mode !== 'compare')
+      throw new Error('Invalid guidance mode');
+    if (mode === this.selected) return;
+    this.native = undefined;
+    this.selected = mode;
+    this.generation++;
+  }
+
+  private session() {
+    if (!this.native) {
+      this.native = openGuidanceSession();
+      // A new session starts at epoch zero on both sides. An ended ride
+      // still carries an epoch that rejects observations from the old route.
+      if (this.history.epoch !== 0)
+        this.native({ kind: 'restoreGuidance', state: this.history });
+    }
+    return this.native;
+  }
+
+  query<Q extends Query>(
+    input: Q,
+    reference: () => Answers[Q['op']]
+  ): Answers[Q['op']] {
+    const answer = this.read(input, reference);
+    this.observer?.(
+      { kind: 'query', input, reference, output: answer },
+      this.history
+    );
+    return answer;
+  }
+
+  private read<Q extends Query>(
+    input: Q,
+    reference: () => Answers[Q['op']]
+  ): Answers[Q['op']] {
+    if (this.selected === 'typescript') return reference();
+    let answer: Answers[Q['op']];
+    try {
+      answer = this.session()<Answers[Q['op']]>({
+        kind: 'rideQuery',
+        query: input,
+      });
+      if (!validAnswer(input, answer)) throw new Error('Invalid query result');
+    } catch {
+      this.rollback(input.op);
+      return reference();
+    }
+    if (this.selected === 'rust') return answer;
+    const expected = reference();
+    const diff = imuDifference(expected, answer);
+    if (diff) this.rollback(input.op, diff);
+    else this.matches++;
+    return expected;
+  }
+
+  private rollback(op: string, field?: string) {
+    this.failures++;
+    this.switchTo('typescript');
+    // A native exception can include the serialized location input.
+    console.warn('[Ride] Stopped Rust guidance', op, field ?? 'bridge');
+  }
+
+  send(action: Action, at = Date.now(), epoch = this.history.epoch): Decision {
+    if (this.waiting && epoch === this.history.epoch) {
+      if (action.op === 'route' || action.op === 'end') {
+        this.waiting = undefined;
+      } else if (
+        action.op === 'manual' ||
+        action.op === 'fix' ||
+        action.op === 'clock'
+      ) {
+        // Release invalid reservations before the next decision. A fresh
+        // fix can arrive while the prior OS call is still pending.
+        for (const { notice, field } of [...this.waiting]) {
+          const id = notice.station.id;
+          if (
+            action.op === 'manual' ||
+            id == null ||
+            (field === 'arrival'
+              ? !action.guidance.targets.includes(id)
+              : action.guidance.next?.id !== id ||
+                action.guidance.warning !== notice.kind)
+          )
+            this.submitNotice(notice, false);
+        }
+      }
+    }
+    const input = { action, at, epoch };
+    const previous = this.history;
+    let result: Decision;
+    if (this.selected === 'typescript') result = decide(previous, input);
+    else {
+      let rust: Decision | undefined;
+      try {
+        const output = this.session()<Decision>({
+          kind: 'guidance',
+          action,
+          at,
+          epoch,
+          previous,
+        });
+        if (
+          !output?.state?.notified ||
+          !Number.isSafeInteger(output.state.epoch) ||
+          typeof output.state.arrived !== 'boolean' ||
+          typeof output.acceptFix !== 'boolean' ||
+          !Array.isArray(output.notices) ||
+          typeof output.reason !== 'string'
+        )
+          throw new Error('Invalid ride decision');
+        rust = output;
+      } catch {
+        // A failed call may have advanced the native object. Retire it and
+        // process this one event from the last published checkpoint.
+        this.rollback(action.op);
+      }
+      if (rust && this.selected === 'rust') result = rust;
+      else {
+        result = decide(previous, input);
+        if (rust) {
+          const diff = imuDifference(result, rust);
+          if (diff) this.rollback(action.op, diff);
+          else this.matches++;
+        }
+      }
+    }
+    this.history = result.state;
+    if (result.notices.length > 1 || (this.waiting && result.notices.length))
+      this.queueNotices(result.notices, previous);
+    this.observer?.({ kind: 'decision', input, output: result }, previous);
+    return result;
+  }
+}
+
+// Derived without dependencies so different Jotai stores never share a ride.
+export const rideGuidanceAtom = atom(() => new RideGuidance());
