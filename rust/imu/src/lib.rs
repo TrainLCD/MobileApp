@@ -99,6 +99,12 @@ struct Sample {
     rotation: Option<Rotation>,
 }
 impl Sample {
+    // A present rotation event can overflow when its components are combined.
+    // Consume its timestamp, but treat the resulting rate as missing in both models.
+    fn finite_rotation(&self) -> Option<f64> {
+        self.rotation_deg_per_second.filter(|rate| rate.is_finite())
+    }
+
     fn horizontal(&self) -> Option<Vector> {
         let a = self.acceleration?;
         let gravity = self.acceleration_including_gravity - a;
@@ -242,7 +248,16 @@ impl Session {
                     last_motion_time_ms: Option<f64>,
                     restart_lookback_ms: f64,
                 }
-                let decision = self.trial.step(sample, magnetic, leg, pressure);
+                // A rejected device frame clears Trial::last(), but switching to
+                // normalized input must not reopen the device listener's clock.
+                let decision = if self
+                    .last_device_ms
+                    .is_some_and(|last| sample.time_ms <= last)
+                {
+                    None
+                } else {
+                    self.trial.step(sample, magnetic, leg, pressure)
+                };
                 return serde_json::to_string(&ResultFrame {
                     decision,
                     last_motion_time_ms: self.trial.last(),

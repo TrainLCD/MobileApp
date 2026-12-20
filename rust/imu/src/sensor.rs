@@ -102,17 +102,55 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn measurement(seconds: f64, z: f64, rate: f64) -> String {
+        serde_json::json!({
+            "kind": "deviceMotion",
+            "magnetic": false,
+            "data": {
+                "acceleration": {"x":0, "y":0, "z":0, "timestamp":seconds},
+                "accelerationIncludingGravity": {"x":0, "y":0, "z":z, "timestamp":seconds},
+                "rotationRate": {"alpha":rate, "beta":rate, "gamma":rate, "timestamp":seconds}
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn overflowing_rotation_resets_the_score_window_and_invalidates_distance() {
+        let mut session = Session::default();
+        session
+            .send(r#"{"kind":"leg","leg":{"distanceM":300}}"#)
+            .unwrap();
+        for i in 0..240 {
+            session
+                .send(&measurement(i as f64 / 10., 9.81, 0.))
+                .unwrap();
+        }
+        // Each component is finite, but the norm overflows at the first score.
+        let output = session.send(&measurement(24., 9.81, 1.1e308)).unwrap();
+        assert_eq!(output, "null");
+        assert_eq!(session.trial.last(), None);
+        let state = session.estimator.as_ref().unwrap().snapshot();
+        assert_eq!(state.reason.as_deref(), Some("missing-motion"));
+        // Fast, finite rotation is still a valid sample for the next window.
+        session.send(&measurement(24.1, 9.81, 20.)).unwrap();
+        assert_eq!(session.trial.last(), Some(24100.));
+    }
+
     #[test]
     fn invalid_gravity_cannot_reopen_the_same_device_timestamp() {
         let mut session = Session::default();
-        let event = |z| {
+        let event = |z| measurement(1., z, 0.);
+        let normalized = |time_ms| {
             serde_json::json!({
-                "kind": "deviceMotion",
+                "kind": "motion",
                 "magnetic": false,
-                "data": {
-                    "acceleration": {"x":0, "y":0, "z":0, "timestamp":1},
-                    "accelerationIncludingGravity": {"x":0, "y":0, "z":z, "timestamp":1},
-                    "rotationRate": {"alpha":0, "beta":0, "gamma":0, "timestamp":1}
+                "sample": {
+                    "timeMs": time_ms,
+                    "acceleration": {"x":0, "y":0, "z":0},
+                    "accelerationIncludingGravity": {"x":0, "y":0, "z":9.81},
+                    "rotationDegPerSecond": 0
                 }
             })
             .to_string()
@@ -120,6 +158,12 @@ mod tests {
         session.send(&event(0.)).unwrap();
         session.send(&event(9.81)).unwrap();
         assert_eq!(session.trial.last(), None);
+        for t in [900., 1000.] {
+            session.send(&normalized(t)).unwrap();
+            assert_eq!(session.trial.last(), None);
+        }
+        session.send(&normalized(1100.)).unwrap();
+        assert_eq!(session.trial.last(), Some(1100.));
         session.send(r#"{"kind":"resetTrial"}"#).unwrap();
         session.send(&event(9.81)).unwrap();
         assert_eq!(session.trial.last(), Some(1000.));

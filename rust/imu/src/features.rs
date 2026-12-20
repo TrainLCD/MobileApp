@@ -69,7 +69,7 @@ impl Frame {
                 signals: [
                     horizontal.norm(),
                     vertical.abs(),
-                    s.rotation_deg_per_second?,
+                    s.finite_rotation()?,
                     change,
                 ],
             },

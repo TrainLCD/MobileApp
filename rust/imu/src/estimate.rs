@@ -155,7 +155,7 @@ impl Estimator {
         if dt > GAP_MS / 1000. {
             return self.invalidate("sample-gap");
         }
-        let Some((a, rotation)) = s.horizontal().zip(s.rotation_deg_per_second) else {
+        let Some((a, rotation)) = s.horizontal().zip(s.finite_rotation()) else {
             return self.invalidate("missing-motion");
         };
         let norm = a.norm();
