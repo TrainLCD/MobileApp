@@ -12,6 +12,7 @@ import { rideEstimator, rideTrial } from '~/lib/imuRust';
 import {
   buildLeg,
   type Estimate,
+  getMotionSampleTimeMs,
   MAX_GAP_SECONDS,
   type RouteStop,
 } from '~/lib/imuShadow';
@@ -704,6 +705,9 @@ export const ImuShadowPanel = () => {
         // Use the gravity-free acceleration timestamp on both platforms, never JS receipt time.
         const sample = readMotionSample(data);
         if (!sample) {
+          trial.noteIncompleteMotion(
+            getMotionSampleTimeMs(data.acceleration?.timestamp)
+          );
           clearTrialDisplay();
           const leg = recording.legs.at(-1);
           if (leg) leg.missingMotionSample = true;

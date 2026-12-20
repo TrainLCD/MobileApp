@@ -24,6 +24,7 @@ type Pressure =
 
 export type ImuEvent =
   | { kind: 'resetTrial' }
+  | { kind: 'incompleteMotion'; timeMs: number | null }
   | { kind: 'moving' | 'stopped'; timeMs: number }
   | { kind: 'applied'; comparison?: { observedMs: number; acceptedMs: number } }
   | { kind: 'field'; timeMs: number; magnitude: number }
@@ -59,7 +60,7 @@ export type CompareImu = (event: ImuEvent, expected: ImuResult) => void;
 
 export function eventTimeMs(event: ImuEvent): number | undefined {
   if ('sample' in event) return event.sample.timeMs;
-  if ('timeMs' in event) return event.timeMs;
+  if ('timeMs' in event) return event.timeMs ?? undefined;
   if ('nowMs' in event) return event.nowMs;
   if (event.kind === 'deviceMotion' && event.data.acceleration)
     return event.data.acceleration.timestamp * 1000;
@@ -240,6 +241,10 @@ export function compareTrial(
     },
     get restartLookbackMs() {
       return trial.restartLookbackMs;
+    },
+    noteIncompleteMotion(timeMs) {
+      trial.noteIncompleteMotion(timeMs);
+      compare({ kind: 'incompleteMotion', timeMs }, null);
     },
     addField(timeMs, magnitude) {
       const accepted = trial.addField(timeMs, magnitude);

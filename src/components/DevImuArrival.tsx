@@ -23,6 +23,7 @@ import type { RideEstimator, RideTrial } from '~/lib/imuParity';
 import { rideEstimator, rideTrial } from '~/lib/imuRust';
 import {
   buildLeg,
+  getMotionSampleTimeMs,
   hasReachedImuArrivalTime,
   type Leg,
   MAX_GAP_SECONDS,
@@ -989,12 +990,13 @@ export const DevImuArrival = () => {
         const sample = readMotionSample(data);
         // Android may deliver individual sensors before the first complete sample.
         // The estimator checks the elapsed native time between complete samples.
-        if (
-          !sample ||
-          sample.rotationDegPerSecond == null ||
-          (ride.timeMs != null && sample.timeMs <= ride.timeMs)
-        )
+        if (!sample || sample.rotationDegPerSecond == null) {
+          ride.trial?.noteIncompleteMotion(
+            getMotionSampleTimeMs(data.acceleration?.timestamp)
+          );
           return;
+        }
+        if (ride.timeMs != null && sample.timeMs <= ride.timeMs) return;
         // The validated departure fix may age while the native sensors start.
         if (midLeg && ride.timeMs == null && !store.get(arrivedAtom)) {
           // A refreshed route can reach the store before React replaces its

@@ -4,12 +4,15 @@ import type { DeviceMotionMeasurement } from 'expo-sensors';
 import { createStore, Provider } from 'jotai';
 import { AppState, Platform } from 'react-native';
 import { type Station, StopCondition, TransportType } from '~/@types/graphql';
+import { BarometerWindow } from '~/lib/barometerWindow';
 import type { RouteStop } from '~/lib/imuShadow';
 import { getLastImuShadowRecording } from '~/lib/imuShadowRecording';
 import { ImuStopTrial } from '~/lib/imuStopTrial';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import {
+  barometerWindowAtom,
   imuRecordingActiveAtom,
+  imuShadowEnabledAtom,
   recordedGuidanceLegAtom,
   recordedRidePhaseAtom,
   shadowRecordingActiveAtom,
@@ -26,6 +29,7 @@ import {
 } from '~/store/atoms/station';
 import { setI18nConfig } from '~/translation';
 import { exportImuShadow } from '~/utils/exportImuShadow';
+import { feedHandlingStop, handlingStopCases } from '~/utils/test/handlingStop';
 import { ImuShadowPanel } from './ImuShadowPanel';
 
 let mockReceive: ((data: DeviceMotionMeasurement) => void) | undefined;
@@ -1093,6 +1097,48 @@ test('publishes a new running observation once for a manually corrected guidance
     AppState.currentState = previousState;
   }
 });
+
+test.each(handlingStopCases)(
+  'checks motion continuity before publishing a recorded handling stop (%s)',
+  async (scenario, shouldStop) => {
+    const previous = AppState.currentState;
+    AppState.currentState = 'active';
+    const store = createStore();
+    const pressure = new BarometerWindow();
+    store.set(imuShadowEnabledAtom, true);
+    store.set(barometerWindowAtom, pressure);
+    store.set(recordedGuidanceLegAtom, {
+      fromId: 1,
+      toId: 2,
+      etaSeconds: 45,
+      distanceM: null,
+      missingPairs: [],
+      getDepartureSensorMs: () => 1000,
+    });
+    const screen = render(
+      <Provider store={store}>
+        <ImuShadowPanel />
+      </Provider>
+    );
+    try {
+      await act(async () => fireEvent.press(screen.getByText('Record IMU')));
+      act(() => {
+        feedHandlingStop(
+          scenario,
+          (data) => mockReceive?.(data),
+          (ms, value) => mockField?.(ms, value),
+          (ms, value) => pressure.add(ms, value)
+        );
+      });
+      expect(store.get(recordedRidePhaseAtom)?.phase).toBe(
+        shouldStop ? 'stop' : 'running'
+      );
+    } finally {
+      screen.unmount();
+      AppState.currentState = previous;
+    }
+  }
+);
 
 test('republishes running after a gap and clears stale comparison results on missing rotation', async () => {
   jest.useFakeTimers();

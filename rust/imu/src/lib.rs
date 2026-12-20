@@ -162,6 +162,9 @@ enum Event {
     },
     Snapshot,
     TrialStatus,
+    IncompleteMotion {
+        time_ms: Option<f64>,
+    },
     ResetTrial,
     Field {
         time_ms: f64,
@@ -232,6 +235,7 @@ impl Session {
                 pressure,
             } => return self.device_motion(data, received_at_ms, magnetic, leg, pressure),
             Profile { recording } => return recording.run(),
+            IncompleteMotion { time_ms } => self.trial.incomplete_motion(time_ms),
             TrialStatus => {
                 let (phase, above) = self.trial.status();
                 return Ok(serde_json::json!({

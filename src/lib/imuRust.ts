@@ -54,6 +54,10 @@ export function rideTrial(
     get restartLookbackMs() {
       return status().restartLookbackMs;
     },
+    noteIncompleteMotion(timeMs) {
+      if (last != null && (timeMs == null || timeMs > last))
+        send({ kind: 'incompleteMotion', timeMs });
+    },
     addField(timeMs, magnitude) {
       return (
         Number.isFinite(timeMs) &&
