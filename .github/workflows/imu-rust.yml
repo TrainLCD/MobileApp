@@ -1,0 +1,59 @@
+name: IMU Rust parity
+
+on:
+  pull_request:
+    paths:
+      - 'assets/imu/**'
+      - 'rust/imu/**'
+      - 'modules/trainlcd-imu/**'
+      - 'src/lib/imu*.ts'
+      - 'src/lib/gpsRust*.ts'
+      - 'src/lib/gpsComparisonHarness.ts'
+      - 'src/lib/rustComparison.ts'
+      - 'src/store/atoms/location.ts'
+      - 'src/utils/handleTrackingLocation.ts'
+      - 'src/hooks/useNearestStation.ts'
+      - 'src/hooks/useThreshold.ts'
+      - 'src/hooks/useRefreshStation.ts'
+      - 'src/constants/location.ts'
+      - 'src/constants/threshold.ts'
+      - 'src/utils/accuracyBonus.ts'
+      - 'src/utils/test/gpxTrack.ts'
+      - 'scripts/gps-rust.replay.tsx'
+      - 'scripts/ride-rust.replay.ts'
+      - 'src/lib/rideSession.ts'
+      - 'ios/Podfile'
+      - 'jest.setup.js'
+      - 'assets/gpx/FLinerSeibu.gpx'
+      - 'assets/gpx/SampleJY.gpx'
+      - 'assets/gpx/SampleTohokuShinkansen.gpx'
+      - 'src/lib/barometerWindow.ts'
+      - 'src/components/DevImuArrival.tsx'
+      - 'src/components/ImuShadowPanel.tsx'
+      - 'src/store/atoms/imuShadow.ts'
+      - 'scripts/imu-rust.replay.ts'
+      - 'scripts/imu-profile-scenario.ts'
+      - 'scripts/imu-guidance.replay.tsx'
+      - 'research/imu/android-profile/**'
+      - 'scripts/build-imu-rust.sh'
+      - '.github/workflows/imu-rust.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: cargo fmt --manifest-path rust/imu/Cargo.toml --check
+      - run: cargo clippy --locked --manifest-path rust/imu/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path rust/imu/Cargo.toml
+      - run: npm run test:imu-rust
+      - run: npm run test:gps-rust
+      - run: npm test -- --testMatch '**/ride-rust.replay.ts' --runInBand

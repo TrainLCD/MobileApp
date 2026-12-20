@@ -9,6 +9,7 @@ import {
   LOCATION_TIME_INTERVAL,
   NEEDS_LOCATION_HEARTBEAT,
 } from '~/constants/location';
+import { gpsGeometry } from '~/lib/gpsRust';
 import {
   lastUsableRecoveryFixAtom,
   resolveRecoveryPlatform,
@@ -45,10 +46,6 @@ import navigationState, {
 import notifyState from '../store/atoms/notify';
 import stationState from '../store/atoms/station';
 import { isJapanese, translate } from '../translation';
-import {
-  getAccuracyBonus,
-  getEffectiveArrivalThreshold,
-} from '../utils/accuracyBonus';
 import getIsPass from '../utils/isPass';
 import sendNotificationAsync from '../utils/native/ios/sensitiveNotificationMoudle';
 import { sameStop } from '../utils/stationVisits';
@@ -132,18 +129,19 @@ export const useRefreshStation = (): void => {
   const arrived = useAtomValue(displayArrivedAtom);
   const autoModeEnabled = useAtomValue(autoModeEnabledAtom);
   const supersededLocation = useAtomValue(supersededLocationAtom);
-  // GPS精度に応じた実効閾値を算出する。補正の式はDevOverlayの診断表示と共有する
-  // (呼び出し側で組み直すと、持ち出した実効閾値が実際の判定と食い違う)
-  const accuracyBonus = useMemo(() => getAccuracyBonus(accuracy), [accuracy]);
-
-  const effectiveArrivedThreshold = getEffectiveArrivalThreshold(
-    arrivedThreshold,
-    accuracy,
+  const targetSpeed =
     etaTarget && nearestStation && sameStop(nearestStation, etaTarget)
       ? location?.coords.speed
-      : null
+      : null;
+  const {
+    arrivedThreshold: effectiveArrivedThreshold,
+    approachingThreshold: effectiveApproachingThreshold,
+  } = gpsGeometry.effective(
+    arrivedThreshold,
+    approachingThreshold,
+    accuracy,
+    targetSpeed
   );
-  const effectiveApproachingThreshold = approachingThreshold + accuracyBonus;
 
   // iOSの到着判定では測位を受け取った時点の速度を使う。駅情報の更新だけで
   // 走行中の速度が失効したり、低速時の再判定を迂回したりしないようにする。

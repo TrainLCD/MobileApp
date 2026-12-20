@@ -5,6 +5,7 @@ import { Platform } from 'react-native';
 import type { LineType } from '~/@types/graphql';
 import { MAX_PERMIT_ACCURACY } from '~/constants/location';
 import { BAD_ACCURACY_THRESHOLD } from '~/constants/threshold';
+import { gpsComparison, gpsEngine } from '~/lib/gpsRust';
 import { getEtaPositionNow } from '~/utils/etaPhaseNow';
 import { isBeyondEtaProgress } from '~/utils/etaProgressBound';
 import type { LocationProcessingOutcome } from '~/utils/locationDeliveryDiagnostics';
@@ -201,6 +202,8 @@ export const resetLocationState = () => {
   recoveryState.ios = { pending: false, candidate: null };
   resetEtaBoundHold();
   resetLocationPipelineStats();
+  if (gpsEngine) gpsEngine.resetFilter();
+  else gpsComparison()?.resetFilter();
 };
 
 // ワープ対策フィルタによる棄却有無を記録する。handleTrackingLocationから
@@ -322,7 +325,9 @@ const isImplausibleByEta = (location: Location.LocationObject): boolean => {
 export const setLocation = (
   location: Location.LocationObject
 ): LocationProcessingOutcome => {
-  const outcome = filterLocation(location);
+  const outcome = gpsEngine
+    ? finishNativeLocation(location)
+    : filterLocation(location);
   if (outcome !== 'accepted') {
     store.set(supersededLocationAtom, store.get(locationAtom));
   } else if (store.get(supersededLocationAtom)) {
@@ -330,6 +335,41 @@ export const setLocation = (
   }
   return outcome;
 };
+
+// Begin has already consumed the OS timestamp and checked the delivery limit.
+// Advance the ETA hold exactly once, then publish only the Rust decision.
+function finishNativeLocation(
+  location: Location.LocationObject
+): LocationProcessingOutcome {
+  store.set(locationAccuracyOutlierAtom, false);
+  const { outcome, point, history, skipSmoothing } = gpsEngine.finish(
+    location,
+    Platform.OS === 'ios',
+    isImplausibleByEta(location)
+  );
+  const lineType = store.get(stationState).station?.line?.lineType ?? null;
+  const previous = store.get(smoothingDecisionAtom);
+  if (
+    previous.lineType !== lineType ||
+    previous.skipSmoothing !== skipSmoothing
+  )
+    store.set(smoothingDecisionAtom, { lineType, skipSmoothing });
+  if (outcome === 'accepted') {
+    if (!point) throw new Error('Missing accepted GPS point');
+    const { latitude, longitude } = location.coords;
+    store.set(
+      locationAtom,
+      latitude === point.latitude && longitude === point.longitude
+        ? location
+        : { ...location, coords: { ...location.coords, ...point } }
+    );
+    countAcceptedLocation();
+  } else if (outcome === 'rejectedByEta') countLocationRejectedByEta();
+  else if (outcome === 'rejectedBySpeed') countLocationRejectedBySpeed();
+  else if (outcome === 'rejectedByAccuracy') countLocationRejectedByAccuracy();
+  store.set(accuracyHistoryAtom, history);
+  return outcome;
+}
 
 const filterLocation = (
   location: Location.LocationObject

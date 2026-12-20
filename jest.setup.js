@@ -143,3 +143,13 @@ jest.mock("react-native-maps", () => {
     Circle: make("Circle"),
   };
 });
+
+// Jest has no Expo native runtime. Replay suites exercise the Rust CLI separately.
+jest.mock('~/lib/imuRust', () => ({
+  rideTrial: (diagnose) => new (require('~/lib/imuStopTrial').ImuStopTrial)(diagnose),
+  rideEstimator: (leg, receipt) => new (require('~/lib/imuShadow').ImuShadowEstimator)(leg, receipt),
+}));
+jest.mock('~/lib/gpsRust', () => ({
+  ...require('~/lib/gpsComparisonHarness'),
+  gpsEngine: null,
+}));
