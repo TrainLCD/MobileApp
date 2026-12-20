@@ -31,6 +31,8 @@ on:
       - 'src/utils/passedStation.ts'
       - 'src/constants/duration.ts'
       - 'src/lib/rideGuidance/**'
+      - 'src/utils/native/ios/sensitiveNotificationMoudle.ts'
+      - 'metro.config.js'
       - 'scripts/ride-guidance.setup.ts'
       - 'scripts/ride-guidance.transport.ts'
       - 'package.json'

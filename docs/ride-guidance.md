@@ -18,6 +18,11 @@ JavaScript のバンドルを作成するときに `EXPO_PUBLIC_RIDE_GUIDANCE` �
 | `compare` | 同じ入力を両方で処理します | TypeScript |
 | `rust` | Rust | Rust |
 
+案内元や計測の設定を変更したら、Metro を起動し直すか、配布用のバンドルを再作成します。
+`EXPO_PUBLIC_RIDE_GUIDANCE` と `EXPO_PUBLIC_RIDE_PROFILE` の組み合わせごとに
+[Metro の変換結果](../metro.config.js)を分けます。
+[Android のビルド](../android/app/build.gradle)と [iOS のアーカイブ内での再利用](../ios/scripts/bundle-react-native-cached.sh)でも、両方の設定を照合します。
+
 経路と ETA の取得、運行日の照合、駅オブジェクトと経路上の位置の対応付けはアプリで行います。
 センサーの購読や権限の管理、バックグラウンド実行の方法は変わりません。
 案内元を切り替えても、画面や音声案内では同じ Jotai ストアを購読します。

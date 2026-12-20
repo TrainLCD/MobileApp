@@ -176,6 +176,30 @@ test.each([true, false])(
   }
 );
 
+it('keeps Metro transforms separate for each ride publisher and the optional profiler', () => {
+  const cacheVersion = (mode?: string, profile?: string) =>
+    execFileSync(
+      process.execPath,
+      ['-e', "process.stdout.write(require('./metro.config.js').cacheVersion)"],
+      {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXPO_PUBLIC_RIDE_GUIDANCE: mode,
+          EXPO_PUBLIC_RIDE_PROFILE: profile,
+        },
+      }
+    );
+  const versions = [
+    cacheVersion(),
+    cacheVersion('compare'),
+    cacheVersion('rust'),
+    cacheVersion('rust', '1'),
+  ];
+  expect(new Set(versions).size).toBe(4);
+  expect(cacheVersion('rust')).toBe(versions[2]);
+});
+
 describe('ride guidance checkpoints', () => {
   const { RideGuidance, stopRef } = jest.requireActual<
     typeof import('~/lib/rideGuidance/engine')
