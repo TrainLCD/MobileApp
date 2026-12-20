@@ -5,6 +5,7 @@ import { Platform } from 'react-native';
 import type { LineType } from '~/@types/graphql';
 import { MAX_PERMIT_ACCURACY } from '~/constants/location';
 import { BAD_ACCURACY_THRESHOLD } from '~/constants/threshold';
+import { gpsComparison } from '~/lib/gpsRust';
 import { getEtaPositionNow } from '~/utils/etaPhaseNow';
 import { isBeyondEtaProgress } from '~/utils/etaProgressBound';
 import type { LocationProcessingOutcome } from '~/utils/locationDeliveryDiagnostics';
@@ -201,6 +202,7 @@ export const resetLocationState = () => {
   recoveryState.ios = { pending: false, candidate: null };
   resetEtaBoundHold();
   resetLocationPipelineStats();
+  if (__DEV__) gpsComparison()?.resetFilter();
 };
 
 // ワープ対策フィルタによる棄却有無を記録する。handleTrackingLocationから

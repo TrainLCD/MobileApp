@@ -1,9 +1,10 @@
-# IMU の Rust 版を比較する
+# IMU と GPS の Rust 版を比較する
 
 [#7790](https://github.com/TrainLCD/MobileApp/issues/7790) の第1段階として、
 [#7789](https://github.com/TrainLCD/MobileApp/issues/7789) の走行推定と発車・停車判定を比較します。
+第2段階の [#7791](https://github.com/TrainLCD/MobileApp/issues/7791) では、
+GPS の測位処理、最寄り駅の選択、接近・到着の判定半径を比較します。
 駅の確定、表示、通知には引き続き TypeScript 版の結果だけを使います。
-GPS のフィルタや経路の選択は変更しません。
 
 ## 端末を使わずに比較する
 
@@ -13,6 +14,7 @@ Node.js 26、npm 11 以降、Rust の stable ツールチェーンを使いま�
 ```bash
 cargo test --locked --manifest-path rust/imu/Cargo.toml
 npm run test:imu-rust
+npm run test:gps-rust
 ```
 
 Rust のビルド時に、`assets/imu/stop-forest.json` と
@@ -59,7 +61,47 @@ IMU_VALIDATION_ROOT="$data" npm run test:imu-rust
 - `IMU_VALIDATION_ROOT` では `magnetic-stop`、`restart`、`stop-release`、
   `recovery`、`recovery-diagnostic` の各 `*-validation/input.json` を使います。
 
-## 入力と状態の寿命
+## GPS の比較範囲
+
+`scripts/gps-rust.replay.tsx` では、アプリの測位処理とフックを実行します。
+開発版でネイティブモジュールに渡す入力を順に Rust の CLI に送り、各回の出力を照合します。
+同じ GPX を iOS と Android の両方の処理で再生します。
+山手線と東北新幹線では報告精度を 30 m に設定します。
+F ライナーでは各点に記録した精度を使い、測位が途切れた区間は補間せずに再生します。
+合成データでは重複と遅延、時計の巻き戻り、地下からの復帰を検証します。
+鉄道とバスの同距離の候補、直通運転の接続駅、通過駅、環状線で駅配列の端をまたぐ場合も確認します。
+
+| 比較項目 | 許容する絶対誤差 |
+| --- | --- |
+| 受理・棄却の理由、精度履歴、精度外れ値と平滑化の省略の有無 | 完全一致 |
+| 駅 ID、元の駅配列での位置、接近・到着の判定半径 | 完全一致 |
+| 受理した緯度と経度 | それぞれ 0.0000000001 度 |
+
+`src/lib/gpsRust.ts` の `GpsEvent` は IMU と同じ CLI とネイティブモジュールで扱います。
+`kind` は `gps` です。次の処理を `op` で指定します。
+
+| 入力 | 処理 |
+| --- | --- |
+| `probe` | 補完測位が新しいかどうかを調べます。処理済み時刻は更新しません。 |
+| `fix` | 測位時刻と受信時の時計を照合し、精度と速度を判定して位置を平滑化します。 |
+| `route` | 選択済みの駅一覧を置き換えます。座標のない駅も元の位置に残します。 |
+| `nearest` | Rust で最後に受理した位置から最寄り駅を選びます。表示位置を直接変更した場合は、指定の座標を今回の探索だけに使います。 |
+| `threshold` | 現在駅と次駅の座標から判定半径を求めます。距離が 0 の場合や計算できない場合は上限値を使います。 |
+| `effective` | 報告精度による補正と、IMU の対象駅へ向かう速度による到着圏の制限を適用します。 |
+| `resetClock`、`resetFilter` | テストで処理済み時刻とフィルタを個別に初期化します。 |
+
+継続測位と単発測位で処理済み時刻を共有します。単発測位では `maxAccuracy` を `null` にします。
+継続測位では受信時の許容上限を使います。地下向け処理に入る基準はどちらも 1,500 m です。
+ETA の上限を超えたかどうかは TypeScript で一度だけ判定し、`etaRejected` で渡します。
+速度の失効による到着の再判定や IMU 到着後の駅の補正は TypeScript で続けます。
+
+速度と最寄り駅の計算には球面距離を使い、駅間の判定半径には楕円体上の距離を使います。
+どちらもメートル単位に丸めます。最短距離の座標が複数ある場合は、配列で最初の座標を選びます。
+その座標に現在駅と次駅が重なる場合は現在駅を優先します。
+配列外の駅を選んだときは `routeIndex` を `null` にします。
+駅一覧を切り替えても測位の履歴は維持します。
+
+## IMU の入力と状態の寿命
 
 `src/lib/imuParity.ts` の `ImuEvent` と Rust の `Session` を共通の境界にします。
 端末では Expo Modules から C ABI を呼び出します。Android では JNI を経由します。
@@ -145,6 +187,12 @@ Rust の出力は案内のアトムに書き込みません。
 `sessions` は生成したインスタンス数です。`matches` は一致した入力の数です。
 `mismatches` は不一致、`errors` は呼び出し失敗の累計です。
 ライブラリがない場合や比較を無効にした場合は、案内を始めても `sessions` は増えません。
+
+GPS の比較状況は同じ設定で `globalThis.trainLCDGpsStatus()` から確認できます。
+`matches` には駅一覧の更新や判定半径の比較も含みます。
+不一致の場合は `[GPS] Rust mismatch` と処理名、項目名を出力します。測位の比較では時刻も出力します。
+座標はログに出しません。GPS の比較が止まっても IMU の比較は続けます。
+`EXPO_PUBLIC_IMU_ENGINE=typescript` で両方の比較を無効にできます。
 
 両実装で距離推定が同じ理由で無効になった場合も、`matches` に数えます。
 距離推定を確認するときは、記録の `observations[].estimate` で `phase` と `reason` も確認してください。

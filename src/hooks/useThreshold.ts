@@ -1,5 +1,6 @@
 import getDistance from 'geolib/es/getPreciseDistance';
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
+import { gpsComparison } from '~/lib/gpsRust';
 import {
   APPROACHING_MAX_THRESHOLD,
   APPROACHING_MIN_THRESHOLD,
@@ -63,5 +64,14 @@ export const useThreshold = () => {
     );
   }, [betweenDistance]);
 
+  useEffect(() => {
+    if (__DEV__)
+      gpsComparison()?.threshold(
+        currentStation,
+        nextStation,
+        arrivedThreshold,
+        approachingThreshold
+      );
+  }, [currentStation, nextStation, arrivedThreshold, approachingThreshold]);
   return { approachingThreshold, arrivedThreshold };
 };
