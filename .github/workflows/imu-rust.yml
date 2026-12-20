@@ -7,6 +7,21 @@ on:
       - 'rust/imu/**'
       - 'modules/trainlcd-imu/**'
       - 'src/lib/imu*.ts'
+      - 'src/lib/gpsRust*.ts'
+      - 'src/lib/rustComparison.ts'
+      - 'src/store/atoms/location.ts'
+      - 'src/utils/handleTrackingLocation.ts'
+      - 'src/hooks/useNearestStation.ts'
+      - 'src/hooks/useThreshold.ts'
+      - 'src/hooks/useRefreshStation.ts'
+      - 'src/constants/location.ts'
+      - 'src/constants/threshold.ts'
+      - 'src/utils/accuracyBonus.ts'
+      - 'src/utils/test/gpxTrack.ts'
+      - 'scripts/gps-rust.replay.tsx'
+      - 'assets/gpx/FLinerSeibu.gpx'
+      - 'assets/gpx/SampleJY.gpx'
+      - 'assets/gpx/SampleTohokuShinkansen.gpx'
       - 'src/lib/barometerWindow.ts'
       - 'src/components/DevImuArrival.tsx'
       - 'src/components/ImuShadowPanel.tsx'
@@ -35,3 +50,4 @@ jobs:
       - run: cargo clippy --locked --manifest-path rust/imu/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path rust/imu/Cargo.toml
       - run: npm run test:imu-rust
+      - run: npm run test:gps-rust

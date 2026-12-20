@@ -1,6 +1,8 @@
 import findNearest from 'geolib/es/findNearest';
 import { useAtomValue } from 'jotai';
+import { useEffect } from 'react';
 import type { Station } from '~/@types/graphql';
+import { gpsComparison } from '~/lib/gpsRust';
 import { locationAtom } from '~/store/atoms/location';
 import { memoizeLastCalls, memoizeWeak } from '~/utils/memoizeLastCalls';
 import { stationsAtom } from '../store/atoms/station';
@@ -85,7 +87,7 @@ export const useNearestStation = (): Station | undefined => {
   const validStations = getValidStations(stations);
   const stationCoordinates = getStationCoordinates(validStations);
 
-  return computeNearestStation(
+  const nearest = computeNearestStation(
     validStations,
     stationCoordinates,
     latitude,
@@ -93,4 +95,15 @@ export const useNearestStation = (): Station | undefined => {
     currentStation,
     nextStation
   );
+  useEffect(() => {
+    if (__DEV__)
+      gpsComparison()?.nearest(
+        stations,
+        location,
+        currentStation,
+        nextStation,
+        nearest
+      );
+  }, [stations, location, currentStation, nextStation, nearest]);
+  return nearest;
 };

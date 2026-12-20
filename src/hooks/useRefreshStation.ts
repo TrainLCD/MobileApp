@@ -9,6 +9,7 @@ import {
   LOCATION_TIME_INTERVAL,
   NEEDS_LOCATION_HEARTBEAT,
 } from '~/constants/location';
+import { gpsComparison } from '~/lib/gpsRust';
 import {
   lastUsableRecoveryFixAtom,
   resolveRecoveryPlatform,
@@ -136,14 +137,35 @@ export const useRefreshStation = (): void => {
   // (呼び出し側で組み直すと、持ち出した実効閾値が実際の判定と食い違う)
   const accuracyBonus = useMemo(() => getAccuracyBonus(accuracy), [accuracy]);
 
+  const targetSpeed =
+    etaTarget && nearestStation && sameStop(nearestStation, etaTarget)
+      ? location?.coords.speed
+      : null;
   const effectiveArrivedThreshold = getEffectiveArrivalThreshold(
     arrivedThreshold,
     accuracy,
-    etaTarget && nearestStation && sameStop(nearestStation, etaTarget)
-      ? location?.coords.speed
-      : null
+    targetSpeed
   );
   const effectiveApproachingThreshold = approachingThreshold + accuracyBonus;
+  useEffect(() => {
+    if (__DEV__)
+      gpsComparison()?.effective(
+        { arrivedThreshold, approachingThreshold },
+        accuracy,
+        targetSpeed,
+        {
+          arrivedThreshold: effectiveArrivedThreshold,
+          approachingThreshold: effectiveApproachingThreshold,
+        }
+      );
+  }, [
+    arrivedThreshold,
+    approachingThreshold,
+    accuracy,
+    targetSpeed,
+    effectiveArrivedThreshold,
+    effectiveApproachingThreshold,
+  ]);
 
   // iOSの到着判定では測位を受け取った時点の速度を使う。駅情報の更新だけで
   // 走行中の速度が失効したり、低速時の再判定を迂回したりしないようにする。

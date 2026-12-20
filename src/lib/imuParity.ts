@@ -69,6 +69,8 @@ export function eventTimeMs(event: ImuEvent): number | undefined {
 // Keep the same absolute tolerances in mobile comparisons and offline replays.
 // Decision times, optional flags, missing observations and phase order are exact.
 const tolerance: Record<string, number> = {
+  latitude: 1e-10,
+  longitude: 1e-10,
   distanceM: 1e-6,
   imuDistanceM: 1e-6,
   speedMps: 1e-6,
@@ -96,6 +98,7 @@ export function imuDifference(
     typeof actual !== 'object'
   )
     return key;
+  if (Array.isArray(expected) !== Array.isArray(actual)) return key;
   for (const field of new Set([
     ...Object.keys(expected),
     ...Object.keys(actual),
