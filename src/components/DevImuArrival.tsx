@@ -19,10 +19,11 @@ import {
   getAndroidRideMagnetometer,
   getAndroidRideMotion,
 } from '~/lib/androidRideMotion';
+import type { RideEstimator, RideTrial } from '~/lib/imuParity';
+import { rideEstimator, rideTrial } from '~/lib/imuRust';
 import {
   buildLeg,
   hasReachedImuArrivalTime,
-  ImuShadowEstimator,
   type Leg,
   MAX_GAP_SECONDS,
 } from '~/lib/imuShadow';
@@ -32,11 +33,7 @@ import {
   readMotionSample,
   subscribeImuTrialField,
 } from '~/lib/imuShadowSensor';
-import type {
-  ImuStopTrial,
-  StopTrialObservation,
-  StopTrialPhase,
-} from '~/lib/imuStopTrial';
+import type { StopTrialObservation, StopTrialPhase } from '~/lib/imuStopTrial';
 import { getTrackDistance } from '~/lib/trackDistances';
 import type { LineDirection } from '~/models/Bound';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
@@ -196,7 +193,7 @@ export const DevImuArrival = () => {
     awaitingHandoffSample: boolean;
     backgroundedWhileRunning: boolean;
     handoffHistory: TimedImuDecision[] | undefined;
-    trial: ImuStopTrial | null;
+    trial: RideTrial | null;
     station: Station;
     target: Station | null;
     stations: Station[];
@@ -221,7 +218,7 @@ export const DevImuArrival = () => {
     stopElapsedSeconds?: number;
     recovery: ImuStopRecovery;
     distanceInterrupted: boolean;
-    distanceEstimator: ImuShadowEstimator | null;
+    distanceEstimator: RideEstimator | null;
   } | null>(null);
   useEffect(() => {
     if (!onRideScreen) return;
@@ -970,13 +967,13 @@ export const DevImuArrival = () => {
           ride.distanceEstimator.leg.fromId !== leg.fromId ||
           ride.distanceEstimator.leg.toId !== leg.toId)
       ) {
-        ride.distanceEstimator = new ImuShadowEstimator(leg);
+        ride.distanceEstimator = rideEstimator(leg);
       } else if (!leg.distanceM || ride.distanceInterrupted) {
         ride.distanceEstimator = null;
       }
       const { ImuStopTrial: Trial } =
         require('~/lib/imuStopTrial') as typeof import('~/lib/imuStopTrial');
-      ride.trial ??= new Trial();
+      ride.trial ??= rideTrial(new Trial());
       ensureFieldSubscription();
       const previousSub = nativeSensor.current.motionSub;
       if (!previousSub) sensor.setUpdateInterval(100);
@@ -1035,7 +1032,7 @@ export const DevImuArrival = () => {
             !ride.awaitingHandoffSample &&
             (ride.phase !== 'running' || AppState.currentState === 'active')
           ) {
-            ride.trial = new Trial();
+            ride.trial = rideTrial(new Trial());
             ride.phase = 'waiting';
             ride.comparisonStop = undefined;
             record('gap-reset', sample.timeMs);
@@ -1051,7 +1048,8 @@ export const DevImuArrival = () => {
           sample,
           magneticGuidance,
           recordSensorScore,
-          store.get(ridePressureAssistAtom)
+          store.get(ridePressureAssistAtom),
+          data
         );
         observation = decision ?? null;
         if (decision)

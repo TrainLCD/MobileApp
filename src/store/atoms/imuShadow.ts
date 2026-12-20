@@ -2,9 +2,9 @@ import { atom } from 'jotai';
 import { atomWithLazy } from 'jotai/vanilla/utils';
 import { STORAGE_KEYS } from '~/constants/storage';
 import type { BarometerWindow } from '~/lib/barometerWindow';
+import type { RideTrial } from '~/lib/imuParity';
 import type { Leg } from '~/lib/imuShadow';
 import type {
-  ImuStopTrial,
   StopTrialLeg,
   StopTrialObservation,
   StopTrialPhase,
@@ -36,7 +36,7 @@ export const ridePressureAssistAtom = atom((get) =>
 export const imuMagneticGuidanceAtom = atom((get) => get(imuShadowEnabledAtom));
 
 // Exposed only while the recorder synchronously publishes its final phase reset.
-export const backgroundTrialHandoffAtom = atom<ImuStopTrial | null>(null);
+export const backgroundTrialHandoffAtom = atom<RideTrial | null>(null);
 
 // IMU recordings compare guidance against raw GPS.
 export const shadowRecordingActiveAtom = atom(false);
@@ -55,6 +55,6 @@ export const recordedGuidanceLegAtom = atom<(Leg & StopTrialLeg) | undefined>(
 export const recordedRidePhaseAtom = atom<{
   phase: StopTrialPhase;
   observation?: StopTrialObservation;
-  trial?: ImuStopTrial;
+  trial?: RideTrial;
   timeMs: number;
 } | null>(null);

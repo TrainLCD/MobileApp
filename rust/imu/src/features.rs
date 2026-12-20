@@ -1,0 +1,363 @@
+use super::*;
+
+enum Node {
+    Split(u8, f64, u16),
+    Leaf(f64),
+}
+struct Forest(&'static [&'static [Node]]);
+include!(concat!(env!("OUT_DIR"), "/forests.rs"));
+
+impl Forest {
+    fn vote(&self, features: &[f32]) -> f64 {
+        let mut sum = 0.;
+        for tree in self.0 {
+            let mut i = 0;
+            loop {
+                match tree[i] {
+                    Node::Leaf(p) => {
+                        sum += p;
+                        break;
+                    }
+                    Node::Split(feature, threshold, right) => {
+                        i = if f64::from(features[feature as usize]) <= threshold {
+                            i + 1
+                        } else {
+                            right as usize
+                        };
+                    }
+                }
+            }
+        }
+        sum / self.0.len() as f64
+    }
+}
+
+pub(super) struct Frame {
+    pub attitude: Option<Rotation>,
+    pub seconds: f64,
+    pub horizontal: Vector,
+    pub vertical: f64,
+    pub signals: [f64; 4],
+}
+impl Frame {
+    pub fn new(s: &Sample, last: Option<&Sample>) -> Option<(Self, Vector)> {
+        let a = s.acceleration?;
+        let gravity = s.acceleration_including_gravity - a;
+        let norm = gravity.norm();
+        if norm == 0. || !norm.is_finite() {
+            return None;
+        }
+        let up = Vector {
+            x: gravity.x / norm,
+            y: gravity.y / norm,
+            z: gravity.z / norm,
+        };
+        let vertical = a.dot(up);
+        let horizontal = a - up * vertical;
+        let seconds = s.time_ms / 1000.;
+        let attitude = s.rotation.filter(|r| {
+            r.timestamp
+                .is_some_and(|t| (t - seconds).abs() <= GAP_MS / 1000.)
+        });
+        let change = (a - last.and_then(|s| s.acceleration).unwrap_or(a)).norm();
+        Some((
+            Self {
+                attitude,
+                seconds,
+                horizontal,
+                vertical,
+                signals: [
+                    horizontal.norm(),
+                    vertical.abs(),
+                    s.rotation_deg_per_second?,
+                    change,
+                ],
+            },
+            up,
+        ))
+    }
+}
+
+pub(super) fn since(rows: &[Frame], start: f64) -> &[Frame] {
+    &rows[rows.partition_point(|f| f.seconds < start)..]
+}
+fn window(rows: &[Frame], start: f64, end: f64) -> &[Frame] {
+    let rows = since(rows, start);
+    &rows[..rows.partition_point(|f| f.seconds <= end)]
+}
+fn mean(values: &[f64]) -> f64 {
+    values.iter().sum::<f64>() / values.len() as f64
+}
+pub(super) fn sd(values: &[f64]) -> f64 {
+    let center = mean(values);
+    (values.iter().map(|v| (v - center).powi(2)).sum::<f64>() / values.len() as f64).sqrt()
+}
+fn quantile(values: &mut [f64], fraction: f64) -> f64 {
+    values.sort_unstable_by(f64::total_cmp);
+    let i = (values.len() - 1) as f64 * fraction;
+    let lo = values[i.floor() as usize];
+    lo + i.fract() * (values[i.ceil() as usize] - lo)
+}
+pub(super) fn stable_rotation(rows: &[Frame]) -> bool {
+    rows.len() >= 8
+        && quantile(
+            &mut rows.iter().map(|f| f.signals[2]).collect::<Vec<_>>(),
+            0.9,
+        ) <= MAX_ROTATION
+}
+pub(super) fn mean_force(rows: &[Frame]) -> f64 {
+    rows.iter().map(|f| f.signals[0]).sum::<f64>() / rows.len() as f64
+}
+fn sum_horizontal(rows: &[Frame], clip: bool) -> Vector {
+    rows.iter().fold(Vector::default(), |sum, f| {
+        let scale = if clip {
+            (MAX_ACCEL / f.signals[0]).min(1.)
+        } else {
+            1.
+        };
+        sum + f.horizontal * scale
+    })
+}
+fn average(rows: &[Frame], clip: bool) -> Vector {
+    let v = sum_horizontal(rows, clip);
+    let n = rows.len() as f64;
+    Vector {
+        x: v.x / n,
+        y: v.y / n,
+        z: v.z / n,
+    }
+}
+pub(super) fn horizontal(rows: &[Frame]) -> Vector {
+    average(rows, true)
+}
+
+pub(super) fn probability(frames: &[Frame], now: f64) -> Option<f64> {
+    let mut chunks = [[0.; 9]; 5];
+    for (chunk, (far, near)) in
+        chunks
+            .iter_mut()
+            .zip([(2., 0.), (5., 2.), (8., 5.), (15., 8.), (24., 15.)])
+    {
+        let rows = window(frames, now - far, now - near);
+        if rows.len() < 2 {
+            return None;
+        }
+        for i in 0..4 {
+            let mut col: Vec<_> = rows.iter().map(|f| f.signals[i]).collect();
+            chunk[i + 4] = sd(&col);
+            chunk[i] = quantile(&mut col, 0.5);
+        }
+        chunk[8] = average(rows, false).norm();
+    }
+    let floors = [0.04, 0.04, 1., 0.04, 0.04, 0.04, 1., 0.04, 0.04];
+    let mut features = [0_f32; 45];
+    for (i, floor) in floors.into_iter().enumerate() {
+        let reference = (chunks[2][i] + chunks[3][i] + chunks[4][i]) / 3.;
+        for (j, chunk) in chunks.iter().enumerate() {
+            features[j * 9 + i] = ((chunk[i] + floor) / (reference + floor)).ln() as f32;
+        }
+    }
+    Some(STOP.vote(&features))
+}
+
+fn release_features(rows: &[Frame], stride: usize, features: &mut [f32]) {
+    let mut col = Vec::with_capacity(rows.len());
+    for i in 0..4 {
+        col.clear();
+        col.extend(rows.iter().map(|r| match i {
+            0 => r.vertical,
+            1 => r.signals[0],
+            2 => r.signals[2],
+            _ => r.vertical.hypot(r.signals[0]),
+        }));
+        features[i] = (col.iter().map(|v| v.abs()).sum::<f64>() / col.len() as f64) as f32;
+        features[i + 4] = sd(&col) as f32;
+        features[i + 8] = (col[stride..]
+            .iter()
+            .zip(&col)
+            .map(|(a, b)| (a - b).abs())
+            .sum::<f64>()
+            / (col.len() - stride) as f64) as f32;
+    }
+    features[12] = average(rows, false).norm() as f32;
+}
+fn span(rows: &[Frame]) -> f64 {
+    rows[rows.len() - 1].seconds - rows[0].seconds
+}
+
+pub(super) fn release_probability(frames: &[Frame]) -> Option<f64> {
+    let windows = [(10, 0), (30, 0), (80, 30), (160, 80)];
+    let n = frames.len();
+    // Prefer the training model's 10 Hz slices, falling back as a unit for irregular delivery.
+    let exact = n >= 160
+        && windows.iter().all(|&(far, near)| {
+            let rows = &frames[n - far..n - near];
+            (span(rows) - (rows.len() - 1) as f64 / 10.).abs() <= 0.5
+        });
+    if !exact && (n < 2 || span(frames) < 15.5) {
+        return None;
+    }
+    let mut features = [0_f32; 52];
+    for (chunk, (far, near)) in features.chunks_mut(13).zip(windows) {
+        if exact {
+            release_features(&frames[n - far..n - near], 1, chunk);
+            continue;
+        }
+        let now = frames[n - 1].seconds;
+        let duration = (far - near) as f64 / 10.;
+        let rows = window(frames, now - far as f64 / 10., now - near as f64 / 10.);
+        if rows.len() < (duration * 4.) as usize || rows.len() as f64 > duration * 25. + 2. {
+            return None;
+        }
+        let time = span(rows);
+        if time <= 0. || duration - time > 0.5 {
+            return None;
+        }
+        let dt = time / (rows.len() - 1) as f64;
+        let stride = ((0.1 / dt).round() as usize).clamp(1, rows.len() - 1);
+        release_features(rows, stride, chunk);
+    }
+    Some(RELEASE.vote(&features))
+}
+pub(super) fn low_vibration(frames: &[Frame]) -> bool {
+    let n = frames.len();
+    if n < 12 {
+        return false;
+    }
+    let rows = if n >= 30 && (span(&frames[n - 30..]) - 2.9).abs() <= 0.5 {
+        &frames[n - 30..]
+    } else {
+        let recent = since(frames, frames[n - 1].seconds - 3.);
+        if !(12..=77).contains(&recent.len()) || span(recent) < 2.4 {
+            return false;
+        }
+        recent
+    };
+    mean_force(rows) < 0.0865 && sd(&rows.iter().map(|f| f.vertical).collect::<Vec<_>>()) < 0.0865
+}
+
+const COHERENCE: f64 = 0.85;
+fn coherent(rows: &[Frame]) -> bool {
+    let force = sum_horizontal(rows, false).norm() / rows.len() as f64;
+    let mag = mean_force(rows);
+    force >= SUSTAINED && mag > 0. && force / mag >= COHERENCE
+}
+pub(super) fn sustained(frames: &[Frame], now: f64) -> Option<bool> {
+    let rows = since(frames, now - 2.);
+    (rows.len() >= 8).then(|| coherent(rows))
+}
+pub(super) fn settled(frames: &[Frame], now: f64) -> bool {
+    let rows = since(frames, now - 0.5);
+    rows.len() >= 2
+        && now - rows[0].seconds >= 0.25
+        && rows.windows(2).all(|w| span(w) <= 0.25)
+        && !coherent(rows)
+        && sustained(frames, now) == Some(false)
+}
+pub(super) fn attitude_change(a: Option<Rotation>, b: Option<Rotation>) -> f64 {
+    use std::f64::consts::TAU;
+    let Some((a, b)) = a.zip(b) else {
+        return f64::INFINITY;
+    };
+    [a.alpha - b.alpha, a.beta - b.beta, a.gamma - b.gamma]
+        .into_iter()
+        .map(|v| {
+            let arc = v.abs() % TAU;
+            arc.min(TAU - arc)
+        })
+        .sum()
+}
+pub(super) fn angle(a: Vector, b: Vector) -> f64 {
+    (a.dot(b) / (a.norm() * b.norm())).clamp(-1., 1.).acos()
+}
+fn interval(rows: &[Frame], end: f64, duration: f64) -> &[Frame] {
+    &rows[rows.partition_point(|f| f.seconds <= end - duration)
+        ..rows.partition_point(|f| f.seconds <= end)]
+}
+pub(super) fn damping(frames: &[Frame], now: f64) -> bool {
+    let span = VIBRATION_MS / 3000.;
+    let mut forces = [0.; 3];
+    for (i, force) in forces.iter_mut().enumerate() {
+        let rows = interval(frames, now - span * i as f64, span);
+        if (rows.len() as f64) < 4. * span {
+            return false;
+        }
+        *force = horizontal(rows).norm();
+    }
+    let [last, middle, first] = forces;
+    (DEPARTURE_ACCEL / 2. ..DEPARTURE_ACCEL).contains(&first)
+        && first > middle
+        && middle > last
+        && last < first / 2.
+}
+
+// With no calibrated departure, a reversal must exceed the possible phone turn.
+pub(super) fn rebound(frames: &[Frame], now: f64) -> bool {
+    let start = now - BRAKE_MEMORY / 1000.;
+    let width = BRAKE_WINDOW / 1000.;
+    let brake = &frames[..frames.partition_point(|f| f.seconds < start + 2. * width)];
+    if brake.len() < 16 || !settled(frames, now) {
+        return false;
+    }
+    let mut previous = start;
+    let mut turn = 0.;
+    for row in frames {
+        if row.seconds - previous > 0.25 {
+            return false;
+        }
+        turn += row.signals[2].abs() * (row.seconds - previous);
+        previous = row.seconds;
+    }
+    let initial = horizontal(brake);
+    let braking = initial.norm();
+    if braking < DEPARTURE_ACCEL || braking < COHERENCE * mean_force(brake) {
+        return false;
+    }
+    let peak = &frames[frames.partition_point(|f| f.seconds < now - 2. * width)
+        ..frames.partition_point(|f| f.seconds < now - width)];
+    let tail = since(frames, now - width);
+    if peak.len() >= 8 && tail.len() >= 8 {
+        let force = horizontal(peak);
+        let fading = horizontal(tail);
+        let mag = force.norm();
+        let current = fading.norm();
+        if mag < SUSTAINED
+            && current >= DEPARTURE_ACCEL
+            && current <= mag * 0.85
+            && force.dot(fading) >= mag * current * COHERENCE
+            && mag >= COHERENCE * mean_force(peak)
+            && current >= COHERENCE * mean_force(tail)
+            && angle(initial, force) > (90. + turn) * std::f64::consts::PI / 180.
+        {
+            return true;
+        }
+    }
+    // After settling, handling between windows is allowed if the poses match.
+    if braking < SUSTAINED || !low_vibration(frames) {
+        return false;
+    }
+    let span = 2. * width;
+    let intervals = [2., 1., 0.].map(|i| interval(frames, now - i * span, span));
+    if intervals.iter().any(|r| r.len() < 16) {
+        return false;
+    }
+    let [peak, middle, tail] = intervals.map(horizontal);
+    let mag = peak.norm();
+    let residual = middle.norm();
+    let end = tail.norm();
+    let reference = brake[brake.len() - 1].attitude;
+    let excursion = |rows: &[Frame]| {
+        rows.iter()
+            .map(|f| attitude_change(reference, f.attitude))
+            .fold(0., f64::max)
+    };
+    (DEPARTURE_ACCEL..SUSTAINED).contains(&mag)
+        && mag >= COHERENCE * mean_force(intervals[0])
+        && residual >= COHERENCE * mean_force(intervals[1])
+        && peak.dot(middle) >= COHERENCE * mag * residual
+        && mag > residual
+        && residual > end
+        && end < mag / 2.
+        && angle(initial, peak)
+            > std::f64::consts::FRAC_PI_2 + (excursion(brake) + excursion(intervals[0]))
+}

@@ -1,0 +1,5 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": { "debugOnly": true, "modules": ["TrainLCDImuModule"] },
+  "android": { "modules": ["expo.modules.trainlcdimu.TrainLCDImuModule"] }
+}
