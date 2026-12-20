@@ -1,5 +1,7 @@
 import { act, renderHook } from '@testing-library/react-native';
+import { scheduleNotificationAsync } from 'expo-notifications';
 import { createStore, Provider } from 'jotai';
+import { AppState, Platform } from 'react-native';
 import { type TrainType, TransportType } from '~/@types/graphql';
 import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import { selectedLineAtom } from '~/store/atoms/line';
@@ -36,6 +38,10 @@ import { useWrongDirectionDetectorEffect } from './useWrongDirectionDetector';
 jest.mock('~/utils/native/ios/sensitiveNotificationMoudle', () => ({
   __esModule: true,
   default: jest.fn(async () => {}),
+}));
+jest.mock('expo-notifications', () => ({
+  setNotificationHandler: jest.fn(),
+  scheduleNotificationAsync: jest.fn(),
 }));
 
 const mockSpeechEngine = {
@@ -304,6 +310,166 @@ it('同時に決めた接近と到着は同じ乗車中だけ順番に送る', (
   expect(batch?.isCurrent()).toBe(true);
   act(() => store.set(selectedDirectionAtom, 'OUTBOUND'));
   expect(batch?.isCurrent()).toBe(false);
+});
+
+// Keep the production notification queue, blocking only the first OS call.
+// This also exercises a new fix arriving before that call has completed.
+describe('接近通知の送信待ち', () => {
+  const schedule = jest.mocked(scheduleNotificationAsync);
+  const previousState = AppState.currentState;
+  let release: () => void;
+  beforeEach(() => {
+    jest.replaceProperty(Platform, 'OS', 'android');
+    AppState.currentState = 'background';
+    const { default: send } = jest.requireActual<
+      typeof import('~/utils/native/ios/sensitiveNotificationMoudle')
+    >('~/utils/native/ios/sensitiveNotificationMoudle');
+    jest.mocked(sendNotificationAsync).mockImplementation(send);
+    schedule.mockResolvedValue('sent').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve('approach');
+        })
+    );
+  });
+  afterEach(() => {
+    jest.mocked(sendNotificationAsync).mockImplementation(async () => {});
+    AppState.currentState = previousState;
+    jest.restoreAllMocks();
+  });
+  const sent = () => schedule.mock.calls.map(([{ content }]) => content.body);
+  const approach = () =>
+    translate('notificationApproaching', { station: 'Station2' });
+  const arrival = () =>
+    translate('notificationArrived', { station: 'Station2' });
+
+  it.each([TransportType.Rail, TransportType.Bus])(
+    '手動修正後の新しい到着だけを、切り戻しをまたいで通知する（%s）',
+    async (type) => {
+      const { fix, tick, result, origin, engine } = setup(type);
+      fix(0.04);
+      expect(sent()).toEqual([approach()]);
+      act(() => result.current.selectStation(origin));
+      engine.switchTo('typescript');
+      tick(1000);
+      fix(0.04);
+      expect(sent()).toEqual([approach(), arrival()]);
+      await act(async () => release());
+      tick(1000);
+      fix(0.04);
+      expect(sent()).toEqual([approach(), arrival()]);
+      expect(engine.status.failures).toBe(0);
+    }
+  );
+
+  it('通知対象を解除した駅には送信せず、再登録したら到着を一度だけ通知する', async () => {
+    const { store, fix, tick, unmount, mount } = setup(TransportType.Bus);
+    fix(0.04);
+    expect(sent()).toEqual([approach()]);
+    // No new decision between the settings change and the OS callback.
+    unmount();
+    const settings = store.get(notifyState);
+    act(() => store.set(notifyState, { ...settings, targetStationIds: [] }));
+    await act(async () => release());
+    expect(sent()).toEqual([approach()]);
+    act(() => store.set(notifyState, settings));
+    tick(1000);
+    mount();
+    fix(0.04);
+    expect(sent()).toEqual([approach(), arrival()]);
+  });
+
+  it.each([TransportType.Rail, TransportType.Bus])(
+    '終点で再登録しても停車中は送らず、手動修正後の新たな到着を通知する（%s）',
+    async (type) => {
+      const { store, fix, tick, result, origin, engine } = setup(type, 2);
+      const settings = store.get(notifyState);
+      fix(0.04);
+      expect(sent()).toEqual([approach()]);
+      act(() => store.set(notifyState, { ...settings, targetStationIds: [] }));
+      await act(async () => release());
+      act(() => store.set(notifyState, settings));
+      tick(1000);
+      fix(0.04);
+      expect(sent()).toEqual([approach()]);
+      act(() => result.current.selectStation(origin));
+      engine.switchTo('typescript');
+      tick(1000);
+      fix(0.04);
+      expect(sent()).toEqual([approach(), arrival()]);
+      expect(engine.status.failures).toBe(0);
+    }
+  );
+
+  it('待機中は到着を重ねて予約せず、OS に渡した後の手動修正でも送り直さない', async () => {
+    const { fix, tick, result, origin, engine } = setup();
+    const initial = engine.mode;
+    fix(0.04);
+    engine.switchTo('typescript');
+    tick(1000);
+    fix(0.04);
+    expect(sent()).toEqual([approach()]);
+    await act(async () => release());
+    expect(sent()).toEqual([approach(), arrival()]);
+    act(() => result.current.selectStation(origin));
+    engine.switchTo(initial);
+    tick(1000);
+    fix(0.04);
+    expect(sent()).toEqual([approach(), arrival()]);
+    expect(engine.status.failures).toBe(0);
+  });
+
+  it('接近通知の送信中に逆方向の警告をオフにしたら警告を送らない', async () => {
+    const { store, engine, fix, tick, unmount, mount } = setup(
+      TransportType.Rail,
+      2
+    );
+    fix(0.027, 10);
+    tick(1000);
+    act(() =>
+      store.set(notifyState, (settings) => ({
+        ...settings,
+        wrongDirectionNotifyEnabled: true,
+      }))
+    );
+    for (let i = 0; i <= 4; i++)
+      engine.send({
+        op: 'direction',
+        timestamp: Date.now(),
+        next: 2,
+        center: { latitude: 0.04, longitude: 0 },
+        point: { latitude: 0.04 - i / 1000, longitude: 0 },
+        loop: false,
+        reset: i === 0,
+      });
+    act(() => {
+      store.set(wrongDirectionAtom, {
+        isWrongDirection: true,
+        isLoopLineWrongDirection: false,
+      });
+      fix(0.037, 10);
+    });
+    expect(
+      jest.mocked(sendNotificationAsync).mock.calls.map(([m]) => m.body)
+    ).toEqual([approach(), translate('wrongDirectionWarning')]);
+    expect(sent()).toEqual([approach()]);
+    unmount();
+    const settings = store.get(notifyState);
+    act(() =>
+      store.set(notifyState, {
+        ...settings,
+        wrongDirectionNotifyEnabled: false,
+      })
+    );
+    await act(async () => release());
+    expect(sent()).toEqual([approach()]);
+    act(() => store.set(notifyState, settings));
+    mount();
+    tick(1000);
+    fix(0.037, 10);
+    expect(sent()).toEqual([approach(), translate('wrongDirectionWarning')]);
+    expect(engine.status.failures).toBe(0);
+  });
 });
 
 it('バスで手動修正前の測位が遅れて届いても案内せず、修正後の測位で到着する', () => {

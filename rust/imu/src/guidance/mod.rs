@@ -95,6 +95,15 @@ enum Warning {
     Reverse,
 }
 
+// Approach is always submitted first. Only a later notification can still
+// be waiting in the app when the selection or the settings change.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum QueuedNotice {
+    Arrival,
+    Wrong,
+}
+
 #[derive(Deserialize, Serialize, Clone, PartialEq)]
 struct Detection {
     next: Option<i64>,
@@ -213,6 +222,11 @@ enum Action {
     },
     Fix(position::Observation),
     Clock(position::Observation),
+    CancelNotice {
+        field: QueuedNotice,
+        id: i64,
+        previous: Option<i64>,
+    },
     Visit(VisitInput),
     Departure {
         origin: Option<Stop>,
@@ -332,6 +346,21 @@ impl History {
             }
             Action::Fix(input) => self.position(input, at, false, effects),
             Action::Clock(input) => self.position(input, at, true, effects),
+            Action::CancelNotice {
+                field,
+                id,
+                previous,
+            } => {
+                let slot = match field {
+                    QueuedNotice::Arrival => &mut self.notified.arrival,
+                    QueuedNotice::Wrong => &mut self.notified.wrong,
+                };
+                if *slot != Some(id) {
+                    return "stale";
+                }
+                *slot = previous;
+                "notice-cancelled"
+            }
             Action::Visit(VisitInput {
                 station,
                 origin,

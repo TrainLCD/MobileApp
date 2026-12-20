@@ -5,7 +5,7 @@ import type { Action, PositionInput } from './types';
 // The remaining fields are primitives in guidance/update.rs order. A stop
 // can exist with both its ID and route slot unknown, so it has a presence bit.
 export type Update = (
-  op: Exclude<Action['op'], 'stop'>,
+  op: Exclude<Action['op'], 'stop' | 'cancelNotice'>,
   text: string | null,
   targets: number[] | null,
   ...fields: (number | boolean | null | undefined)[]
@@ -207,8 +207,9 @@ export function sendUpdate(
     case 'end':
     case 'ambiguous':
       return session.update(a.op, null, null, epoch, at, base);
-    // Keep the nested IMU stop evidence in its named JSON form. Select the
-    // transport before calling Rust: a lost reply must not submit twice.
+    // Keep rare cancellations and nested IMU evidence in named JSON form.
+    // Select the transport first: a lost reply must not submit twice.
+    case 'cancelNotice':
     case 'stop':
       return session.send(
         JSON.stringify(['guidance', [epoch, at, [a.op, a], base]])

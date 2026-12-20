@@ -127,7 +127,12 @@ export const useRefreshStation = (): void => {
   } | null>(null);
 
   const sendApproachingNotification = useCallback(
-    async (s: Station, notifyType: NotifyType, batch?: NotificationBatch) => {
+    async (
+      s: Station,
+      notifyType: NotifyType,
+      batch?: NotificationBatch,
+      beforeSend?: (current: boolean) => boolean
+    ) => {
       const stationNumberIndex = getStationNumberIndex(s);
       const stationNumber =
         s.stationNumbers?.[stationNumberIndex]?.stationNumber;
@@ -145,7 +150,8 @@ export const useRefreshStation = (): void => {
             { station }
           ),
         },
-        batch
+        batch,
+        beforeSend
       );
     },
     [getStationNumberIndex]
@@ -273,6 +279,18 @@ export const useRefreshStation = (): void => {
         ? { isCurrent: () => identity === store.get(rideIdentityAtom) }
         : undefined;
     for (const notice of result.notices) {
+      const beforeSend =
+        batch && notice !== result.notices[0]
+          ? (current: boolean) => {
+              const settings = store.get(notifyState);
+              const enabled =
+                notice.kind === 'arrival'
+                  ? notice.station.id != null &&
+                    settings.targetStationIds.includes(notice.station.id)
+                  : settings.wrongDirectionNotifyEnabled;
+              return engine.submitNotice(notice, current && enabled);
+            }
+          : undefined;
       if (notice.kind === 'approach' && approach) {
         void sendApproachingNotification(approach, 'APPROACHING', batch).catch(
           () => {}
@@ -281,7 +299,8 @@ export const useRefreshStation = (): void => {
         void sendApproachingNotification(
           arrivalStation,
           'ARRIVED',
-          batch
+          batch,
+          beforeSend
         ).catch(() => {});
       } else if (notice.kind === 'loop' || notice.kind === 'reverse') {
         void sendNotificationAsync(
@@ -293,7 +312,8 @@ export const useRefreshStation = (): void => {
                 : 'wrongDirectionWarning'
             ),
           },
-          batch
+          batch,
+          beforeSend
         ).catch(() => {});
       }
     }

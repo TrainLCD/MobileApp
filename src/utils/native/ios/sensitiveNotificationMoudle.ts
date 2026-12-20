@@ -73,11 +73,17 @@ const schedule = async (
 
 const sendNotificationAsync = (
   message: Message,
-  batch?: NotificationBatch
+  batch?: NotificationBatch,
+  beforeSend?: (current: boolean) => boolean
 ): Promise<unknown> => {
   if (!batch) return schedule(message, false);
-  const send = () =>
-    batch.isCurrent() ? schedule(message, true) : Promise.resolve();
+  const send = () => {
+    // Let the publisher release an unsent reservation even when the
+    // selection changed while waiting for the previous presentation.
+    const current = batch.isCurrent();
+    const enabled = beforeSend?.(current) ?? true;
+    return enabled && current ? schedule(message, true) : Promise.resolve();
+  };
   batch.pending = batch.pending ? batch.pending.then(send, send) : send();
   return batch.pending;
 };

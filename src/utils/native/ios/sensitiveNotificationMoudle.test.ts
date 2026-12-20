@@ -112,3 +112,17 @@ it('submits both iOS time-sensitive requests in order without scheduling an Expo
   ]);
   expect(schedule).not.toHaveBeenCalled();
 });
+
+it('checks the current setting before handing the queued arrival to iOS', async () => {
+  const { send, native, schedule, batch } = setup('ios');
+  let enabled = true;
+  const beforeSend = jest.fn((current: boolean) => current && enabled);
+  const first = send(approach, batch);
+  const second = send(arrival, batch, beforeSend);
+  expect(beforeSend).not.toHaveBeenCalled();
+  enabled = false;
+  await Promise.all([first, second]);
+  expect(beforeSend).toHaveBeenCalledWith(true);
+  expect(native.mock.calls).toEqual([['TrainLCD', 'approach']]);
+  expect(schedule).not.toHaveBeenCalled();
+});

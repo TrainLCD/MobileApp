@@ -254,6 +254,10 @@ function apply(result: Decision, { action: a, at, epoch }: Input): string {
       notify(result, a, at);
       return reason;
     }
+    case 'cancelNotice':
+      if (state.notified[a.field] !== a.id) return 'stale';
+      state.notified = { ...state.notified, [a.field]: a.previous };
+      return 'notice-cancelled';
     case 'visit': {
       state.position = a.station;
       const previous = a.sameVisit ? state.visit : null;

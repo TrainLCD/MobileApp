@@ -12,6 +12,7 @@ import type {
   Fix,
   History,
   Input,
+  Notice,
   Point,
   Stop,
 } from './types';
@@ -39,10 +40,10 @@ export function observation(fix?: LocationObject | null): Fix | null {
 }
 
 const positions = memoizeWeak((stations: Station[]) => {
-  const slots = new Map<Station, number>();
+  const slots = new Map<Station, number | null>();
   const ids = new Map<number, number | null>();
   stations.forEach((s, i) => {
-    if (!slots.has(s)) slots.set(s, i);
+    slots.set(s, slots.has(s) ? null : i);
     if (s.id != null) ids.set(s.id, ids.has(s.id) ? null : i);
   });
   return (station: Station): Stop => {
@@ -78,6 +79,14 @@ export type Frame =
       reference: () => Answers[keyof Answers];
     };
 
+type QueuedNotice = {
+  field: 'arrival' | 'wrong';
+  notice: Notice;
+  // Once a newer notice has reached the OS, this one can no longer
+  // restore an older station, even if its own delivery is cancelled.
+  previous: number | null | undefined;
+};
+
 // A checkpoint only contains decision state. Timetable services, native
 // subscriptions, station objects and speech queues stay with the same store.
 export class RideGuidance {
@@ -87,6 +96,7 @@ export class RideGuidance {
   private matches = 0;
   private failures = 0;
   private generation = 0;
+  private waiting?: QueuedNotice[];
   observer?: (frame: Frame, previous: History) => void;
 
   get mode() {
@@ -111,6 +121,60 @@ export class RideGuidance {
 
   get ended() {
     return this.history.epoch > 0 && !this.history.route;
+  }
+
+  // A decision reserves all its notices, but only the first goes to the OS
+  // immediately. Keep later reservations with the ride across engine switches.
+  private queueNotices(notices: Notice[], previous: History) {
+    for (const [index, notice] of notices.entries()) {
+      if (notice.kind === 'approach') continue;
+      const field = notice.kind === 'arrival' ? 'arrival' : 'wrong';
+      if (index === 0) {
+        this.confirmNotice(field);
+        continue;
+      }
+      this.waiting ??= [];
+      this.waiting.push({
+        notice,
+        field,
+        // The warning is scoped to the next station. A change of target
+        // already retired the old warning in the position decision.
+        previous: field === 'arrival' ? previous.notified.arrival : null,
+      });
+    }
+  }
+
+  private confirmNotice(
+    field: QueuedNotice['field'],
+    end = this.waiting?.length
+  ) {
+    if (!this.waiting || !end) return;
+    for (let i = 0; i < end; i++)
+      if (this.waiting[i].field === field) this.waiting[i].previous = undefined;
+  }
+
+  submitNotice(notice: Notice, enabled: boolean) {
+    const waiting = this.waiting;
+    if (!waiting) return false;
+    const index = waiting.findIndex((item) => item.notice === notice);
+    if (index < 0) return false;
+    const [{ field, previous }] = waiting.splice(index, 1);
+    if (!waiting.length) this.waiting = undefined;
+    if (enabled) {
+      this.confirmNotice(field, index);
+      return true;
+    }
+    if (previous === undefined) return false;
+    // If another decision is waiting on the same field, its rollback must
+    // skip this reservation. Never mutate an already recorded checkpoint.
+    const later = waiting.find((item, i) => i >= index && item.field === field);
+    if (later) later.previous = previous;
+    else if (
+      notice.station.id != null &&
+      this.history.notified[field] === notice.station.id
+    )
+      this.send({ op: 'cancelNotice', field, id: notice.station.id, previous });
+    return false;
   }
 
   canResume(at: Stop | null) {
@@ -200,6 +264,30 @@ export class RideGuidance {
   }
 
   send(action: Action, at = Date.now(), epoch = this.history.epoch): Decision {
+    if (this.waiting && epoch === this.history.epoch) {
+      if (action.op === 'route' || action.op === 'end') {
+        this.waiting = undefined;
+      } else if (
+        action.op === 'manual' ||
+        action.op === 'fix' ||
+        action.op === 'clock'
+      ) {
+        // Release invalid reservations before the next decision. A fresh
+        // fix can arrive while the prior OS call is still pending.
+        for (const { notice, field } of [...this.waiting]) {
+          const id = notice.station.id;
+          if (
+            action.op === 'manual' ||
+            id == null ||
+            (field === 'arrival'
+              ? !action.guidance.targets.includes(id)
+              : action.guidance.next?.id !== id ||
+                action.guidance.warning !== notice.kind)
+          )
+            this.submitNotice(notice, false);
+        }
+      }
+    }
     const input = { action, at, epoch };
     const previous = this.history;
     let result: Decision;
@@ -240,6 +328,8 @@ export class RideGuidance {
       }
     }
     this.history = result.state;
+    if (result.notices.length > 1 || (this.waiting && result.notices.length))
+      this.queueNotices(result.notices, previous);
     this.observer?.({ kind: 'decision', input, output: result }, previous);
     return result;
   }

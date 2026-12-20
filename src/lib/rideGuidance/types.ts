@@ -131,6 +131,12 @@ export type Action =
     }
   | PositionInput
   | {
+      op: 'cancelNotice';
+      field: 'arrival' | 'wrong';
+      id: number;
+      previous: number | null;
+    }
+  | {
       op: 'visit';
       station: Stop;
       origin: Stop | null;

@@ -522,6 +522,65 @@ describe('ride guidance checkpoints', () => {
     }
   );
 
+  it.each([false, true])(
+    'restores only the last submitted arrival when two batches overlap (later submitted=%s)',
+    (submitLater) => {
+      const ride = new RideGuidance();
+      const tools = guidanceTools(ride);
+      tools.switchTo('compare');
+      ride.send(route, 1000);
+      tools.begin();
+      const arrive = (station: typeof stop, at: number) =>
+        ride.send({ ...sample, rail: false, station, approach: station }, at);
+      const initial = ride.send(
+        {
+          ...sample,
+          rail: false,
+          station: { id: 30, index: null },
+          approach: null,
+          guidance: { ...sample.guidance, targets: [10, 20, 30] },
+        },
+        1500
+      );
+      expect(initial.notices.map((n) => n.kind)).toEqual(['arrival']);
+      const first = arrive(stop, 2000);
+      const second = arrive(back, 3000);
+      expect(first.notices.map((n) => n.kind)).toEqual(['approach', 'arrival']);
+      expect(second.notices.map((n) => n.kind)).toEqual([
+        'approach',
+        'arrival',
+      ]);
+      if (submitLater) {
+        expect(ride.submitNotice(second.notices[1], true)).toBe(true);
+        expect(ride.submitNotice(first.notices[1], false)).toBe(false);
+      } else {
+        expect(ride.submitNotice(first.notices[1], false)).toBe(false);
+        expect(ride.submitNotice(second.notices[1], false)).toBe(false);
+      }
+      expect(ride.submitNotice(first.notices[1], true)).toBe(false);
+      expect(first.state.notified.arrival).toBe(stop.id);
+      const stale = ride.send(
+        { op: 'cancelNotice', field: 'arrival', id: stop.id, previous: null },
+        3500
+      );
+      expect(stale.reason).toBe('stale');
+      expect(stale.state.notified.arrival).toBe(submitLater ? back.id : 30);
+      tools.switchTo('typescript');
+      expect(arrive(back, 4000).notices.map((n) => n.kind)).toEqual(
+        submitLater ? [] : ['arrival']
+      );
+      tools.switchTo('rust');
+      expect(arrive(stop, 5000).notices.map((n) => n.kind)).toEqual([
+        'approach',
+        'arrival',
+      ]);
+      expect(ride.status.failures).toBe(0);
+      const events = tools.finish();
+      for (const mode of ['typescript', 'rust'] as const)
+        expect(tools.profile(mode).events).toBe(events);
+    }
+  );
+
   it('replays full decisions and preserves a visit, its position and the exact notification times across switches', () => {
     const ride = new RideGuidance();
     const tools = guidanceTools(ride);
@@ -702,6 +761,9 @@ describe('ride guidance checkpoints', () => {
   it('keeps the route slot on a return visit, and does not guess a slot for an ambiguous copy', () => {
     const stations = [10, 20, 10].map((id) => createStation(id));
     expect(stopRef(stations, stations[2])).toEqual(back);
+    const repeated = [stations[0], stations[1], stations[0]];
+    expect(stopRef(repeated, repeated[2])).toEqual({ id: 10, index: null });
+    expect(stopRef(repeated, repeated[1])).toEqual(stop);
     expect(stopRef(stations, { ...stations[0] })).toEqual({
       id: 10,
       index: null,
