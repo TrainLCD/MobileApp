@@ -18,6 +18,10 @@ JavaScript のバンドルを作成するときに `EXPO_PUBLIC_RIDE_GUIDANCE` �
 | `compare` | 同じ入力を両方で処理します | TypeScript |
 | `rust` | Rust | Rust |
 
+カナリア版では、[iOS のアーカイブ](../.github/workflows/build_ios_canary.yml)と
+[Android のビルド](../.github/workflows/build_android_canary.yml)で
+`EXPO_PUBLIC_RIDE_GUIDANCE=rust` を指定します。
+
 案内元や計測の設定を変更したら、Metro を起動し直すか、配布用のバンドルを再作成します。
 `EXPO_PUBLIC_RIDE_GUIDANCE` と `EXPO_PUBLIC_RIDE_PROFILE` の組み合わせごとに
 [Metro の変換結果](../metro.config.js)を分けます。
