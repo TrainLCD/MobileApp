@@ -4,6 +4,7 @@ mod detector;
 mod estimate;
 mod features;
 mod ffi;
+mod gps;
 mod profile;
 mod sensor;
 mod trial;
@@ -148,6 +149,7 @@ struct Comparison {
     rename_all_fields = "camelCase"
 )]
 enum Event {
+    Gps(gps::Input),
     DeviceMotion {
         data: sensor::Measurement,
         received_at_ms: Option<f64>,
@@ -196,6 +198,7 @@ enum Event {
 }
 
 pub struct Session {
+    gps: gps::Pipeline,
     trial: Trial,
     estimator: Option<Estimator>,
     // The guidance listener advances even if the classifier rejects gravity
@@ -206,6 +209,7 @@ impl Default for Session {
     fn default() -> Self {
         Self {
             trial: Trial::new(),
+            gps: gps::Pipeline::default(),
             estimator: None,
             last_device_ms: None,
         }
@@ -217,6 +221,7 @@ impl Session {
         let event: Event = serde_json::from_str(input).map_err(|e| e.to_string())?;
         use Event::*;
         match event {
+            Gps(input) => return self.gps.send(input),
             DeviceMotion {
                 data,
                 received_at_ms,

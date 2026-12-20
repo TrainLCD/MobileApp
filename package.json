@@ -10,6 +10,7 @@
     "format": "biome format ./src --write",
     "test": "cross-env TZ=UTC jest",
     "test:imu-rust": "cargo build --locked --manifest-path rust/imu/Cargo.toml && npm test -- --testMatch '**/imu-rust.replay.ts' --runInBand --no-cache --testTimeout=60000",
+    "test:gps-rust": "cargo build --locked --manifest-path rust/imu/Cargo.toml && npm test -- --testMatch '**/gps-rust.replay.tsx' --runInBand --no-cache --testTimeout=60000",
     "test:scripts": "node --no-warnings=MODULE_TYPELESS_PACKAGE_JSON --test .github/scripts/*.test.mjs scripts/*.test.mjs",
     "test:lint": "node --test scripts/lint-tests/*.test.mjs",
     "typecheck": "tsc --noEmit",
