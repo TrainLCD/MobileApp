@@ -160,6 +160,8 @@ enum Event {
     Profile {
         recording: profile::Recording,
     },
+    Snapshot,
+    TrialStatus,
     ResetTrial,
     Field {
         time_ms: f64,
@@ -230,6 +232,15 @@ impl Session {
                 pressure,
             } => return self.device_motion(data, received_at_ms, magnetic, leg, pressure),
             Profile { recording } => return recording.run(),
+            TrialStatus => {
+                let (phase, above) = self.trial.status();
+                return Ok(serde_json::json!({
+                    "phase": phase,
+                    "aboveThresholdMs": above,
+                    "restartLookbackMs": self.trial.lookback()
+                })
+                .to_string());
+            }
             ResetTrial => {
                 self.trial = Trial::new();
                 self.last_device_ms = None;
@@ -277,6 +288,7 @@ impl Session {
             event => {
                 let state = self.estimator.as_mut().ok_or("missing leg")?;
                 let result = match event {
+                    Snapshot => state.snapshot(),
                     Estimate {
                         sample,
                         received_at_ms,

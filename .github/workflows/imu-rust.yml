@@ -8,6 +8,7 @@ on:
       - 'modules/trainlcd-imu/**'
       - 'src/lib/imu*.ts'
       - 'src/lib/gpsRust*.ts'
+      - 'src/lib/gpsComparisonHarness.ts'
       - 'src/lib/rustComparison.ts'
       - 'src/store/atoms/location.ts'
       - 'src/utils/handleTrackingLocation.ts'
@@ -19,6 +20,10 @@ on:
       - 'src/utils/accuracyBonus.ts'
       - 'src/utils/test/gpxTrack.ts'
       - 'scripts/gps-rust.replay.tsx'
+      - 'scripts/ride-rust.replay.ts'
+      - 'src/lib/rideSession.ts'
+      - 'ios/Podfile'
+      - 'jest.setup.js'
       - 'assets/gpx/FLinerSeibu.gpx'
       - 'assets/gpx/SampleJY.gpx'
       - 'assets/gpx/SampleTohokuShinkansen.gpx'
@@ -51,3 +56,4 @@ jobs:
       - run: cargo test --locked --manifest-path rust/imu/Cargo.toml
       - run: npm run test:imu-rust
       - run: npm run test:gps-rust
+      - run: npm test -- --testMatch '**/ride-rust.replay.ts' --runInBand

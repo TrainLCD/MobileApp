@@ -580,11 +580,7 @@ export const ImuShadowPanel = () => {
         throw new Error('foreground-required');
       }
       const trialModule: typeof import('~/lib/imuStopTrial') = require('~/lib/imuStopTrial');
-      const trial = rideTrial(
-        new trialModule.ImuStopTrial((entry) =>
-          recordStopScore('recording', entry)
-        )
-      );
+      const trial = rideTrial((entry) => recordStopScore('recording', entry));
       setTrialOutput(null);
       setTrialMotionFresh(false);
       let latestTrialMotion = Number.NEGATIVE_INFINITY;

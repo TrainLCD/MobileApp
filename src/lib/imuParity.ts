@@ -132,7 +132,7 @@ export function motionInput(sample: MotionSample): MotionSample {
   return sample;
 }
 
-const segment = ({ distanceM, etaSeconds }: Segment) => ({
+export const segment = ({ distanceM, etaSeconds }: Segment) => ({
   distanceM,
   etaSeconds,
 });
@@ -192,7 +192,7 @@ export function compareEstimator(
 
 // Pressure aggregation belongs to the shared OS sensor subscription. Give the
 // classifier the exact evidence visible at this callback, including series breaks.
-function pressureReader() {
+export function pressureReader() {
   let last: symbol | undefined;
   let series = 0;
   return (
@@ -213,7 +213,7 @@ function pressureReader() {
     };
   };
 }
-function guidance(leg?: StopTrialLeg) {
+export function guidance(leg?: StopTrialLeg) {
   if (!leg) return undefined;
   return {
     ...segment(leg),

@@ -1,6 +1,5 @@
 import ExpoModulesCore
 
-#if DEBUG && TRAINLCD_IMU_RUST
 import TrainLCDImuCore
 
 private final class ImuSession: SharedObject {
@@ -16,24 +15,21 @@ private final class ImuSession: SharedObject {
     trainlcd_imu_free(handle)
   }
 }
-#endif
 
 public final class TrainLCDImuModule: Module {
   public func definition() -> ModuleDefinition {
     Name("TrainLCDImu")
-    #if DEBUG && TRAINLCD_IMU_RUST
     Constant("available") { true }
+    #if DEBUG
     AsyncFunction("profile") { (input: String) -> String? in
       ImuSession().send(input)
     }
+    #endif
     Class(ImuSession.self) {
       Constructor { ImuSession() }
       Function("send") { (session: ImuSession, event: String) -> String? in
         session.send(event)
       }
     }
-    #else
-    Constant("available") { false }
-    #endif
   }
 }

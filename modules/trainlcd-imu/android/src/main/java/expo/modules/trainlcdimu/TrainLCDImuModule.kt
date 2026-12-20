@@ -5,20 +5,14 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.sharedobjects.SharedObject
 
 class TrainLCDImuModule : Module() {
-  private val available by lazy {
-    if (!BuildConfig.DEBUG) return@lazy false
-    try {
-      System.loadLibrary("trainlcd_imu")
-      true
-    } catch (_: UnsatisfiedLinkError) {
-      false
-    }
+  init {
+    System.loadLibrary("trainlcd_imu")
   }
 
   override fun definition() = ModuleDefinition {
     Name("TrainLCDImu")
-    Constant("available") { available }
-    if (available) {
+    Constant("available") { true }
+    if (BuildConfig.DEBUG) {
       AsyncFunction("profile") { input: String ->
         val session = ImuSession()
         try {
@@ -27,10 +21,10 @@ class TrainLCDImuModule : Module() {
           session.close()
         }
       }
-      Class(ImuSession::class) {
-        Constructor { ImuSession() }
-        Function("send") { session: ImuSession, event: String -> session.send(event) }
-      }
+    }
+    Class(ImuSession::class) {
+      Constructor { ImuSession() }
+      Function("send") { session: ImuSession, event: String -> session.send(event) }
     }
   }
 }
