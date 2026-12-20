@@ -3,6 +3,7 @@ import type { Station } from '~/@types/graphql';
 import stationState, {
   approachingAtom,
   arrivedAtom,
+  guidanceFor,
   stationsAtom,
 } from './station';
 
@@ -71,4 +72,42 @@ describe('stationState (互換ファサード)', () => {
 
     unsub();
   });
+});
+
+it('rejects a queued event after ending a ride, even on the same service', () => {
+  const store = createStore();
+  const a = { id: 10 } as Station;
+  const b = { id: 20 } as Station;
+  const stations = [a, b];
+  const begin = () =>
+    store.set(stationState, (prev) => ({
+      ...prev,
+      stations,
+      station: a,
+      selectedDirection: 'INBOUND',
+      selectedBound: b,
+    }));
+  begin();
+  const engine = guidanceFor(store.get);
+  const { epoch } = engine.status;
+  store.set(stationState, (prev) => ({
+    ...prev,
+    selectedBound: null,
+    selectedDirection: null,
+  }));
+  begin();
+  const next = guidanceFor(store.get);
+  const result = next.send(
+    {
+      op: 'manual',
+      observedAt: 1000,
+      position: { id: 20, index: 1 },
+      arrived: true,
+    },
+    1000,
+    epoch
+  );
+  expect(result.reason).toBe('stale');
+  expect(result.state.position).toEqual({ id: 10, index: 0 });
+  expect(result.state.visit).toBeNull();
 });

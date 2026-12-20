@@ -5,6 +5,7 @@ mod estimate;
 mod features;
 mod ffi;
 mod gps;
+mod guidance;
 mod profile;
 mod sensor;
 mod trial;
@@ -204,6 +205,7 @@ enum Event {
 
 pub struct Session {
     gps: gps::Pipeline,
+    guidance: Option<Box<guidance::History>>,
     trial: Trial,
     estimator: Option<Estimator>,
     // The guidance listener advances even if the classifier rejects gravity
@@ -215,6 +217,7 @@ impl Default for Session {
         Self {
             trial: Trial::new(),
             gps: gps::Pipeline::default(),
+            guidance: None,
             estimator: None,
             last_device_ms: None,
         }
@@ -223,6 +226,9 @@ impl Default for Session {
 impl Session {
     /// Input and output are single JSON values, identical for replay and the mobile bridge.
     pub fn send(&mut self, input: &str) -> Result<String, String> {
+        if input.trim_start().starts_with('[') {
+            return guidance::send(&mut self.guidance, input);
+        }
         let event: Event = serde_json::from_str(input).map_err(|e| e.to_string())?;
         use Event::*;
         match event {

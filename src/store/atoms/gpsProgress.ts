@@ -1,10 +1,16 @@
 import type { LocationObject } from 'expo-location';
 import getDistance from 'geolib/es/getDistance';
-import { atom, type ExtractAtomValue } from 'jotai';
+import { atom } from 'jotai';
 import type { Station } from '~/@types/graphql';
+import { point, type RideGuidance } from '~/lib/rideGuidance/engine';
+import type {
+  RecoveryDistances,
+  RecoveryScan,
+  Rollback,
+} from '~/lib/rideGuidance/queries';
+import { memoizeLastCalls, memoizeWeak } from '~/utils/memoizeLastCalls';
 import type { AppLocation } from '~/utils/osLocation';
 import { sameStop } from '~/utils/stationVisits';
-import type { manualStationCorrectionAtom } from './manualStationCorrection';
 
 // Shared by the location pipeline and station transitions without importing the pipeline.
 export const locationAtom = atom<AppLocation | null>(null);
@@ -53,86 +59,124 @@ export const lastUsableRecoveryFixAtom = atom<LocationObject | null>(null);
 
 export const lastGpsRecoveryAtom = atom<
   | (RecoveredVisit & {
-      correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
+      rideKey: symbol;
     })
   | null
 >(null);
 
-// Determine direction from the service's visit order. A return to an earlier
-// station needs a fix that excludes the recovered platform, including its aliases.
+// Do not search the timetable for every stop on every fix. First collect
+// all ties, then look up visit order and return times for those rows only.
+const recoveryPlatforms = memoizeWeak((visit: RecoveredVisit) =>
+  memoizeLastCalls(
+    (stations: Station[], current: Station | null) =>
+      stations.map((station) => ({
+        center: point(station),
+        recovered: visit.isRecoveredPlatform(station),
+        current: !!current && sameStop(station, current),
+      })),
+    1
+  )
+);
+
+function recoveryDistances(input: RecoveryScan): RecoveryDistances {
+  const nearest: number[] = [];
+  let best = Number.POSITIVE_INFINITY;
+  let recovered: number | null = null;
+  let current: number | null = null;
+  for (const [index, platform] of input.platforms.entries()) {
+    if (!platform.center) continue;
+    const distance = getDistance(input.point, platform.center);
+    if (platform.recovered)
+      recovered = Math.min(recovered ?? distance, distance);
+    if (platform.current) current = Math.min(current ?? distance, distance);
+    if (distance < best) {
+      best = distance;
+      nearest.length = 0;
+    }
+    if (distance === best) nearest.push(index);
+  }
+  return { nearest, recovered, current };
+}
+
+function rollback(input: Rollback) {
+  const { accuracy, currentIndex, recoveredIndex } = input;
+  const covers = (distance: number | null) =>
+    accuracy == null ||
+    accuracy <= 0 ||
+    distance == null ||
+    distance <= accuracy;
+  // The GPS cursor can pass additional platforms before the next confirmed
+  // stop. Protect both it and the recovered stop while a fix overlaps either.
+  return input.candidates.some(
+    (s) =>
+      !s.next &&
+      s.index >= 0 &&
+      !s.scheduledReturn &&
+      ((!s.recovered &&
+        s.index < recoveredIndex &&
+        covers(input.recoveredDistance)) ||
+        (!s.current && s.index < currentIndex && covers(input.currentDistance)))
+  );
+}
+
 export const wouldUndoGpsRecovery = (
+  engine: RideGuidance,
   fix: LocationObject,
   stations: Station[],
   visit: RecoveredVisit,
   current: Station | null
 ) => {
-  const nearest: Station[] = [];
-  let nearestDistance = Number.POSITIVE_INFINITY;
-  let recoveredDistance = Number.POSITIVE_INFINITY;
-  let currentDistance = Number.POSITIVE_INFINITY;
-  for (const station of stations) {
-    const { latitude, longitude } = station;
-    if (latitude == null || longitude == null) continue;
-    const distance = getDistance(fix.coords, { latitude, longitude });
-    if (visit.isRecoveredPlatform(station)) {
-      recoveredDistance = Math.min(recoveredDistance, distance);
-    }
-    if (current && sameStop(station, current))
-      currentDistance = Math.min(currentDistance, distance);
-    if (distance < nearestDistance) {
-      nearestDistance = distance;
-      nearest.length = 0;
-    }
-    if (distance === nearestDistance) nearest.push(station);
-  }
-  const accuracy = fix.coords.accuracy;
-  const covers = (distance: number) =>
-    !(
-      accuracy != null &&
-      Number.isFinite(accuracy) &&
-      accuracy > 0 &&
-      Number.isFinite(distance) &&
-      distance > accuracy
-    );
-  // The GPS cursor can pass additional platforms before the next confirmed stop.
-  // Protect both the recovered stop and the newer cursor when a fix overlaps either.
+  const center = point(fix.coords);
+  if (!center) return false;
+  const platforms = recoveryPlatforms(visit)(stations, current);
+  const scan: RecoveryScan = { op: 'recoveryScan', point: center, platforms };
+  const distances = engine.query(scan, () => recoveryDistances(scan));
   const currentIndex =
     current && !visit.isRecoveredPlatform(current)
       ? visit.indexOfStation(current, visit.index + 1)
       : -1;
-  return nearest.some((station) => {
-    const next = visit.nextStation;
-    if (
-      next &&
-      sameStop(station, next) &&
-      (station.id === next.id ||
-        (station.latitude === next.latitude &&
-          station.longitude === next.longitude))
-    )
-      return false;
-    const index = visit.indexOfStation(station);
-    if (index < 0) return false;
-    const backwards =
-      (!visit.isRecoveredPlatform(station) &&
-        index < visit.index &&
-        covers(recoveredDistance)) ||
-      (current &&
-        !sameStop(station, current) &&
-        index < currentIndex &&
-        covers(currentDistance));
-    if (!backwards) return false;
-    const later = visit.indexOfStation(
-      station,
-      Math.max(currentIndex, visit.index + 1)
-    );
-    if (later < 0) return true;
-    // The same platform can be passed before the cursor and served on the return.
-    return !nearest.some(
-      (other) =>
-        other.id === station.id &&
-        other.latitude === station.latitude &&
-        other.longitude === station.longitude &&
-        visit.isScheduledReturn(other, fix.timestamp)
-    );
-  });
+  const next = visit.nextStation;
+  const input: Rollback = {
+    op: 'rollback',
+    accuracy: Number.isFinite(fix.coords.accuracy) ? fix.coords.accuracy : null,
+    recoveredDistance: distances.recovered,
+    currentDistance: distances.current,
+    recoveredIndex: visit.index,
+    currentIndex,
+    candidates: distances.nearest.map((i) => {
+      const station = stations[i];
+      const { current, recovered } = platforms[i];
+      const index = visit.indexOfStation(station);
+      // The same platform can be passed before the cursor and served on return.
+      const scheduledReturn =
+        index >= 0 &&
+        index < Math.max(currentIndex, visit.index) &&
+        visit.indexOfStation(
+          station,
+          Math.max(currentIndex, visit.index + 1)
+        ) >= 0 &&
+        distances.nearest.some((j) => {
+          const other = stations[j];
+          return (
+            other.id === station.id &&
+            other.latitude === station.latitude &&
+            other.longitude === station.longitude &&
+            visit.isScheduledReturn(other, fix.timestamp)
+          );
+        });
+      return {
+        index,
+        current,
+        recovered,
+        scheduledReturn,
+        next:
+          !!next &&
+          sameStop(station, next) &&
+          (station.id === next.id ||
+            (station.latitude === next.latitude &&
+              station.longitude === next.longitude)),
+      };
+    }),
+  };
+  return engine.query(input, () => rollback(input));
 };

@@ -1,0 +1,515 @@
+import { act, renderHook } from '@testing-library/react-native';
+import { createStore, Provider } from 'jotai';
+import { type TrainType, TransportType } from '~/@types/graphql';
+import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
+import { selectedLineAtom } from '~/store/atoms/line';
+import { locationAtom } from '~/store/atoms/location';
+import { stationForHeaderAtom, trainTypeAtom } from '~/store/atoms/navigation';
+import notifyState from '~/store/atoms/notify';
+import speechState from '~/store/atoms/speech';
+import {
+  arrivedAtom,
+  currentStationVisitAtom,
+  observeStationVisitAtom,
+  selectedBoundAtom,
+  selectedDirectionAtom,
+  stationAtom,
+  stationsAtom,
+} from '~/store/atoms/station';
+import { lastStationVisitFixAtom } from '~/store/atoms/stationVisitFix';
+import wrongDirectionAtom from '~/store/atoms/wrongDirection';
+import { setI18nConfig, translate } from '~/translation';
+import sendNotificationAsync from '~/utils/native/ios/sensitiveNotificationMoudle';
+import { createStation } from '~/utils/test/factories';
+import type {
+  SpeechEngineCallbacks,
+  SpeechEngineRequest,
+} from './tts/speechEngine';
+import { useDisplayCurrentStation } from './useDisplayCurrentStation';
+import { useDisplayNextStation } from './useDisplayNextStation';
+import { useManualCurrentStation } from './useManualCurrentStation';
+import { useRefreshStation } from './useRefreshStation';
+import { useStoppingState } from './useStoppingState';
+import { useTTS } from './useTTS';
+import { useWrongDirectionDetectorEffect } from './useWrongDirectionDetector';
+
+jest.mock('~/utils/native/ios/sensitiveNotificationMoudle', () => ({
+  __esModule: true,
+  default: jest.fn(async () => {}),
+}));
+
+const mockSpeechEngine = {
+  speak: jest.fn(
+    (_request: SpeechEngineRequest, callbacks: SpeechEngineCallbacks) => {
+      callbacks.onSpeechStarted?.();
+      callbacks.onSettled();
+    }
+  ),
+  stop: jest.fn(),
+};
+jest.mock('expo-audio', () => ({ setAudioModeAsync: jest.fn(async () => {}) }));
+jest.mock('~/lib/remoteConfig', () => ({
+  ...jest.requireActual('~/lib/remoteConfig'),
+  isRemoteTTSEnabled: () => true,
+}));
+jest.mock('./tts/useRemoteSpeechEngine', () => ({
+  useRemoteSpeechEngine: () => mockSpeechEngine,
+}));
+jest.mock('./tts/useNativeSpeechEngine', () => ({
+  useNativeSpeechEngine: () => mockSpeechEngine,
+}));
+jest.mock('./tts/useVoicevoxSpeechEngine', () => ({
+  useVoicevoxSpeechEngine: () => mockSpeechEngine,
+}));
+jest.mock('./tts/useVitsSpeechEngine', () => ({
+  useVitsSpeechEngine: () => mockSpeechEngine,
+}));
+
+beforeAll(setI18nConfig);
+beforeEach(() => jest.useFakeTimers());
+afterEach(() => {
+  jest.useRealTimers();
+  jest.clearAllMocks();
+});
+
+function setup(transportType = TransportType.Rail, count: 2 | 3 = 3) {
+  const store = createStore();
+  const stations = [1, 2, 3].slice(0, count).map((id) =>
+    createStation(id, {
+      latitude: id / 50,
+      longitude: 0,
+      line: { transportType },
+      transportType,
+    })
+  );
+  const [origin, stop] = stations;
+  const bound = stations[count - 1];
+  store.set(stationsAtom, stations);
+  store.set(selectedLineAtom, origin.line ?? null);
+  store.set(stationAtom, origin);
+  store.set(selectedBoundAtom, bound);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  store.set(notifyState, {
+    targetStationIds: [2],
+    wrongDirectionNotifyEnabled: false,
+  });
+  const mount = () =>
+    renderHook(
+      () => {
+        useRefreshStation();
+        return useManualCurrentStation();
+      },
+      {
+        wrapper: ({ children }) => (
+          <Provider store={store}>{children}</Provider>
+        ),
+      }
+    );
+  const { result, unmount } = mount();
+  const tick = (ms: number) => act(() => jest.advanceTimersByTime(ms));
+  const fix = (latitude: number, speed = 0, timestamp = Date.now()) =>
+    act(() =>
+      store.set(locationAtom, {
+        timestamp,
+        coords: {
+          latitude,
+          longitude: 0,
+          accuracy: 8,
+          speed,
+          altitude: null,
+          altitudeAccuracy: null,
+          heading: null,
+        },
+      })
+    );
+  const arrivals = () =>
+    jest
+      .mocked(sendNotificationAsync)
+      .mock.calls.filter(
+        ([message]) =>
+          message.body ===
+          translate('notificationArrived', { station: 'Station2' })
+      );
+  fix(0.02);
+  tick(16_000);
+  return {
+    store,
+    engine: store.get(rideGuidanceAtom),
+    origin,
+    stop,
+    fix,
+    tick,
+    arrivals,
+    result,
+    mount,
+    unmount,
+  };
+}
+
+function watchDirection(store: ReturnType<typeof createStore>) {
+  act(() =>
+    store.set(notifyState, (prev) => ({
+      ...prev,
+      wrongDirectionNotifyEnabled: true,
+    }))
+  );
+  renderHook(useWrongDirectionDetectorEffect, {
+    wrapper: ({ children }) => <Provider store={store}>{children}</Provider>,
+  });
+  return () =>
+    jest
+      .mocked(sendNotificationAsync)
+      .mock.calls.filter(
+        ([message]) =>
+          message.title === translate('wrongDirectionNotificationTitle')
+      );
+}
+
+it('逆方向の警告は同じ経路の再取得で維持し、種別変更時の測位や乗車終了には持ち越さない', () => {
+  const { store, fix, tick, engine } = setup();
+  const warnings = watchDirection(store);
+  const initial = engine.mode;
+  const move = (i: number) => {
+    tick(1000);
+    fix(0.02 - i / 1000, 8);
+  };
+  for (let i = 1; i <= 5; i++) move(i);
+  expect(store.get(wrongDirectionAtom).isWrongDirection).toBe(true);
+  expect(warnings()).toHaveLength(1);
+  engine.switchTo('typescript');
+  act(() => store.set(stationsAtom, (rows) => rows.map((s) => ({ ...s }))));
+  move(6);
+  engine.switchTo(initial);
+  expect(store.get(wrongDirectionAtom).isWrongDirection).toBe(true);
+  expect(warnings()).toHaveLength(1);
+  act(() => {
+    store.set(trainTypeAtom, { typeId: 5, groupId: 5 } as TrainType);
+    move(7);
+  });
+  expect(store.get(wrongDirectionAtom).isWrongDirection).toBe(false);
+  expect(warnings()).toHaveLength(1);
+  for (let i = 8; i <= 12; i++) move(i);
+  expect(warnings()).toHaveLength(2);
+  act(() => {
+    store.set(selectedBoundAtom, null);
+    expect(store.get(wrongDirectionAtom).isWrongDirection).toBe(false);
+  });
+  expect(warnings()).toHaveLength(2);
+});
+
+it('手動修正より前の測位を逆方向の判定に使わない', () => {
+  const { store, fix, tick, result, origin } = setup(TransportType.Bus);
+  const warnings = watchDirection(store);
+  act(() => result.current.selectStation(origin));
+  const at = Date.now();
+  for (let i = 1; i <= 6; i++) {
+    tick(1000);
+    fix(0.02 - i / 1000, 8, at - 1000 + i);
+  }
+  expect(store.get(wrongDirectionAtom).isWrongDirection).toBe(false);
+  expect(warnings()).toHaveLength(0);
+  for (let i = 7; i <= 12; i++) {
+    tick(1000);
+    fix(0.02 - i / 1000, 8);
+  }
+  expect(warnings()).toHaveLength(1);
+});
+
+it.each([TransportType.Rail, TransportType.Bus])(
+  '終点だけが候補なら距離の比較を省き、接近と到着を一度ずつ案内する（%s）',
+  (type) => {
+    const { store, engine, stop, fix, tick } = setup(type, 2);
+    const queries: string[] = [];
+    const notices: string[] = [];
+    engine.observer = (frame) => {
+      if (frame.kind === 'query') queries.push(frame.input.op);
+      else notices.push(...frame.output.notices.map((n) => n.kind));
+    };
+    fix(0.027, 10);
+    tick(1000);
+    fix(0.037, 10);
+    expect(queries).not.toContain('nearestStop');
+    expect(queries).not.toContain('approach');
+    expect(notices).toEqual(['approach']);
+    tick(1000);
+    fix(0.04);
+    tick(1000);
+    fix(0.04);
+    expect(store.get(stationAtom)).toBe(stop);
+    expect(notices).toEqual(['approach', 'arrival']);
+    expect(engine.status.failures).toBe(0);
+  }
+);
+
+it('GPS 到着を確定した測位の再描画では再照会せず、同時刻の別の測位と IMU 到着は保留する', () => {
+  const { store, engine, stop, fix, arrivals } = setup();
+  const checks: string[] = [];
+  engine.observer = (frame) => {
+    if (frame.kind === 'query' && frame.input.op === 'visitFix')
+      checks.push(String(frame.output));
+  };
+  const at = Date.now();
+  fix(0.04, 0, at);
+  expect(store.get(currentStationVisitAtom)?.station).toBe(stop);
+  expect(store.get(lastStationVisitFixAtom)?.held).toBe(false);
+  expect(checks).toEqual([]);
+
+  fix(0.04, 0, at);
+  expect(store.get(lastStationVisitFixAtom)?.fix).not.toBe(
+    store.get(locationAtom)
+  );
+  expect(checks).toContain('held');
+  checks.length = 0;
+  act(() => store.set(observeStationVisitAtom, stop, at, 'imu'));
+  expect(store.get(lastStationVisitFixAtom)?.held).toBe(true);
+  expect(checks).toContain('held');
+  expect(arrivals()).toHaveLength(1);
+});
+
+it('停車中は同じ訪問を送り直さず、発車後に戻った駅では新しい訪問を記録する', () => {
+  const { store, engine, fix, tick } = setup();
+  const visits: number[] = [];
+  engine.observer = (frame) => {
+    if (frame.kind === 'decision' && frame.input.action.op === 'visit')
+      visits.push(frame.input.action.timestamp);
+  };
+  const first = Date.now();
+  fix(0.04);
+  tick(1000);
+  fix(0.04);
+  expect(visits).toEqual([first]);
+  expect(store.get(currentStationVisitAtom)?.timestamp).toBe(first);
+  tick(16_000);
+  fix(0.048, 10);
+  expect(store.get(arrivedAtom)).toBe(false);
+  tick(3000);
+  fix(0.04);
+  expect(visits).toEqual([first, Date.now()]);
+  expect(store.get(currentStationVisitAtom)?.timestamp).toBe(Date.now());
+});
+
+it('同時に決めた接近と到着は同じ乗車中だけ順番に送る', () => {
+  const { store, engine, fix } = setup(TransportType.Bus);
+  fix(0.04, 12);
+  const calls = jest.mocked(sendNotificationAsync).mock.calls;
+  expect(calls.map(([message]) => message.body)).toEqual([
+    translate('notificationApproaching', { station: 'Station2' }),
+    translate('notificationArrived', { station: 'Station2' }),
+  ]);
+  const batch = calls[0][1];
+  expect(batch?.isCurrent()).toBe(true);
+  expect(calls[1][1]).toBe(batch);
+  engine.switchTo('typescript');
+  act(() => store.set(stationsAtom, (rows) => rows.map((s) => ({ ...s }))));
+  expect(batch?.isCurrent()).toBe(true);
+  act(() => store.set(selectedDirectionAtom, 'OUTBOUND'));
+  expect(batch?.isCurrent()).toBe(false);
+});
+
+it('バスで手動修正前の測位が遅れて届いても案内せず、修正後の測位で到着する', () => {
+  const { store, origin, stop, fix, tick, arrivals, result } = setup(
+    TransportType.Bus
+  );
+  act(() => result.current.selectStation(origin));
+  const correctedAt = Date.now();
+  tick(1000);
+  fix(0.04, 12, correctedAt - 1);
+  expect(store.get(stationAtom)).toBe(origin);
+  expect(store.get(stationForHeaderAtom)).toBe(origin);
+  expect(store.get(currentStationVisitAtom)).toBeUndefined();
+  expect(sendNotificationAsync).not.toHaveBeenCalled();
+  fix(0.04, 12);
+  expect(store.get(stationAtom)).toBe(stop);
+  expect(store.get(currentStationVisitAtom)?.timestamp).toBe(Date.now());
+  expect(arrivals()).toHaveLength(1);
+});
+
+it.each(['train', 'direction'])(
+  '速度の期限と同時に経路を変更すると古い測位では到着しない（%s）',
+  (change) => {
+    const { store, engine, origin, stop, fix, arrivals } = setup();
+    fix(0.04, 3);
+    const before = engine.status.epoch;
+    act(() => {
+      jest.advanceTimersByTime(10_001);
+      if (change === 'train')
+        store.set(trainTypeAtom, { typeId: 8, groupId: 4 } as TrainType);
+      else store.set(selectedDirectionAtom, 'OUTBOUND');
+    });
+    expect(engine.status.epoch).toBeGreaterThan(before);
+    expect(store.get(stationAtom)).toBe(origin);
+    expect(store.get(arrivedAtom)).toBe(false);
+    expect(arrivals()).toHaveLength(0);
+    fix(0.04);
+    expect(store.get(stationAtom)).toBe(stop);
+    expect(store.get(arrivedAtom)).toBe(true);
+  }
+);
+
+it('同じ経路の再取得では速度の期限と訪問を維持し、到着は一度だけ通知する', () => {
+  const { store, engine, fix, tick, arrivals } = setup();
+  fix(0.04, 3);
+  const before = engine.status.epoch;
+  tick(5000);
+  const refetch = () =>
+    act(() =>
+      store.set(stationsAtom, (stations) => stations.map((s) => ({ ...s })))
+    );
+  refetch();
+  expect(engine.status.epoch).toBe(before);
+  tick(5000);
+  expect(store.get(arrivedAtom)).toBe(false);
+  tick(1);
+  const visit = store.get(currentStationVisitAtom);
+  expect(visit?.station.id).toBe(2);
+  refetch();
+  expect(store.get(currentStationVisitAtom)?.timestamp).toBe(visit?.timestamp);
+  expect(arrivals()).toHaveLength(1);
+});
+
+it('種別を変更して同じ描画中に元へ戻しても、変更前の速度の期限を引き継がない', () => {
+  const { store, engine, fix, tick, arrivals, origin, stop } = setup();
+  fix(0.04, 3);
+  const before = engine.status.epoch;
+  const previous = store.get(trainTypeAtom);
+  act(() => {
+    store.set(trainTypeAtom, { typeId: 8, groupId: 4 } as TrainType);
+    store.set(trainTypeAtom, previous);
+  });
+  tick(10_001);
+  expect(engine.status.epoch).toBeGreaterThan(before);
+  expect(store.get(stationAtom)).toBe(origin);
+  expect(arrivals()).toHaveLength(0);
+  fix(0.04);
+  expect(store.get(stationAtom)).toBe(stop);
+  expect(arrivals()).toHaveLength(1);
+});
+
+it('同じ乗車に戻ったら現在駅と通知済みの履歴を復元する', () => {
+  const { store, stop, fix, tick, arrivals, mount, unmount } = setup();
+  fix(0.04);
+  const visit = store.get(currentStationVisitAtom);
+  expect(visit?.station).toBe(stop);
+  expect(arrivals()).toHaveLength(1);
+  unmount();
+  tick(3000);
+  mount();
+  fix(0.04);
+  expect(store.get(currentStationVisitAtom)).toBe(visit);
+  expect(arrivals()).toHaveLength(1);
+});
+
+it('速度の失効前に切り戻し、到着後に元の実装へ戻しても訪問と通知を繰り返さない', () => {
+  const { store, engine, stop, fix, tick, arrivals } = setup();
+  const initial = engine.mode;
+  if (process.env.EXPO_PUBLIC_RIDE_GUIDANCE === 'rust')
+    expect(initial).toBe('rust');
+  fix(0.04, 3);
+  tick(5000);
+  engine.switchTo('typescript');
+  tick(5000);
+  expect(arrivals()).toHaveLength(0);
+  tick(1);
+  const visit = store.get(currentStationVisitAtom);
+  expect(visit?.station).toBe(stop);
+  expect(arrivals()).toHaveLength(1);
+  engine.switchTo(initial);
+  fix(0.04);
+  expect(store.get(currentStationVisitAtom)).toBe(visit);
+  expect(arrivals()).toHaveLength(1);
+  expect(engine.status.failures).toBe(0);
+});
+
+it('同じ駅一覧でも種別の変更前に開いた選択画面からは補正しない', () => {
+  const { store, result, origin, stop } = setup();
+  const select = result.current.selectStation;
+  act(() => store.set(trainTypeAtom, { typeId: 5, groupId: 5 } as TrainType));
+  act(() => select(stop));
+  expect(store.get(stationAtom)).toBe(origin);
+  act(() => result.current.selectStation(stop));
+  expect(store.get(stationAtom)).toBe(stop);
+});
+
+it.each([TransportType.Rail, TransportType.Bus])(
+  '%s で接近中に切り戻しても表示中の次駅と路線図の現在駅がずれない',
+  (transport) => {
+    const { store, engine, fix, tick } = setup(transport);
+    const { result } = renderHook(
+      () => ({
+        current: useDisplayCurrentStation()?.id,
+        next: useDisplayNextStation()?.id,
+        state: useStoppingState(),
+      }),
+      {
+        wrapper: ({ children }) => (
+          <Provider store={store}>{children}</Provider>
+        ),
+      }
+    );
+    const initial = engine.mode;
+    expect(result.current).toEqual({ current: 1, next: 2, state: 'CURRENT' });
+    fix(0.027, 10);
+    expect(result.current).toEqual({ current: 1, next: 2, state: 'NEXT' });
+    tick(1000);
+    fix(0.037, 10);
+    expect(result.current).toEqual({ current: 1, next: 2, state: 'ARRIVING' });
+    engine.switchTo('typescript');
+    tick(1000);
+    fix(0.037, 10);
+    expect(result.current).toEqual({ current: 1, next: 2, state: 'ARRIVING' });
+    tick(1000);
+    fix(0.04);
+    expect(result.current).toEqual({ current: 2, next: 3, state: 'CURRENT' });
+    engine.switchTo(initial);
+    tick(1000);
+    fix(0.04);
+    expect(result.current).toEqual({ current: 2, next: 3, state: 'CURRENT' });
+    expect(engine.status.failures).toBe(0);
+  }
+);
+
+it.each([TransportType.Rail, TransportType.Bus])(
+  '%s で案内元を変更しても次駅と接近を一度ずつ読み上げる',
+  async (transport) => {
+    const { store, engine, fix, tick, arrivals } = setup(transport);
+    const initial = engine.mode;
+    store.set(speechState, (s) => ({ ...s, enabled: true }));
+    const { result } = renderHook(
+      () => {
+        useTTS();
+        return useStoppingState();
+      },
+      {
+        wrapper: ({ children }) => (
+          <Provider store={store}>{children}</Provider>
+        ),
+      }
+    );
+    const move = async (latitude: number) => {
+      tick(1000);
+      fix(latitude, latitude === 0.04 ? 0 : 10);
+      await act(async () => {});
+    };
+    expect(result.current).toBe('CURRENT');
+    await move(0.027);
+    expect(result.current).toBe('NEXT');
+    expect(mockSpeechEngine.speak).toHaveBeenCalledTimes(1);
+    engine.switchTo('typescript');
+    await move(0.028);
+    if (initial === 'rust') engine.switchTo('compare');
+    await move(0.037);
+    expect(result.current).toBe('ARRIVING');
+    if (initial === 'rust') expect(engine.status.matches).toBeGreaterThan(0);
+    expect(mockSpeechEngine.speak).toHaveBeenCalledTimes(2);
+    engine.switchTo(initial);
+    await move(0.037);
+    await move(0.04);
+    expect(result.current).toBe('CURRENT');
+    expect(arrivals()).toHaveLength(1);
+    expect(mockSpeechEngine.speak).toHaveBeenCalledTimes(2);
+    const requests = mockSpeechEngine.speak.mock.calls.map(([r]) => r.ssmlEn);
+    expect(requests[0]).not.toBe(requests[1]);
+    for (const text of requests) expect(text).toContain('Station2');
+    expect(engine.status.failures).toBe(0);
+  }
+);

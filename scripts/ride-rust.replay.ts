@@ -1,11 +1,17 @@
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import type { LocationObject } from 'expo-location';
+import type { VisitFix } from '~/lib/rideGuidance/queries';
+import type { Action, Decision, PositionInput } from '~/lib/rideGuidance/types';
 import { createStation } from '../src/utils/test/factories';
+import { mockEncodeUpdate } from './ride-guidance.transport';
 
 jest.unmock('~/lib/imuRust');
 jest.unmock('~/lib/gpsRust');
 jest.mock('expo', () => ({ requireNativeModule: jest.fn() }));
+jest.mock('react-native-nitro-modules', () => ({
+  NitroModules: { createHybridObject: jest.fn() },
+}));
 jest.mock('expo-location', () => ({
   Accuracy: { Highest: 6, High: 4, Balanced: 3 },
 }));
@@ -14,8 +20,8 @@ jest.mock('~/lib/remoteConfig', () => ({
   isEtaAssistEnabled: () => false,
 }));
 
-// Replace only the Expo transport. Replaying a short prefix in a new CLI
-// process gives synchronous calls and isolates each SharedObject's state.
+// Replace only the native bindings. Replaying a short prefix in a new CLI
+// process gives synchronous calls and isolates each session's state.
 const binary = resolve(
   process.env.CARGO_TARGET_DIR ?? 'rust/imu/target',
   'debug',
@@ -24,10 +30,15 @@ const binary = resolve(
 const operations: string[] = [];
 class CliSession {
   private input = '';
+  update(...args: Parameters<typeof mockEncodeUpdate>) {
+    return this.send(mockEncodeUpdate(...args));
+  }
   send(event: string) {
     this.input += `${event}\n`;
-    const { kind, op } = JSON.parse(event);
-    operations.push(op ?? kind);
+    const message = JSON.parse(event);
+    operations.push(
+      Array.isArray(message) ? message[0] : (message.op ?? message.kind)
+    );
     return execFileSync(binary, [], { input: this.input, encoding: 'utf8' })
       .trimEnd()
       .split('\n')
@@ -164,3 +175,574 @@ test.each([true, false])(
     });
   }
 );
+
+describe('ride guidance checkpoints', () => {
+  const { RideGuidance, stopRef } = jest.requireActual<
+    typeof import('~/lib/rideGuidance/engine')
+  >('~/lib/rideGuidance/engine');
+  const { guidanceTools } = jest.requireActual<
+    typeof import('~/lib/rideGuidance/profile')
+  >('~/lib/rideGuidance/profile');
+  const origin = { id: 10, index: 0 };
+  const stop = { id: 20, index: 1 };
+  const back = { id: 10, index: 2 };
+  const center = { latitude: 35, longitude: 139 };
+  const route = {
+    op: 'route',
+    route: { direction: 'INBOUND', bound: back, trainType: 1, trainGroup: 4 },
+    position: origin,
+    arrived: true,
+  } as const;
+  const sample: PositionInput = {
+    op: 'fix',
+    fix: { point: center, timestamp: 1250.5, speed: 3, accuracy: 8 },
+    receiptMs: 2000,
+    heartbeat: true,
+    auto: false,
+    station: stop,
+    center,
+    rail: true,
+    pass: false,
+    recovery: false,
+    recoveredPlatform: false,
+    imuSameStop: false,
+    visitKey: null,
+    visitTime: null,
+    radius: 80,
+    approachRadius: 500,
+    approach: stop,
+    approachPoint: center,
+    passed: null,
+    held: null,
+    etaTargetMatches: false,
+    etaStart: null,
+    guidance: {
+      canGoForward: true,
+      awaitingEta: false,
+      etaApproach: null,
+      imuArrival: null,
+      targets: [10, 20],
+      next: stop,
+      warning: null,
+    },
+  };
+  const clock = { ...sample, op: 'clock' } as const;
+  beforeEach(() => {
+    const expo = require('expo') as typeof import('expo');
+    // Guidance must not accidentally go through the GPS/IMU constructor.
+    jest.mocked(expo.requireNativeModule).mockReturnValue({});
+    const { NitroModules } = require('react-native-nitro-modules') as {
+      NitroModules: { createHybridObject: jest.Mock };
+    };
+    NitroModules.createHybridObject.mockImplementation((name: string) => {
+      expect(name).toBe('TrainLCDGuidance');
+      return new CliSession();
+    });
+  });
+
+  it('decodes native updates exactly like named CLI inputs, including absent values and variable targets', () => {
+    const { sendUpdate } = jest.requireActual<
+      typeof import('~/lib/rideGuidance/update')
+    >('~/lib/rideGuidance/update');
+    const { decide, emptyHistory } = jest.requireActual<
+      typeof import('~/lib/rideGuidance/reference')
+    >('~/lib/rideGuidance/reference');
+    const unknown = { id: null, index: null };
+    const target = { id: 0, index: 0 };
+    const actions: Action[] = [
+      {
+        ...route,
+        route: {
+          ...route.route,
+          direction: null,
+          bound: unknown,
+          trainType: null,
+        },
+      },
+      { ...sample, fix: null, station: unknown, passed: null, approach: null },
+      {
+        ...sample,
+        station: null,
+        fix: { point: null, timestamp: 0, speed: null, accuracy: null },
+      },
+      { ...route, route: { ...route.route, direction: 'OUTBOUND' } },
+      {
+        op: 'visit',
+        station: origin,
+        origin: null,
+        source: 'gps',
+        timestamp: 1000.25,
+        sameVisit: false,
+        arrived: true,
+      },
+      {
+        op: 'departure',
+        origin,
+        target,
+        speed: null,
+        active: false,
+        arrived: true,
+        observedAt: 1100.125,
+        eligible: true,
+        previous: false,
+        sameSchedule: false,
+      },
+      {
+        op: 'eta',
+        target,
+        current: true,
+        clockMs: 1200.5,
+        departureMs: 1100.25,
+        seconds: 100,
+        blocked: false,
+        gps: false,
+      },
+      { op: 'ambiguous' },
+      { op: 'restart' },
+      { op: 'clearDeparture' },
+      ...(
+        [
+          'superseded',
+          'manual-correction',
+          'visit-hold',
+          'stale-fix',
+          'imu-hold',
+        ] as const
+      ).map((held) => ({ ...sample, held })),
+      {
+        ...sample,
+        station: target,
+        rail: false,
+        visitKey: 'gps:0:1000.25',
+        visitTime: 1000.25,
+        guidance: {
+          ...sample.guidance,
+          targets: [...Array.from({ length: 64 }, (_, i) => i + 1), 0],
+        },
+      },
+      { op: 'manual', position: back, observedAt: null, arrived: false },
+      {
+        op: 'direction',
+        timestamp: 1234.5,
+        next: 0,
+        point: center,
+        center: null,
+        reset: true,
+        loop: false,
+      },
+      { ...clock, guidance: { ...sample.guidance, targets: [] } },
+      { op: 'end' },
+    ];
+    const session = {
+      send: (message: string) => message,
+      update: mockEncodeUpdate,
+    };
+    const named: string[] = [];
+    const native: string[] = [];
+    let state = emptyHistory();
+    for (const [index, action] of actions.entries()) {
+      const at = 2000.5 + index;
+      const epoch = state.epoch;
+      const data = Object.keys(action).length === 1 ? null : action;
+      named.push(
+        JSON.stringify(['guidance', [epoch, at, [action.op, data], epoch]])
+      );
+      native.push(sendUpdate(session, action, epoch, at, epoch));
+      state = decide(state, { epoch, at, action }).state;
+    }
+    const run = (messages: string[]) =>
+      execFileSync(binary, [], { input: messages.join('\n'), encoding: 'utf8' })
+        .trimEnd()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+    const result = run(native);
+    expect(result).toEqual(run(named));
+    expect(result.flatMap((row) => row.notices)).toEqual([
+      { kind: 'approach', station: stop, at: 2015.5 },
+      { kind: 'arrival', station: target, at: 2015.5 },
+    ]);
+    expect(result.at(-1).result[0]).toBe('ended');
+  });
+
+  it('opens an empty ride directly but restores the retired epoch before accepting the next route', () => {
+    const ride = new RideGuidance();
+    ride.switchTo('rust');
+    expect(ride.send(route, 1000).state.epoch).toBe(1);
+    expect(operations).toEqual(['update']);
+    ride.switchTo('typescript');
+    expect(ride.send({ op: 'end' }, 2000).state.epoch).toBe(2);
+    ride.switchTo('rust');
+    expect(ride.send(route, 3000).state.epoch).toBe(3);
+    expect(operations).toEqual(['update', 'restoreGuidance', 'update']);
+    expect(ride.status.failures).toBe(0);
+  });
+
+  it('reuses only the time-based hold for the same visit and clock', () => {
+    const ride = new RideGuidance();
+    ride.switchTo('rust');
+    ride.send(route, 1000);
+    const fix = { point: center, timestamp: 1100, speed: 0, accuracy: 5 };
+    const input: VisitFix = {
+      op: 'visitFix',
+      now: 1200,
+      fix,
+      source: 'imu',
+      observed: 1100,
+      superseded: false,
+      next: null,
+      behind: false,
+      nearest: null,
+      current: null,
+      reference: null,
+      threshold: 80,
+      previousCandidate: false,
+      previousTime: null,
+      confirmed: false,
+    };
+    const reference = jest.fn(() => 'usable' as const);
+    const query = (changes: Partial<VisitFix> = {}) =>
+      ride.query({ ...input, ...changes }, reference);
+    const reads = () => operations.filter((op) => op === 'rideQuery').length;
+
+    expect(query()).toBe('held');
+    expect(query({ now: 1300, next: center, behind: true })).toBe('held');
+    expect(reads()).toBe(1);
+    expect(query({ now: 1099 })).toBe('usable');
+    expect(query()).toBe('held');
+    expect(query({ source: 'gps' })).toBe('usable');
+    expect(query()).toBe('held');
+    expect(query({ observed: 1099 })).toBe('usable');
+    expect(query()).toBe('held');
+    expect(query({ fix: { ...fix, timestamp: 1101 } })).toBe('usable');
+    expect(reads()).toBe(8);
+    expect(query()).toBe('held');
+    ride.send({
+      op: 'manual',
+      position: back,
+      observedAt: 1300,
+      arrived: false,
+    });
+    expect(query()).toBe('held');
+    ride.switchTo('typescript');
+    ride.switchTo('rust');
+    expect(query()).toBe('held');
+    expect(reads()).toBe(11);
+
+    // A hold based on coverage cannot outlive the next stop or the fix.
+    const fresh = { ...fix, timestamp: 1250 };
+    expect(query({ fix: fresh, next: center })).toBe('held');
+    expect(query({ fix: fresh })).toBe('usable');
+    expect(query({ fix: fresh, superseded: true })).toBe('held');
+    expect(query({ fix: fresh })).toBe('usable');
+    expect(reads()).toBe(15);
+    expect(reference).not.toHaveBeenCalled();
+    expect(ride.status).toMatchObject({ mode: 'rust', failures: 0 });
+  });
+
+  it('keeps recorded snapshots immutable and clears the visit without dropping the route', () => {
+    const ride = new RideGuidance();
+    ride.switchTo('rust');
+    const first = ride.send(route, 1000).state;
+    const second = ride.send(
+      {
+        op: 'visit',
+        source: 'gps',
+        station: origin,
+        origin: null,
+        timestamp: 1000,
+        sameVisit: false,
+        arrived: true,
+      },
+      1100
+    ).state;
+    expect(second.route).toBe(first.route);
+    expect(second.visit?.timestamp).toBe(1000);
+    expect(first.visit).toBeNull();
+    const stale = ride.send({ op: 'end' }, 1150, first.epoch);
+    expect(stale.reason).toBe('stale');
+    expect(stale.state).toBe(second);
+    const manual = ride.send(
+      { op: 'manual', position: back, observedAt: 1200, arrived: false },
+      1200
+    ).state;
+    expect(manual.route).toBe(first.route);
+    expect(manual.position).toEqual(back);
+    expect(manual.visit).toBeNull();
+    expect(second.position).toEqual(origin);
+    expect(second.visit?.timestamp).toBe(1000);
+    expect(ride.status).toMatchObject({ mode: 'rust', failures: 0 });
+  });
+
+  it.each([false, true])(
+    'keeps the warning with its original next station through a switch (loop=%s)',
+    (loop) => {
+      const ride = new RideGuidance();
+      ride.switchTo('compare');
+      ride.send(route, 1000);
+      const warning = loop ? 'loop' : 'reverse';
+      const observe = (i: number) =>
+        ride.send(
+          {
+            op: 'direction',
+            timestamp: 2000 + i,
+            next: stop.id,
+            center,
+            point: { ...center, latitude: center.latitude + i / 1000 },
+            loop,
+            reset: false,
+          },
+          3000 + i
+        );
+      for (let i = 0; i <= 3; i++)
+        expect(observe(i).state.direction?.warning).toBeNull();
+      ride.switchTo('typescript');
+      expect(observe(4).state.direction?.warning).toEqual(warning);
+      ride.switchTo('rust');
+      const notify = (next: typeof stop, at: number) =>
+        ride.send(
+          {
+            ...sample,
+            guidance: { ...sample.guidance, targets: [], next, warning },
+          },
+          at
+        ).notices;
+      expect(notify(back, 4000)).toEqual([]);
+      expect(notify(stop, 4100)).toEqual([
+        { kind: warning, station: stop, at: 4100 },
+      ]);
+      ride.switchTo('typescript');
+      expect(notify(stop, 4200)).toEqual([]);
+      ride.switchTo('compare');
+      ride.send(
+        { op: 'manual', observedAt: 5000, position: back, arrived: false },
+        5000
+      );
+      expect(notify(back, 5100)).toEqual([]);
+      expect(ride.status.failures).toBe(0);
+    }
+  );
+
+  it('replays full decisions and preserves a visit, its position and the exact notification times across switches', () => {
+    const ride = new RideGuidance();
+    const tools = guidanceTools(ride);
+    tools.switchTo('typescript');
+    ride.send(route, 1000);
+    tools.begin();
+    expect(
+      ride.query(
+        { op: 'nearestStop', point: center, stops: [center, center] },
+        () => 0
+      )
+    ).toBe(0);
+    const first = ride.send(sample, 2000);
+    expect(first.wakeAt).toBe(11251);
+    expect(first.notices).toEqual([
+      { kind: 'approach', station: stop, at: 2000 },
+    ]);
+    tools.switchTo('compare');
+    expect(ride.send(clock, 11250)).toMatchObject({
+      reason: 'waiting-for-speed-expiry',
+      notices: [],
+    });
+    expect(tools.status()).toMatchObject({
+      mode: 'compare',
+      matches: 1,
+      failures: 0,
+    });
+    tools.switchTo('rust');
+    const arrival = ride.send(clock, 11251);
+    expect(arrival.reason).toBe('speed-expired');
+    expect(arrival.notices).toEqual([
+      { kind: 'arrival', station: stop, at: 11251 },
+    ]);
+    const visit = {
+      op: 'visit',
+      station: stop,
+      origin,
+      timestamp: 1250.5,
+      source: 'gps',
+      sameVisit: false,
+      arrived: false,
+    } as const;
+    const checkpoint = ride.send(visit, 11251).state;
+    expect(checkpoint.position).toEqual(stop);
+    expect(checkpoint.visit?.origin).toEqual(origin);
+    expect(tools.status()).toMatchObject({ mode: 'rust', failures: 0 });
+    tools.switchTo('typescript');
+    expect(ride.send(sample, 11252)).toMatchObject({
+      notices: [],
+      state: checkpoint,
+    });
+    tools.switchTo('rust');
+    expect(
+      ride.send(
+        { ...visit, sameVisit: true, arrived: true, timestamp: 12000 },
+        12000
+      ).state
+    ).toEqual(checkpoint);
+    const stale = ride.status.epoch;
+    const manual = ride.send(
+      { op: 'manual', observedAt: 13000, position: back, arrived: false },
+      13000
+    );
+    expect(ride.send(clock, 13001, stale)).toMatchObject({
+      reason: 'stale',
+      state: manual.state,
+      notices: [],
+    });
+    expect(manual.state.position).toEqual(back);
+    expect(ride.status.failures).toBe(0);
+    expect(tools.finish()).toBe(9);
+    const status = tools.status();
+    for (const mode of ['typescript', 'rust'] as const)
+      expect(tools.profile(mode)).toMatchObject({
+        mode,
+        events: 9,
+        queries: 1,
+        notices: 2,
+      });
+    expect(tools.status()).toEqual(status);
+    tools.clear();
+    expect(() => tools.profile('rust')).toThrow('Finish recording');
+  });
+
+  it.each(['compare', 'rust'] as const)(
+    'publishes once when the bridge fails after processing the event in %s mode',
+    (mode) => {
+      const ride = new RideGuidance();
+      ride.switchTo(mode);
+      ride.send(route, 1000);
+      ride.send(sample, 2000);
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const original = CliSession.prototype.send;
+      jest.spyOn(CliSession.prototype, 'send').mockImplementationOnce(function (
+        this: CliSession,
+        event
+      ) {
+        const actual: Pick<Decision, 'notices'> = JSON.parse(
+          original.call(this, event) as string
+        );
+        if (mode === 'rust') throw new Error('bridge unavailable');
+        // A shadow decision must never publish its extra notification.
+        return JSON.stringify({
+          ...actual,
+          notices: [
+            ...actual.notices,
+            { kind: 'reverse', station: origin, at: 11251 },
+          ],
+        });
+      });
+      const arrival = ride.send(clock, 11251);
+      expect(arrival.notices).toEqual([
+        { kind: 'arrival', station: stop, at: 11251 },
+      ]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(ride.status).toMatchObject({ mode: 'typescript', failures: 1 });
+      expect(ride.send(clock, 11252).notices).toEqual([]);
+      ride.switchTo('rust');
+      expect(ride.send(clock, 11253).notices).toEqual([]);
+      expect(ride.status).toMatchObject({ mode: 'rust', failures: 1 });
+    }
+  );
+
+  it.each(['rust', 'compare'] as const)(
+    'never resubmits an update whose native reply is missing in %s mode',
+    (mode) => {
+      const ride = new RideGuidance();
+      ride.switchTo(mode);
+      ride.send(route, 1000);
+      ride.send(sample, 2000);
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const original = CliSession.prototype.update;
+      jest
+        .spyOn(CliSession.prototype, 'update')
+        .mockImplementationOnce(function (this: CliSession, ...args) {
+          original.apply(this, args);
+          return undefined;
+        });
+      const arrival = ride.send(clock, 11251);
+      expect(operations).toEqual(['update', 'update', 'update']);
+      expect(arrival.notices).toEqual([
+        { kind: 'arrival', station: stop, at: 11251 },
+      ]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(ride.status).toMatchObject({ mode: 'typescript', failures: 1 });
+      ride.switchTo('rust');
+      expect(ride.send(clock, 11252).notices).toEqual([]);
+      expect(ride.status).toMatchObject({ mode: 'rust', failures: 1 });
+    }
+  );
+
+  it.each(['rust', 'compare'] as const)(
+    'retires an invalid platform answer before indexing the route in %s mode',
+    (mode) => {
+      const ride = new RideGuidance();
+      ride.switchTo(mode);
+      ride.send(route, 1000);
+      ride.send(sample, 2000);
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const reference = jest.fn(() => 0);
+      jest
+        .spyOn(CliSession.prototype, 'send')
+        .mockReturnValueOnce(mode === 'rust' ? '2' : '1');
+      const index = ride.query(
+        { op: 'nearestStop', point: center, stops: [center, center] },
+        reference
+      );
+      expect(index).toBe(0);
+      expect(reference).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(ride.status).toMatchObject({ mode: 'typescript', failures: 1 });
+      expect(ride.send(clock, 11251).notices).toEqual([
+        { kind: 'arrival', station: stop, at: 11251 },
+      ]);
+    }
+  );
+
+  it('keeps the route slot on a return visit, and does not guess a slot for an ambiguous copy', () => {
+    const stations = [10, 20, 10].map((id) => createStation(id));
+    expect(stopRef(stations, stations[2])).toEqual(back);
+    expect(stopRef(stations, { ...stations[0] })).toEqual({
+      id: 10,
+      index: null,
+    });
+    expect(stopRef(stations, { ...stations[1] })).toEqual(stop);
+    const ride = new RideGuidance();
+    ride.switchTo('compare');
+    ride.send(route, 1000);
+    expect(
+      ride.send({ ...sample, station: null, approach: null, fix: null }, 2000)
+    ).toMatchObject({
+      reason: 'no-station',
+      state: { position: origin },
+      notices: [],
+    });
+    expect(
+      ride.send({ ...sample, station: stop, center: null }, 3000).reason
+    ).toBe('missing-coordinates');
+    const visit = {
+      op: 'visit',
+      source: 'gps',
+      station: stop,
+      origin,
+      timestamp: 3000,
+      sameVisit: false,
+      arrived: false,
+    } as const;
+    ride.send(visit, 3000);
+    expect(
+      ride.send(
+        { ...visit, origin: stop, station: back, timestamp: 30000 },
+        30000
+      ).state.visit
+    ).toMatchObject({ station: back, origin: stop, timestamp: 30000 });
+    const ended = ride.send({ op: 'end' }, 31000);
+    expect(ended.state.position).toBeNull();
+    expect(ride.send(sample, 32000)).toMatchObject({
+      reason: 'stale',
+      notices: [],
+      state: ended.state,
+    });
+    expect(ride.status).toMatchObject({ mode: 'compare', failures: 0 });
+  });
+});

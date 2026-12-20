@@ -2,6 +2,12 @@ import findNearest from 'geolib/es/findNearest';
 import getDistance from 'geolib/es/getPreciseDistance';
 import { useAtomValue } from 'jotai';
 import type { Station } from '~/@types/graphql';
+import {
+  point,
+  type RideGuidance,
+  rideGuidanceAtom,
+} from '~/lib/rideGuidance/engine';
+import type { Answers, Approach } from '~/lib/rideGuidance/queries';
 import type { LineDirection } from '~/models/Bound';
 import getCurrentStationIndex from '~/utils/currentStationIndex';
 import { localDayStart } from '~/utils/isHoliday';
@@ -55,92 +61,63 @@ const getStopCoordinates = memoizeWeak((validStops: Station[]) =>
 // 現在地に最も近い停車駅
 const computeNearestStop = memoizeLastCalls(
   (
+    engine: RideGuidance,
+    _revision: number,
     validStops: Station[],
     stopCoordinates: { latitude: number; longitude: number }[],
     latitude: number | undefined,
     longitude: number | undefined
   ): Station | undefined => {
-    if (latitude == null || longitude == null || stopCoordinates.length === 0) {
+    if (latitude == null || longitude == null || stopCoordinates.length === 0)
       return undefined;
-    }
-
-    const nearest = findNearest({ latitude, longitude }, stopCoordinates) as
-      | { latitude: number; longitude: number }
-      | undefined;
-    if (!nearest) {
-      return undefined;
-    }
-
-    return validStops.find(
-      (s) =>
-        s.latitude === nearest.latitude && s.longitude === nearest.longitude
-    );
-  },
-  4
-);
-
-const resolveApproachingStation = memoizeLastCalls(
-  (
-    latitude: number | undefined,
-    longitude: number | undefined,
-    nearestStop: Station | undefined,
-    nextOfNearestStop: Station | undefined,
-    nextOfDepartedStation: Station | undefined,
-    departedStationId: number | null | undefined,
-    departedStationGroupId: number | null | undefined
-  ): Station | undefined => {
-    const isDepartedStation = (s: Station | undefined): boolean =>
-      !!s &&
-      (departedStationId != null || departedStationGroupId != null) &&
-      (s.id === departedStationId || s.groupId === departedStationGroupId);
-
-    if (!nearestStop) {
-      return undefined;
-    }
-
+    // A single eligible platform wins without a distance calculation. Keep
+    // malformed coordinates on the normal validation and fallback path.
     if (
-      !nextOfNearestStop ||
-      latitude == null ||
-      longitude == null ||
-      nextOfNearestStop.latitude == null ||
-      nextOfNearestStop.longitude == null ||
-      nearestStop.latitude == null ||
-      nearestStop.longitude == null
-    ) {
-      return nearestStop;
-    }
-
-    const current = { latitude, longitude };
-    const nextCoordinates = {
-      latitude: nextOfNearestStop.latitude as number,
-      longitude: nextOfNearestStop.longitude as number,
+      stopCoordinates.length === 1 &&
+      Number.isFinite(latitude) &&
+      Number.isFinite(longitude) &&
+      Number.isFinite(stopCoordinates[0].latitude) &&
+      Number.isFinite(stopCoordinates[0].longitude)
+    )
+      return validStops[0];
+    const location = { latitude, longitude };
+    const reference = () => {
+      const nearest = findNearest(location, stopCoordinates) as
+        | (typeof stopCoordinates)[number]
+        | undefined;
+      return nearest
+        ? stopCoordinates.findIndex(
+            (s) =>
+              s.latitude === nearest.latitude &&
+              s.longitude === nearest.longitude
+          )
+        : -1;
     };
-
-    const distanceToNext = getDistance(current, nextCoordinates);
-    const distanceBetweenStops = getDistance(
-      {
-        latitude: nearestStop.latitude as number,
-        longitude: nearestStop.longitude as number,
-      },
-      nextCoordinates
-    );
-
-    // 最寄り停車駅よりも次の停車駅へ近づいている場合は、
-    // 既に最寄り停車駅を通過したとみなして次の停車駅を接近駅として扱う。
-    const resolved =
-      distanceToNext < distanceBetweenStops ? nextOfNearestStop : nearestStop;
-
-    // 発車直後、手前の区間(W–X)が次の区間(X–Y)より短いと findNearest が手前の
-    // 停車駅 W を最寄りに選び、その次駅(=発車駅 X)が接近駅へ再選択されて
-    // 「まもなくX(発車済み駅)」と誤表示される。発車駅へ collapse したときは
-    // 本来向かっている次の停車駅(発車駅の次)へ進める。
-    if (isDepartedStation(resolved)) {
-      return nextOfDepartedStation ?? resolved;
-    }
-    return resolved;
+    // Use the filtered service array, never the full route or its nearest
+    // station cache. The latter can include passes and the departed station.
+    const index =
+      engine?.query(
+        { op: 'nearestStop', point: location, stops: stopCoordinates },
+        reference
+      ) ?? reference();
+    return validStops[index];
   },
   4
 );
+
+function chooseApproach(input: Approach): Answers['approach'] {
+  const following =
+    input.following &&
+    getDistance(input.point, input.following) <
+      getDistance(input.nearest, input.following);
+  if (!following) return input.nearestBehind ? 'successor' : 'nearest';
+  // A short preceding section can put the departed station back in front
+  // of the nearest platform. Advance to the actual successor (#6147).
+  return input.followingBehind ||
+    (input.followingIsOrigin && input.hasSuccessor)
+    ? 'successor'
+    : 'following';
+}
 
 // 地下で古い測位結果が届いても、最後に到着した駅より手前へ案内を戻さない。
 const isBehindDepartedStation = memoizeLastCalls(
@@ -157,6 +134,68 @@ const isBehindDepartedStation = memoizeLastCalls(
   }
 );
 
+const resolveApproachingStation = memoizeLastCalls(
+  (
+    engine: RideGuidance,
+    _revision: number,
+    stations: Station[],
+    direction: LineDirection | null,
+    loop: boolean,
+    latitude: number | undefined,
+    longitude: number | undefined,
+    departed: Station | null,
+    nearest: Station | undefined,
+    following: Station | undefined,
+    successor: Station | undefined
+  ) => {
+    const center = point(nearest);
+    if (!nearest || !center || latitude == null || longitude == null)
+      return nearest;
+    const behind = (candidate: Station | undefined) =>
+      !!(
+        candidate &&
+        departed &&
+        direction &&
+        !loop &&
+        isBehindDepartedStation(stations, departed, candidate, direction)
+      );
+    const nearestBehind = behind(nearest);
+    // At a terminal there is no pair to compare. A stale fix behind the
+    // departed station still needs the successor check (#7581).
+    if (
+      !following &&
+      !nearestBehind &&
+      Number.isFinite(latitude) &&
+      Number.isFinite(longitude)
+    )
+      return nearest;
+    const input: Approach = {
+      op: 'approach',
+      point: { latitude, longitude },
+      nearest: center,
+      following: point(following),
+      nearestBehind,
+      followingBehind: behind(following),
+      followingIsOrigin: !!(
+        following &&
+        departed &&
+        (departed.id != null || departed.groupId != null) &&
+        (following.id === departed.id || following.groupId === departed.groupId)
+      ),
+      hasSuccessor: !!successor,
+    };
+    const choice =
+      engine?.query(input, () => chooseApproach(input)) ??
+      chooseApproach(input);
+    return choice === 'successor'
+      ? successor
+      : choice === 'following'
+        ? following
+        : nearest;
+  },
+  4
+);
+
 /**
  * GPSの現在地を起点に「実際に接近している次の停車駅」を求める。
  *
@@ -166,6 +205,7 @@ const isBehindDepartedStation = memoizeLastCalls(
  * 「まもなく」表示・接近判定の双方を現在地に追従させ、ずれを自己修復する。
  */
 export const useApproachingStation = (): Station | undefined => {
+  const engine = useAtomValue(rideGuidanceAtom);
   const { location: currentLocation } = useStationVisitFix();
   const heldLocation = useAtomValue(heldApproachLocationAtom);
   const location = heldLocation ?? currentLocation;
@@ -185,6 +225,8 @@ export const useApproachingStation = (): Station | undefined => {
   );
   const stopCoordinates = getStopCoordinates(validStops);
   const nearestStop = computeNearestStop(
+    engine,
+    engine?.revision,
     validStops,
     stopCoordinates,
     latitude,
@@ -201,22 +243,18 @@ export const useApproachingStation = (): Station | undefined => {
     day
   );
 
-  const candidate = resolveApproachingStation(
+  const resolved = resolveApproachingStation(
+    engine,
+    engine?.revision,
+    stations,
+    direction,
+    isLoopLine,
     latitude,
     longitude,
+    departedStation,
     nearestStop,
     nextOfNearestStop,
-    nextOfDepartedStation,
-    departedStation?.id,
-    departedStation?.groupId
+    nextOfDepartedStation
   );
-  const resolved =
-    candidate &&
-    departedStation &&
-    direction &&
-    !isLoopLine &&
-    isBehindDepartedStation(stations, departedStation, candidate, direction)
-      ? nextOfDepartedStation
-      : candidate;
   return resolved ? stationOnObservationDay(resolved, day) : undefined;
 };

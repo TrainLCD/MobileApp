@@ -1,9 +1,14 @@
-import type { LocationObject } from 'expo-location';
 import getDistance from 'geolib/es/getDistance';
 import { type ExtractAtomValue, useAtomValue, useStore } from 'jotai';
 import { useEffect } from 'react';
 import { type Station, TransportType } from '~/@types/graphql';
 import { LOCATION_TIME_INTERVAL } from '~/constants/location';
+import {
+  observation,
+  point,
+  rideGuidanceAtom,
+} from '~/lib/rideGuidance/engine';
+import type { VisitFix, VisitResult } from '~/lib/rideGuidance/queries';
 import type { LineDirection } from '~/models/Bound';
 import { gpsRecoveryStationAtom } from '~/store/atoms/imuArrival';
 import { locationAtom } from '~/store/atoms/location';
@@ -30,34 +35,72 @@ import { useNearestStation } from './useNearestStation';
 import { useNextStation } from './useNextStation';
 import { useThreshold } from './useThreshold';
 
-const identifiesStop = (
-  fix: LocationObject,
-  station: Station,
-  current: Station,
-  radius: number
-) => {
-  const { accuracy } = fix.coords;
+function evaluateVisit(input: VisitFix): VisitResult {
+  const {
+    fix,
+    source,
+    now,
+    observed,
+    superseded,
+    next,
+    behind,
+    nearest,
+    current,
+    threshold,
+    reference,
+  } = input;
+  const timestamp = fix.timestamp ?? Number.NaN;
+  // A backwards clock starts a new epoch, even while dwelling.
   if (
-    accuracy == null ||
-    !Number.isFinite(accuracy) ||
-    accuracy < 0 ||
-    station.latitude == null ||
-    station.longitude == null ||
-    current.latitude == null ||
-    current.longitude == null
+    superseded ||
+    (observed <= now &&
+      (timestamp < observed || (source === 'imu' && timestamp === observed)))
   )
-    return false;
-  return (
-    getDistance(fix.coords, {
-      latitude: station.latitude,
-      longitude: station.longitude,
-    }) <= radius &&
-    getDistance(fix.coords, {
-      latitude: current.latitude,
-      longitude: current.longitude,
-    }) > accuracy
-  );
-};
+    return 'held';
+  if (
+    next &&
+    fix.point &&
+    fix.accuracy != null &&
+    getDistance(fix.point, next) <= fix.accuracy
+  )
+    return 'held';
+  if (!behind) return 'usable';
+  const identifies = (sample: typeof fix, radius: number) =>
+    !!(
+      nearest &&
+      current &&
+      sample.point &&
+      sample.accuracy != null &&
+      sample.accuracy >= 0 &&
+      getDistance(sample.point, nearest) <= radius &&
+      getDistance(sample.point, current) > sample.accuracy
+    );
+  const radius = getEffectiveArrivalThreshold(threshold, fix.accuracy, null);
+  const independent = source !== 'gps';
+  // Repeated positions near the old platform cannot undo an independent visit.
+  if (
+    independent &&
+    reference?.point &&
+    fix.point &&
+    identifies(reference, radius) &&
+    getDistance(reference.point, fix.point) <=
+      (reference.accuracy ?? 0) + (fix.accuracy ?? 0)
+  )
+    return 'held';
+  if (
+    !(
+      now >= timestamp &&
+      now - timestamp <= LOCATION_TIME_INTERVAL &&
+      identifies(fix, independent ? threshold - (fix.accuracy ?? 0) : radius)
+    )
+  )
+    return 'held';
+  return input.previousCandidate &&
+    ((input.previousTime != null && input.previousTime < timestamp) ||
+      input.confirmed)
+    ? 'corrected'
+    : 'candidate';
+}
 
 type Visit = ExtractAtomValue<typeof positionVisitAtom>;
 // On a loop, only the arc travelled from the origin of this visit is known to
@@ -129,88 +172,71 @@ export const useStationVisitFix = (record = false) => {
     (visit.station.line?.transportType ?? visit.station.transportType) ===
       TransportType.Rail
   ) {
-    // When the system clock moves backwards the tracking pipeline starts a new epoch.
-    held =
-      visit.timestamp <= now &&
-      (fix.timestamp < visit.timestamp ||
-        (visit.source === 'imu' && fix.timestamp === visit.timestamp));
-    if (superseded) held = true;
-    // A coarse fix near a later station can still cover the next scheduled
-    // stop. Keep the visit until a fix distinguishes them.
-    if (
-      visit.source !== 'manual' &&
-      !recovery &&
-      !recovered &&
-      next &&
-      nearest &&
-      !sameStop(nearest, visit.station) &&
-      !sameStop(nearest, next) &&
-      !getIsPass(nearest, fix.timestamp) &&
-      next.latitude != null &&
-      next.longitude != null &&
-      fix.coords.accuracy != null &&
-      Number.isFinite(fix.coords.accuracy) &&
-      getDistance(fix.coords, {
-        latitude: next.latitude,
-        longitude: next.longitude,
-      }) <= fix.coords.accuracy &&
-      !getIsPass(next, fix.timestamp)
-    )
-      held = true;
-    if (
-      !held &&
+    const other = !!(
       !recovery &&
       !recovered &&
       nearest &&
-      direction &&
       !sameStop(visit.station, nearest) &&
-      !(next && sameStop(next, nearest)) &&
-      isBehindVisit(visit, nearest, stations, direction, isLoopLine)
-    ) {
-      const age = now - fix.timestamp;
-      const accuracy = fix.coords.accuracy;
-      const radius = getEffectiveArrivalThreshold(
-        arrivedThreshold,
-        accuracy,
-        null
-      );
-      // A position still clustered around the old platform is not evidence
-      // of a return after an independent IMU arrival or manual correction.
-      const reference =
-        previous?.visit === visit &&
-        previous.usable &&
-        previous.usable.timestamp > visit.timestamp
-          ? previous.usable
-          : visit.referenceFix;
-      const independent = visit.source !== 'gps';
-      const repeatsOldPosition =
-        independent &&
-        reference &&
-        reference !== fix &&
-        identifiesStop(reference, nearest, visit.station, radius) &&
-        getDistance(reference.coords, fix.coords) <=
-          (reference.coords.accuracy ?? 0) + (fix.coords.accuracy ?? 0);
-      if (
-        !repeatsOldPosition &&
-        age >= 0 &&
-        age <= LOCATION_TIME_INTERVAL &&
-        identifiesStop(
-          fix,
-          nearest,
-          visit.station,
-          independent ? arrivedThreshold - (accuracy ?? 0) : radius
-        )
-      )
+      !(next && sameStop(next, nearest))
+    );
+    const reference =
+      previous?.visit === visit &&
+      previous.usable &&
+      previous.usable.timestamp > visit.timestamp
+        ? previous.usable
+        : visit.referenceFix;
+    // The GPS sample that established the visit is already usable. Another
+    // sample with the same timestamp can still be superseded. An IMU arrival
+    // at that timestamp is independent evidence and must keep its hold.
+    const sample =
+      superseded ||
+      other ||
+      fix.timestamp < visit.timestamp ||
+      (fix.timestamp === visit.timestamp && visit.source !== 'gps')
+        ? observation(fix)
+        : null;
+    if (sample) {
+      const input: VisitFix = {
+        op: 'visitFix',
+        now,
+        fix: sample,
+        source: visit.source,
+        observed: visit.timestamp,
+        superseded,
+        // Do not skip the next scheduled stop when the coarse fix covers it.
+        next:
+          other &&
+          visit.source !== 'manual' &&
+          next &&
+          !getIsPass(nearest, fix.timestamp) &&
+          !getIsPass(next, fix.timestamp)
+            ? point(next)
+            : null,
+        behind: !!(
+          other &&
+          nearest &&
+          direction &&
+          isBehindVisit(visit, nearest, stations, direction, isLoopLine)
+        ),
+        nearest: point(nearest),
+        current: point(visit.station),
+        reference: reference !== fix ? observation(reference) : null,
+        threshold: arrivedThreshold,
+        previousCandidate: !!(
+          previous?.visit === visit &&
+          previous.candidate &&
+          nearest &&
+          sameStop(previous.candidate, nearest)
+        ),
+        previousTime: previous?.fix.timestamp ?? null,
+        confirmed: previous?.fix === fix && !previous.held,
+      };
+      const outcome = store
+        .get(rideGuidanceAtom)
+        .query(input, () => evaluateVisit(input));
+      held = outcome === 'held' || outcome === 'candidate';
+      if (outcome === 'candidate' || outcome === 'corrected')
         candidate = nearest;
-
-      held = !(
-        candidate &&
-        previous?.visit === visit &&
-        previous.candidate &&
-        sameStop(previous.candidate, candidate) &&
-        (previous.fix.timestamp < fix.timestamp ||
-          (previous.fix === fix && !previous.held))
-      );
     }
   }
   const usable = held ? (previous?.usable ?? null) : fix;

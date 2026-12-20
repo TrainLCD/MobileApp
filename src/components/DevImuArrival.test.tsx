@@ -49,6 +49,7 @@ import stationState, {
   lastImuArrivalAtom,
   markImuEtaApproachAtom,
   observeStationVisitAtom,
+  rideKeyAtom,
   selectedBoundAtom,
   selectedDirectionAtom,
   stationAtom,
@@ -1062,6 +1063,28 @@ describe('Canary ETA for a single rail leg', () => {
       );
     return { store, send, fix };
   };
+
+  it('ignores late observations from a recording after a manual selection at the same origin', () => {
+    const { store, send } = start();
+    const rideKey = store.get(rideKeyAtom);
+    act(() =>
+      store.set(manualStationCorrectionAtom, {
+        station: origin,
+        stations: stops,
+        location: null,
+      })
+    );
+    act(() =>
+      store.set(recordedRidePhaseAtom, {
+        phase: 'running',
+        timeMs: 1000,
+        rideKey,
+      })
+    );
+    expect(store.get(imuEtaTargetAtom)).toBeNull();
+    send('running', 1100);
+    expect(store.get(imuEtaTargetAtom)).toBe(target);
+  });
 
   it.each(['recording gap', 'manual correction'])(
     'uses the republished departure for the recorded guidance leg after a %s',

@@ -7,6 +7,8 @@ import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrecti
 import { stationForHeaderAtom } from '~/store/atoms/navigation';
 import { resetFirstSpeechAtom } from '~/store/atoms/speech';
 import stationState, {
+  guidanceFor,
+  rideKeyAtom,
   selectedBoundAtom,
   selectedDirectionAtom,
   stationAtom,
@@ -19,6 +21,7 @@ import { useCurrentLine } from './useCurrentLine';
 export const useManualCurrentStation = () => {
   const stations = useAtomValue(stationsAtom);
   const bound = useAtomValue(selectedBoundAtom);
+  const rideKey = useAtomValue(rideKeyAtom);
   const currentLine = useCurrentLine();
   const store = useStore();
   // 起点・行き先を確定した経路を使い、路線全体や別系統へ候補を広げない。
@@ -28,6 +31,7 @@ export const useManualCurrentStation = () => {
       // 一覧表示後に経路が変わった場合、古い駅オブジェクトでは補正しない。
       if (
         !bound ||
+        store.get(rideKeyAtom) !== rideKey ||
         store.get(selectedBoundAtom) !== bound ||
         store.get(stationsAtom) !== stations ||
         !selectableStations.includes(station)
@@ -50,6 +54,7 @@ export const useManualCurrentStation = () => {
         location: store.get(locationAtom),
         stations: store.get(stationsAtom),
       });
+      guidanceFor(store.get);
       store.set(etaAnchorAtom, null);
       store.set(stationState, (prev) => ({
         ...prev,
@@ -59,7 +64,7 @@ export const useManualCurrentStation = () => {
       store.set(stationForHeaderAtom, station);
       store.set(resetFirstSpeechAtom, (prev) => prev + 1);
     },
-    [bound, selectableStations, stations, store]
+    [bound, rideKey, selectableStations, stations, store]
   );
   return { selectableStations, selectStation };
 };

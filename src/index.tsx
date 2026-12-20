@@ -37,6 +37,16 @@ import { supportsRideWaveforms } from './store/atoms/telemetry';
 import { setI18nConfig } from './translation';
 import { showDialogWhilePresenting } from './utils/dialogPresentation';
 
+if (process.env.EXPO_PUBLIC_RIDE_PROFILE === '1') {
+  const { rideGuidanceAtom } =
+    require('./lib/rideGuidance/engine') as typeof import('./lib/rideGuidance/engine');
+  const { guidanceTools } =
+    require('./lib/rideGuidance/profile') as typeof import('./lib/rideGuidance/profile');
+  Object.assign(globalThis, {
+    trainLCDRideGuidance: guidanceTools(store.get(rideGuidanceAtom)),
+  });
+}
+
 SplashScreen.preventAutoHideAsync();
 setI18nConfig();
 

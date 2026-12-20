@@ -1,8 +1,9 @@
 //! GPS has its own lifetime: changing lines replaces the ordered route,
 //! without resetting the OS delivery clock or the smoothing references.
 mod filter;
-mod geometry;
+pub(super) mod geometry;
 
+pub(crate) use filter::BAD_M;
 use filter::{Filter, Fix, Outcome};
 use geometry::{Point, Preferred, Radii, Station, nearest};
 use serde::{Deserialize, Serialize};

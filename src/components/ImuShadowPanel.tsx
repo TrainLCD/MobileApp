@@ -53,6 +53,7 @@ import {
   arrivedAtom,
   displayArrivedAtom,
   resetImuSensorDepartureAtom,
+  rideKeyAtom,
   selectedBoundAtom,
   selectedDirectionAtom,
   showImuDepartureAtom,
@@ -167,6 +168,7 @@ export const ImuShadowPanel = () => {
   const [arrivalMarked, setArrivalMarked] = useState(false);
   const arrivalMarkedAtRef = useRef<number | null>(null);
   const departureRecordedRef = useRef(false);
+  const legRideKeyRef = useRef<symbol | null>(null);
   const originAliasIdsRef = useRef(new Set<number>());
   const [autoAttempted, setAutoAttempted] = useState(false);
   const recordingRef = useRef<Recording | null>(null);
@@ -358,7 +360,11 @@ export const ImuShadowPanel = () => {
     return `${(isJapanese ? station?.name : station?.nameRoman) ?? ''} #${id}`.trim();
   };
 
-  const initializeLeg = (recording: Recording, index: number): boolean => {
+  const initializeLeg = (
+    recording: Recording,
+    index: number,
+    rideKey = store.get(rideKeyAtom)
+  ): boolean => {
     const result = buildLeg(
       recording.stops,
       index,
@@ -369,6 +375,7 @@ export const ImuShadowPanel = () => {
       return false;
     }
     recording.legs.push({ startedAtMs: Date.now(), leg: result.leg });
+    legRideKeyRef.current = rideKey;
     nextIndexRef.current = result.nextIndex;
     estimatorRef.current = rideEstimator(result.leg, performance.now());
     lastCandidateRef.current = false;
@@ -499,8 +506,11 @@ export const ImuShadowPanel = () => {
     const departureAtMs = locationDeparture ?? imuDeparture;
     if (departureAtMs == null) return;
     departureRecordedRef.current = true;
+    // Keep the original recording and labels even when that leg can no
+    // longer publish a departure for the current selection.
     if (
       locationDeparture == null &&
+      legRideKeyRef.current === store.get(rideKeyAtom) &&
       store.get(recordedRidePhaseAtom)?.phase === 'running' &&
       store.get(displayArrivedAtom)
     ) {
@@ -541,6 +551,7 @@ export const ImuShadowPanel = () => {
     setAutoAttempted(true);
     setStarting(true);
     const generation = ++generationRef.current;
+    const startRideKey = store.get(rideKeyAtom);
     activeRouteKeyRef.current = routeKey;
     // Each asynchronous prerequisite can outlive the stop at which it began.
     // Read the store directly, not the snapshot captured by the render.
@@ -592,6 +603,7 @@ export const ImuShadowPanel = () => {
         setTrialOutput(null);
       };
       let lastGuidancePhase: StopTrialPhase = 'waiting';
+      let lastGuidanceKey = startRideKey;
       let lastCorrection = store.get(manualStationCorrectionAtom);
       const magneticGuidanceEnabled = store.get(imuMagneticGuidanceAtom);
       const recording: Recording = {
@@ -617,7 +629,7 @@ export const ImuShadowPanel = () => {
           decisions: [],
         },
       };
-      if (!initializeLeg(recording, index)) {
+      if (!initializeLeg(recording, index, startRideKey)) {
         throw new Error('route-unavailable');
       }
       recordingRef.current = recording;
@@ -727,7 +739,8 @@ export const ImuShadowPanel = () => {
         const advances =
           lastAcceptedTimeMs == null || sample.timeMs > lastAcceptedTimeMs;
         // Use the current guidance route even while collecting manual observations.
-        trial.guidanceLeg = store.get(recordedGuidanceLegAtom);
+        const guidanceLeg = store.get(recordedGuidanceLegAtom);
+        trial.guidanceLeg = guidanceLeg;
         const decision = advances
           ? trial.step(
               sample,
@@ -752,8 +765,11 @@ export const ImuShadowPanel = () => {
         }
         if (decision && trialLog) {
           const phase = decision.assistedPhase ?? decision.guardedRestart;
-          // A manual selection retires the old leg's departure. Send the next
-          // live running observation so the new leg can start its own clock.
+          // A new selection retires the departure, even if the motion phase
+          // stays "running". Start the next clock with a fresh observation.
+          const newLeg =
+            guidanceLeg?.rideKey != null &&
+            guidanceLeg.rideKey !== lastGuidanceKey;
           const correction = store.get(manualStationCorrectionAtom);
           const correctedLeg =
             correction !== lastCorrection &&
@@ -762,14 +778,16 @@ export const ImuShadowPanel = () => {
             correction.station === store.get(stationAtom) &&
             trial.guidanceLeg != null;
           if (
-            (correctedLeg && phase === 'running') ||
+            ((newLeg || correctedLeg) && phase === 'running') ||
             phase !== lastGuidancePhase ||
             phase === 'stop' ||
             decision.comparisonChanged
           ) {
             lastCorrection = correction;
+            lastGuidanceKey = guidanceLeg?.rideKey ?? store.get(rideKeyAtom);
             lastGuidancePhase = phase;
             store.set(recordedRidePhaseAtom, {
+              rideKey: lastGuidanceKey,
               phase: lastGuidancePhase,
               observation: decision,
               trial,

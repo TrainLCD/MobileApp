@@ -1,15 +1,9 @@
-import * as Notifications from 'expo-notifications';
-import getDistance from 'geolib/es/getDistance';
-import isPointWithinRadius from 'geolib/es/isPointWithinRadius';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type Station, TransportType } from '~/@types/graphql';
-import { ARRIVED_GRACE_PERIOD_MS } from '~/constants';
-import {
-  LOCATION_TIME_INTERVAL,
-  NEEDS_LOCATION_HEARTBEAT,
-} from '~/constants/location';
+import { NEEDS_LOCATION_HEARTBEAT } from '~/constants/location';
 import { gpsGeometry } from '~/lib/gpsRust';
+import { observation, point, stopRef } from '~/lib/rideGuidance/engine';
 import {
   lastUsableRecoveryFixAtom,
   resolveRecoveryPlatform,
@@ -21,25 +15,21 @@ import {
   holdingImuProgressAtom,
 } from '~/store/atoms/imuArrival';
 import { locationAtom, supersededLocationAtom } from '~/store/atoms/location';
-import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
+
 import {
   activeImuDepartureAtom,
   confirmedGpsRecoveryAtom,
   currentStationVisitAtom,
   displayArrivedAtom,
   etaApproachStationAtom,
+  guidanceFor,
   imuEtaTargetAtom,
   lastGpsRecoveryAtom,
   markImuEtaApproachAtom,
   observeStationVisitAtom,
-  stationsAtom,
+  rideIdentityAtom,
+  rideScopeAtom,
 } from '~/store/atoms/station';
-import {
-  freshRailSpeed,
-  MAX_STOP_SPEED_MPS,
-  MIN_RAIL_MOVING_SPEED_MPS,
-  railSpeedValidUntil,
-} from '~/utils/railStopSpeed';
 import navigationState, {
   autoModeEnabledAtom,
 } from '../store/atoms/navigation';
@@ -47,7 +37,9 @@ import notifyState from '../store/atoms/notify';
 import stationState from '../store/atoms/station';
 import { isJapanese, translate } from '../translation';
 import getIsPass from '../utils/isPass';
-import sendNotificationAsync from '../utils/native/ios/sensitiveNotificationMoudle';
+import sendNotificationAsync, {
+  type NotificationBatch,
+} from '../utils/native/ios/sensitiveNotificationMoudle';
 import { sameStop } from '../utils/stationVisits';
 import { useApproachingStation } from './useApproachingStation';
 import { useCanGoForward } from './useCanGoForward';
@@ -61,40 +53,18 @@ import { useWrongDirectionDetector } from './useWrongDirectionDetector';
 
 type NotifyType = 'ARRIVED' | 'APPROACHING';
 
-Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowAlert: true,
-    shouldPlaySound: true,
-    shouldSetBadge: false,
-    shouldShowBanner: true,
-    shouldShowList: true,
-  }),
-});
-
 export const useRefreshStation = (): void => {
   const store = useStore();
   const setStation = useSetAtom(stationState);
   const setNavigation = useSetAtom(navigationState);
   const location = useAtomValue(locationAtom);
-  const latitude = location?.coords.latitude;
-  const longitude = location?.coords.longitude;
   const accuracy = location?.coords.accuracy;
 
   const imuHold = useAtomValue(holdingImuProgressAtom);
   const nextStation = useNextStation();
-  const nextStationId = nextStation?.id ?? null;
   // 接近判定は最後に到着した駅起点の次駅ではなく、現在地起点で実際に接近して
   // いる停車駅を基準にすることで、到着取りこぼし等による次駅ずれを自己修復する。
   const approachingStation = useApproachingStation();
-  const approachingNotifiedIdRef = useRef<number | null>(null);
-  const arrivedNotifiedIdRef = useRef<number | null>(null);
-  const lastArrivedTimeRef = useRef<number>(0);
-  const lastArrivedStationIdRef = useRef<number | null>(null);
-  const outsideFix = useRef<{
-    visitKey: string;
-    timestamp: number;
-    distance: number;
-  } | null>(null);
   const { targetStationIds, wrongDirectionNotifyEnabled } =
     useAtomValue(notifyState);
 
@@ -119,12 +89,8 @@ export const useRefreshStation = (): void => {
   const { arrivedThreshold, approachingThreshold } = useThreshold();
   const { isWrongDirection, isLoopLineWrongDirection } =
     useWrongDirectionDetector();
-  // 同一の次駅区間で逆方向通知が複数回鳴るのを防ぐため、通知済みの次駅IDを記憶する。
-  // isWrongDirection の単なる false 復帰ではリセットせず、次駅が変わるまで保持する。
-  const lastNotifiedWrongDirectionStationIdRef = useRef<number | null>(null);
+  const { held: visitHeld, correctedStation } = useStationVisitFix(true);
 
-  const { held, correctedStation } = useStationVisitFix(true);
-  const holdingProgress = imuHold || held;
   const visit = useAtomValue(currentStationVisitAtom);
   const arrived = useAtomValue(displayArrivedAtom);
   const autoModeEnabled = useAtomValue(autoModeEnabledAtom);
@@ -143,212 +109,25 @@ export const useRefreshStation = (): void => {
     targetSpeed
   );
 
-  // iOSの到着判定では測位を受け取った時点の速度を使う。駅情報の更新だけで
-  // 走行中の速度が失効したり、低速時の再判定を迂回したりしないようにする。
-  const speedAtReceipt = useMemo(
-    () => freshRailSpeed(location, Date.now()),
-    [location]
-  );
-  const arrival = useMemo(() => {
-    if (holdingProgress) return false;
-    if (latitude == null || longitude == null || !nearestStation) {
-      return true;
-    }
-
-    // グレース期間は到着を引き起こした駅にのみ適用する
-    // 別の駅に対してtrueを返すと誤って駅が進んでしまう
-    const inGracePeriod =
-      Date.now() - lastArrivedTimeRef.current < ARRIVED_GRACE_PERIOD_MS;
-    if (
-      inGracePeriod &&
-      nearestStation.id === lastArrivedStationIdRef.current
-    ) {
-      return true;
-    }
-
-    if (nearestStation.latitude == null || nearestStation.longitude == null) {
-      return true;
-    }
-
-    // 到着圏はGPS精度のみで決める。かつては精度劣化(>200m)時にETA仮想時計が同じ駅の
-    // 停車を示すなら到着圏を広げるR1(#6366)を併用していたが、Remote Configで有効化して
-    // 実走させたところ到着判定がむしろ悪化したため撤去した(R1は最大500mまで到着圏を
-    // 広げるので、ETAが実際の運行とずれた区間では駅から遠い地点で到着が確定する)。
-    // ETAは測位の棄却(#6939)にのみ使い、到着判定を広げる用途には使わない。
-    const point = { latitude, longitude };
-    const center = {
-      latitude: nearestStation.latitude,
-      longitude: nearestStation.longitude,
-    };
-    const within = isPointWithinRadius(
-      point,
-      center,
-      effectiveArrivedThreshold
-    );
-    if (
-      (nearestStation.line?.transportType ?? nearestStation.transportType) ===
-        TransportType.Rail &&
-      !getIsPass(nearestStation, location?.timestamp)
-    ) {
-      const speed =
-        within && NEEDS_LOCATION_HEARTBEAT
-          ? speedAtReceipt
-          : freshRailSpeed(location, Date.now());
-      // A stationary or speedless fix just outside the radius can still overlap
-      // the confirmed IMU arrival. Do not carry that visit to a distant fix.
-      const overlapsStoppedVisit =
-        !within &&
-        arrived &&
-        visit?.source === 'imu' &&
-        (speed == null || speed <= MAX_STOP_SPEED_MPS) &&
-        accuracy != null &&
-        Number.isFinite(accuracy) &&
-        accuracy > 0 &&
-        getDistance(point, center) <= effectiveArrivedThreshold + accuracy;
-      // Keep an IMU arrival through brief positioning jitter during the initial
-      // grace period while the error circle still overlaps the arrival radius
-      // and speed does not indicate motion.
-      const imuAge = visit ? Date.now() - visit.timestamp : -1;
-      if (
-        overlapsStoppedVisit &&
-        visit &&
-        sameStop(visit.station, nearestStation) &&
-        imuAge >= 0 &&
-        imuAge < ARRIVED_GRACE_PERIOD_MS
-      ) {
-        return true;
-      }
-      const atSameStop =
-        (lastArrivedStationIdRef.current != null &&
-          nearestStation.id === lastArrivedStationIdRef.current) ||
-        ((within || overlapsStoppedVisit) &&
-          arrived &&
-          visit?.source === 'imu' &&
-          sameStop(visit.station, nearestStation));
-      if (
-        within &&
-        !atSameStop &&
-        speed != null &&
-        speed > MAX_STOP_SPEED_MPS
-      ) {
-        // iOSでは停止までの移動が10mに満たないと次の測位が届かない。
-        // 明らかな走行中の測位は、配信が途絶えただけで到着に変えない (#7675)。
-        return NEEDS_LOCATION_HEARTBEAT && speed < MIN_RAIL_MOVING_SPEED_MPS
-          ? 'waiting-for-speed-expiry'
-          : false;
-      }
-      // 地下で駅の取りこぼしを復元した区間には、復元側の測位判定を使う。
-      if (
-        !within &&
-        atSameStop &&
-        location &&
-        !(recoveryVisit && sameStop(nearestStation, recoveryVisit.arrived))
-      ) {
-        if (speed != null) return speed <= MAX_STOP_SPEED_MPS;
-        // 配信が遅れた測位を発車確認の2点目にしない。
-        const age = Date.now() - location.timestamp;
-        if (!Number.isFinite(age) || age < 0 || age > LOCATION_TIME_INTERVAL)
-          return true;
-        const distance = getDistance(point, center);
-        const visitKey = visit
-          ? `${visit.source}:${visit.station.groupId ?? visit.station.id ?? ''}:${visit.timestamp}`
-          : `gps:${nearestStation.id ?? ''}:${lastArrivedTimeRef.current}`;
-        const previous =
-          outsideFix.current?.visitKey === visitKey ? outsideFix.current : null;
-        if (
-          !previous ||
-          location.timestamp <= previous.timestamp ||
-          distance <= previous.distance
-        )
-          return {
-            outside: { visitKey, timestamp: location.timestamp, distance },
-          };
-        return false;
-      }
-    }
-    return within ? { observedAtMs: Date.now() } : false;
-  }, [
-    location,
-    speedAtReceipt,
-    recoveryVisit,
-    arrived,
-    visit,
-    effectiveArrivedThreshold,
-    accuracy,
-    latitude,
-    longitude,
-    nearestStation,
-    holdingProgress,
-  ]);
-  const [speedExpiry, setSpeedExpiry] = useState<{
-    fix: NonNullable<typeof location>;
-    observedAtMs: number;
+  const scope = useAtomValue(rideScopeAtom) ?? store.get(rideScopeAtom);
+  const identity =
+    useAtomValue(rideIdentityAtom) ?? store.get(rideIdentityAtom);
+  // A new route invalidates a pending expiry. A refetch of the same service
+  // keeps the original receipt time (#7754), including in auto mode.
+  const previous = useRef<{
+    service: symbol;
+    fix: typeof location;
+    stale: boolean;
   } | null>(null);
-  const waitingForSpeedExpiry = arrival === 'waiting-for-speed-expiry';
-  const canRecheckSpeed =
-    waitingForSpeedExpiry &&
-    !autoModeEnabled &&
-    location !== supersededLocation;
-  // タイマー発火と同じ描画で棄却やモード変更が反映される場合もある。
-  const expiredArrival =
-    canRecheckSpeed && speedExpiry?.fix === location ? speedExpiry : null;
-  const isArrived = waitingForSpeedExpiry ? !!expiredArrival : Boolean(arrival);
-  const observedAtMs =
-    typeof arrival === 'object'
-      ? arrival.observedAtMs
-      : expiredArrival?.observedAtMs;
-
-  useEffect(() => {
-    if (!canRecheckSpeed || !location) return;
-    // 測位から10秒ちょうどまでは有効。遅延配信でも受信時刻から待ち直さない。
-    const expiresAt = Math.floor(railSpeedValidUntil(location)) + 1;
-    let timer: ReturnType<typeof setTimeout>;
-    const check = () => {
-      const now = Date.now();
-      if (now < location.timestamp) return;
-      const remaining = expiresAt - now;
-      if (remaining > 0) {
-        timer = setTimeout(check, remaining);
-        return;
-      }
-      const correction = store.get(manualStationCorrectionAtom);
-      if (
-        store.get(locationAtom) !== location ||
-        store.get(supersededLocationAtom) === location ||
-        store.get(autoModeEnabledAtom) ||
-        (correction?.location === location &&
-          correction.stations === store.get(stationsAtom))
-      )
-        return;
-      setSpeedExpiry({ fix: location, observedAtMs: now });
-    };
-    check();
-    return () => clearTimeout(timer);
-  }, [canRecheckSpeed, location, store]);
-
-  const isApproaching = useMemo((): boolean => {
-    if (
-      latitude == null ||
-      longitude == null ||
-      approachingStation == null ||
-      approachingStation.latitude == null ||
-      approachingStation.longitude == null
-    ) {
-      return false;
-    }
-
-    return isPointWithinRadius(
-      { latitude, longitude },
-      {
-        latitude: approachingStation.latitude as number,
-        longitude: approachingStation.longitude as number,
-      },
-      effectiveApproachingThreshold
-    );
-  }, [effectiveApproachingThreshold, latitude, longitude, approachingStation]);
+  const receiptMs = useMemo(() => location && Date.now(), [location]);
+  const [expiry, setExpiry] = useState<{
+    fix: typeof location;
+    epoch: number;
+    at: number;
+  } | null>(null);
 
   const sendApproachingNotification = useCallback(
-    async (s: Station, notifyType: NotifyType) => {
+    async (s: Station, notifyType: NotifyType, batch?: NotificationBatch) => {
       const stationNumberIndex = getStationNumberIndex(s);
       const stationNumber =
         s.stationNumbers?.[stationNumberIndex]?.stationNumber;
@@ -356,158 +135,176 @@ export const useRefreshStation = (): void => {
         stationNumber ? `(${stationNumber})` : ''
       }`;
       const station = `${isJapanese ? s.name : s.nameRoman}${stationNumberMaybeEmpty}`;
-      await sendNotificationAsync({
-        title: translate('announcementTitle'),
-        body: translate(
-          notifyType === 'APPROACHING'
-            ? 'notificationApproaching'
-            : 'notificationArrived',
-          { station }
-        ),
-      });
+      await sendNotificationAsync(
+        {
+          title: translate('announcementTitle'),
+          body: translate(
+            notifyType === 'APPROACHING'
+              ? 'notificationApproaching'
+              : 'notificationArrived',
+            { station }
+          ),
+        },
+        batch
+      );
     },
     [getStationNumberIndex]
   );
 
   useEffect(() => {
-    const gpsAvailable =
-      canGoForward &&
-      location === store.get(locationAtom) &&
-      (visit ?? undefined) === store.get(currentStationVisitAtom) &&
-      !holdingProgress &&
-      !store.get(holdingImuProgressAtom);
-    const approach =
-      etaApproachStation ??
-      (gpsAvailable &&
-      isApproaching &&
-      !store.get(activeImuDepartureAtom)?.etaDeparture
-        ? approachingStation
-        : null);
-    const arrivalStation =
-      imuArrivalStation ?? (gpsAvailable && isArrived ? nearestStation : null);
+    // A newer store transaction may already have replaced this render's
+    // visit. Do not consume its notifications or schedule its deadline.
     if (
-      approach?.id != null &&
-      targetStationIds.includes(approach.id) &&
-      approach.id !== approachingNotifiedIdRef.current
-    ) {
-      void sendApproachingNotification(approach, 'APPROACHING').catch(() => {});
-      approachingNotifiedIdRef.current = approach.id;
-    }
-    if (
-      arrivalStation?.id != null &&
-      targetStationIds.includes(arrivalStation.id) &&
-      arrivalStation.id !== arrivedNotifiedIdRef.current
-    ) {
-      void sendApproachingNotification(arrivalStation, 'ARRIVED').catch(
-        () => {}
-      );
-      arrivedNotifiedIdRef.current = arrivalStation.id;
-    }
-  }, [
-    canGoForward,
-    location,
-    etaApproachStation,
-    imuArrivalStation,
-    holdingProgress,
-    visit,
-    store,
-    isApproaching,
-    isArrived,
-    approachingStation,
-    nearestStation,
-    sendApproachingNotification,
-    targetStationIds,
-  ]);
-
-  useEffect(() => {
-    // 次駅が変わった場合は通知済みフラグをクリアし、新しい区間で再通知できるようにする
-    if (
-      lastNotifiedWrongDirectionStationIdRef.current !== null &&
-      lastNotifiedWrongDirectionStationIdRef.current !== nextStationId
-    ) {
-      lastNotifiedWrongDirectionStationIdRef.current = null;
-    }
-
-    if (
-      !wrongDirectionNotifyEnabled ||
-      (!isWrongDirection && !isLoopLineWrongDirection) ||
-      nextStationId == null ||
-      lastNotifiedWrongDirectionStationIdRef.current === nextStationId
-    ) {
-      return;
-    }
-
-    const bodyKey = isLoopLineWrongDirection
-      ? 'wrongDirectionLoopLineWarning'
-      : 'wrongDirectionWarning';
-    sendNotificationAsync({
-      title: translate('wrongDirectionNotificationTitle'),
-      body: translate(bodyKey),
-    }).catch(() => {});
-    lastNotifiedWrongDirectionStationIdRef.current = nextStationId;
-  }, [
-    isWrongDirection,
-    isLoopLineWrongDirection,
-    nextStationId,
-    wrongDirectionNotifyEnabled,
-  ]);
-
-  useEffect(() => {
-    if (
-      !nearestStation ||
+      scope !== store.get(rideScopeAtom) ||
+      identity !== store.get(rideIdentityAtom) ||
       location !== store.get(locationAtom) ||
-      (visit ?? undefined) !== store.get(currentStationVisitAtom) ||
-      holdingProgress ||
-      store.get(holdingImuProgressAtom)
-    ) {
+      (visit ?? undefined) !== store.get(currentStationVisitAtom)
+    )
       return;
-    }
-
-    const correction = store.get(manualStationCorrectionAtom);
-    if (
-      correction &&
-      correction.location === location &&
-      correction.stations === store.get(stationsAtom)
-    ) {
-      return;
-    }
-
-    const departure = store.get(activeImuDepartureAtom);
-    if (
-      departure?.etaDeparture &&
-      !departure.etaApproaching &&
+    const last = previous.current;
+    const engine = guidanceFor(store.get, !last);
+    const { stations, correction } = scope;
+    const stale = !!(
+      last &&
       location &&
-      location.timestamp >
-        (departure.unresolvedRestart?.observedAtMs ??
-          departure.etaDeparture.observedAtMs) &&
-      Date.now() - location.timestamp <= LOCATION_TIME_INTERVAL &&
-      isApproaching &&
-      !isArrived &&
-      !getIsPass(nearestStation, location?.timestamp) &&
-      approachingStation?.id != null &&
-      (approachingStation.id === departure.target.id ||
-        (departure.target.groupId != null &&
-          approachingStation.groupId === departure.target.groupId))
-    ) {
-      store.set(markImuEtaApproachAtom, departure);
-    }
+      last.fix === location &&
+      (last.stale || last.service !== identity.service)
+    );
+    previous.current = { service: identity.service, fix: location, stale };
+    // Object identity is only available here. The ride engine checks the
+    // measurement timestamp as well, including after a route refetch.
+    const manual =
+      correction &&
+      correction.stations === stations &&
+      correction.location === location;
+    const held = stale
+      ? 'stale-fix'
+      : location && location === supersededLocation
+        ? 'superseded'
+        : manual
+          ? 'manual-correction'
+          : imuHold || store.get(holdingImuProgressAtom)
+            ? 'imu-hold'
+            : visitHeld
+              ? 'visit-hold'
+              : null;
+    const departure = store.get(activeImuDepartureAtom);
+    const pass = getIsPass(nearestStation, location?.timestamp);
+    const clock =
+      !!location &&
+      expiry?.fix === location &&
+      expiry.epoch === engine.status.epoch &&
+      !autoModeEnabled &&
+      location !== supersededLocation;
+    const now = clock ? expiry.at : Date.now();
+    const result = engine.send(
+      {
+        op: clock ? 'clock' : 'fix',
+        fix: observation(location),
+        receiptMs: receiptMs ?? now,
+        heartbeat: NEEDS_LOCATION_HEARTBEAT,
+        auto: !!autoModeEnabled,
+        station: stopRef(stations, nearestStation),
+        center: point(nearestStation),
+        rail:
+          (nearestStation?.line?.transportType ??
+            nearestStation?.transportType) === TransportType.Rail,
+        pass,
+        recovery: !!recoveryStation,
+        recoveredPlatform: !!(
+          nearestStation &&
+          recoveryVisit &&
+          sameStop(nearestStation, recoveryVisit.arrived)
+        ),
+        imuSameStop: !!(
+          nearestStation &&
+          arrived &&
+          visit?.source === 'imu' &&
+          sameStop(visit.station, nearestStation)
+        ),
+        visitKey: visit
+          ? `${visit.source}:${visit.station.groupId ?? visit.station.id ?? ''}:${visit.timestamp}`
+          : null,
+        visitTime: visit?.timestamp ?? null,
+        radius: effectiveArrivedThreshold,
+        approachRadius: effectiveApproachingThreshold,
+        approach: stopRef(stations, approachingStation),
+        approachPoint: point(approachingStation),
+        passed: stopRef(stations, passedStation),
+        held,
+        guidance: {
+          canGoForward,
+          awaitingEta: !!departure?.etaDeparture,
+          etaApproach: stopRef(stations, etaApproachStation),
+          imuArrival: stopRef(stations, imuArrivalStation),
+          next: stopRef(stations, nextStation),
+          targets: targetStationIds,
+          warning:
+            !wrongDirectionNotifyEnabled || stale
+              ? null
+              : isLoopLineWrongDirection
+                ? 'loop'
+                : isWrongDirection
+                  ? 'reverse'
+                  : null,
+        },
+        etaStart:
+          departure?.etaDeparture && !departure.etaApproaching
+            ? (departure.unresolvedRestart?.observedAtMs ??
+              departure.etaDeparture.observedAtMs)
+            : null,
+        etaTargetMatches: !!(
+          departure &&
+          approachingStation?.id != null &&
+          (approachingStation.id === departure.target.id ||
+            (departure.target.groupId != null &&
+              approachingStation.groupId === departure.target.groupId))
+        ),
+      },
+      now
+    );
 
-    if (typeof arrival === 'object' && arrival.outside) {
-      if (
-        !outsideFix.current ||
-        outsideFix.current.visitKey !== arrival.outside.visitKey ||
-        arrival.outside.timestamp > outsideFix.current.timestamp
-      )
-        outsideFix.current = arrival.outside;
-    } else {
-      outsideFix.current = null;
+    if (result.reason === 'stale') return;
+    const isArrived = result.state.arrived;
+    const approach = etaApproachStation ?? approachingStation;
+    const arrivalStation = imuArrivalStation ?? nearestStation;
+    const batch: NotificationBatch | undefined =
+      result.notices.length > 1
+        ? { isCurrent: () => identity === store.get(rideIdentityAtom) }
+        : undefined;
+    for (const notice of result.notices) {
+      if (notice.kind === 'approach' && approach) {
+        void sendApproachingNotification(approach, 'APPROACHING', batch).catch(
+          () => {}
+        );
+      } else if (notice.kind === 'arrival' && arrivalStation) {
+        void sendApproachingNotification(
+          arrivalStation,
+          'ARRIVED',
+          batch
+        ).catch(() => {});
+      } else if (notice.kind === 'loop' || notice.kind === 'reverse') {
+        void sendNotificationAsync(
+          {
+            title: translate('wrongDirectionNotificationTitle'),
+            body: translate(
+              notice.kind === 'loop'
+                ? 'wrongDirectionLoopLineWarning'
+                : 'wrongDirectionWarning'
+            ),
+          },
+          batch
+        ).catch(() => {});
+      }
     }
-    if (!isArrived) lastArrivedStationIdRef.current = null;
-    if (observedAtMs != null) {
-      lastArrivedTimeRef.current = observedAtMs;
-      lastArrivedStationIdRef.current = nearestStation.id ?? null;
-    }
-    const observedStation = isArrived ? nearestStation : passedStation;
+    if (!result.acceptFix || !nearestStation) return;
+    if (result.markEta && departure)
+      store.set(markImuEtaApproachAtom, departure);
+    const observedStation = isArrived
+      ? nearestStation
+      : result.reason === 'passed'
+        ? passedStation
+        : undefined;
     if (observedStation && location)
       store.set(
         observeStationVisitAtom,
@@ -519,7 +316,7 @@ export const useRefreshStation = (): void => {
       isArrived &&
       departure &&
       location &&
-      !getIsPass(nearestStation, location?.timestamp) &&
+      !pass &&
       store.set(
         applyGpsRecoveryAtom,
         nearestStation,
@@ -529,35 +326,22 @@ export const useRefreshStation = (): void => {
     )
       return;
 
-    // 値が変わらない場合はprevをそのまま返し、新オブジェクト生成による
-    // 全購読者への不要な再レンダー通知を避ける
     setStation((prev) => {
-      const approaching =
-        !isArrived &&
-        !getIsPass(nearestStation, location?.timestamp) &&
-        isApproaching;
-      // 到着していない間に、到着圏を取りこぼした通過駅を通り過ぎていたら現在駅を進める。
-      // 到着は扱わない(arrivedはfalseのまま)ので、到着通知・ETAの基準駅は動かない。
-      const station = (() => {
-        if (isArrived) {
-          return prev.station?.id !== nearestStation.id
-            ? nearestStation
-            : prev.station;
-        }
-        if (passedStation && prev.station?.id !== passedStation.id) {
-          return passedStation;
-        }
-        return prev.station;
-      })();
-      const confirmedStation = approaching ? approachingStation : null;
+      const confirmedStation = result.state.approach
+        ? approachingStation
+        : null;
+      const approaching = !!confirmedStation;
+      const station =
+        observedStation && prev.station?.id !== observedStation.id
+          ? observedStation
+          : prev.station;
       if (
         prev.approachingStation === confirmedStation &&
         prev.approaching === approaching &&
         prev.arrived === isArrived &&
         prev.station === station
-      ) {
+      )
         return prev;
-      }
       return {
         ...prev,
         approaching,
@@ -566,34 +350,72 @@ export const useRefreshStation = (): void => {
         station,
       };
     });
-
-    const recovery = store.get(lastGpsRecoveryAtom);
-    if (recovery && location && location === store.get(locationAtom)) {
+    if (
+      store.get(lastGpsRecoveryAtom) &&
+      location &&
+      location === store.get(locationAtom)
+    )
       store.set(lastUsableRecoveryFixAtom, location);
-    }
-
-    if (isArrived && !getIsPass(nearestStation, location?.timestamp)) {
+    if (isArrived && !pass)
       setNavigation((prev) =>
         prev.stationForHeader?.id !== nearestStation.id
           ? { ...prev, stationForHeader: nearestStation }
           : prev
       );
-    }
+
+    const deadline = result.wakeAt;
+    if (deadline == null || !location) return;
+    const epoch = result.state.epoch;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = () => {
+      const at = Date.now();
+      if (
+        at < location.timestamp ||
+        store.get(rideScopeAtom) !== scope ||
+        store.get(rideIdentityAtom) !== identity ||
+        store.get(locationAtom) !== location ||
+        store.get(supersededLocationAtom) === location ||
+        store.get(autoModeEnabledAtom) ||
+        engine.status.epoch !== epoch
+      )
+        return;
+      if (deadline > at) timer = setTimeout(check, deadline - at);
+      else setExpiry({ fix: location, epoch, at });
+    };
+    check();
+    return () => clearTimeout(timer);
   }, [
-    isApproaching,
-    isArrived,
-    nearestStation,
-    nextAfterNearest,
-    passedStation,
-    correctedStation,
-    approachingStation,
-    arrival,
-    observedAtMs,
-    holdingProgress,
-    visit,
+    scope,
+    identity,
     location,
+    visit,
+    imuHold,
+    visitHeld,
+    nearestStation,
+    expiry,
+    autoModeEnabled,
+    supersededLocation,
+    receiptMs,
+    recoveryStation,
+    recoveryVisit,
+    arrived,
+    effectiveArrivedThreshold,
+    effectiveApproachingThreshold,
+    approachingStation,
+    passedStation,
+    canGoForward,
+    etaApproachStation,
+    imuArrivalStation,
+    nextStation,
+    targetStationIds,
+    wrongDirectionNotifyEnabled,
+    isLoopLineWrongDirection,
+    isWrongDirection,
+    sendApproachingNotification,
+    correctedStation,
+    nextAfterNearest,
     store,
-    setNavigation,
     setStation,
+    setNavigation,
   ]);
 };
