@@ -17,9 +17,10 @@ const mockBinary = resolve(
 );
 const mockFailures: unknown[] = [];
 let mockCount = 0;
-process.env.EXPO_PUBLIC_RIDE_GUIDANCE = 'rust';
 
 jest.mock('~/lib/rideGuidance/session', () => ({
+  // Exercise the default, without an explicit Rust opt-in.
+  configuredMode: undefined,
   openGuidanceSession() {
     const { bindGuidance, encodeRideEvent } =
       require('~/lib/rideGuidance/wire') as typeof import('~/lib/rideGuidance/wire');

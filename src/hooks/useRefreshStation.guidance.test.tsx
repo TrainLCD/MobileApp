@@ -4,6 +4,7 @@ import { createStore, Provider } from 'jotai';
 import { AppState, Platform } from 'react-native';
 import { type TrainType, TransportType } from '~/@types/graphql';
 import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
+import { configuredMode } from '~/lib/rideGuidance/session';
 import { selectedLineAtom } from '~/store/atoms/line';
 import { locationAtom } from '~/store/atoms/location';
 import { stationForHeaderAtom, trainTypeAtom } from '~/store/atoms/navigation';
@@ -568,8 +569,7 @@ it('同じ乗車に戻ったら現在駅と通知済みの履歴を復元する'
 it('速度の失効前に切り戻し、到着後に元の実装へ戻しても訪問と通知を繰り返さない', () => {
   const { store, engine, stop, fix, tick, arrivals } = setup();
   const initial = engine.mode;
-  if (process.env.EXPO_PUBLIC_RIDE_GUIDANCE === 'rust')
-    expect(initial).toBe('rust');
+  expect(initial).toBe(configuredMode || 'rust');
   fix(0.04, 3);
   tick(5000);
   engine.switchTo('typescript');

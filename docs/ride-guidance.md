@@ -10,13 +10,17 @@ iOS と Android で共通の [Rust ライブラリ](../rust/imu/src/guidance/mod
 ## 案内元を選ぶ
 
 [端末向けのビルド手順](imu-rust.md#端末向けにビルドする)に従ってネイティブモジュールを更新します。
-JavaScript のバンドルを作成するときに `EXPO_PUBLIC_RIDE_GUIDANCE` を指定します。
+iOS と Android の開発版、Canary、本番版では、駅の確定に標準で Rust 版を使います。
+案内元を変更する場合は、JavaScript のバンドルを作成するときに `EXPO_PUBLIC_RIDE_GUIDANCE` を指定します。
 
 | 設定 | 駅を判定する実装 | 表示・通知・音声の更新に使う結果 |
 | --- | --- | --- |
-| `typescript` または未指定 | TypeScript | TypeScript |
+| 未指定、空文字列、`rust` | Rust | Rust |
 | `compare` | 同じ入力を両方で処理します | TypeScript |
-| `rust` | Rust | Rust |
+| `typescript` | TypeScript | TypeScript |
+
+上記以外の値を指定した場合は、従来どおり TypeScript 版を使います。
+Rust の呼び出しに失敗した場合は、最後に確定した乗車状態を引き継いで [TypeScript 版に切り戻します](#乗車中に切り戻す)。
 
 カナリア版では、[iOS のアーカイブ](../.github/workflows/build_ios_canary.yml)と
 [Android のビルド](../.github/workflows/build_android_canary.yml)で
@@ -135,7 +139,7 @@ npm run test:ride-rust
 ```
 
 同じセッションで複数のイベントを処理する再生テストと、Rust の結果で既存のフックや atom を更新するテストを実行します。
-後者ではネイティブモジュールの代わりに Rust の CLI を使います。
+後者では案内元を指定せず、ネイティブモジュールの代わりに Rust の CLI を使います。
 各回の直前の状態を復元し、処理結果を TypeScript 版と比較します。
 ネイティブモジュールの呼び出しに失敗した場合は、案内を継続できても意図しない切り戻しをテストで検出します。
 [鉄道とバスの切り替えテスト](../src/hooks/useRefreshStation.guidance.test.tsx)では、
@@ -202,7 +206,8 @@ Rust 版ではネイティブモジュールとの受け渡しを含めます。
    同じ端末と記録を使い、両実装を単独で計測します。比較モードの負荷は単独計測に含めません。
 3. 画面ロック中の測位途絶と GPS 復帰、乗車中の切り戻しを試します。
    現在駅や案内順の巻き戻り、表示・通知・音声の重複や欠落がないことを確認します。
-4. 判定の差異や性能の悪化があれば切り替えを中止します。原因を解消して再検証した後に、Rust で案内する範囲を段階的に広げます。
+4. 判定の差異や性能の悪化があれば、`EXPO_PUBLIC_RIDE_GUIDANCE=typescript` を指定してバンドルを作り直します。
+   原因を解消して再検証した後に、指定を外して Rust 版に戻します。
 
 実機ごとに端末名と OS、ビルド、交通手段を記録します。入力記録や画面の状態、測定区間をそろえます。
 CPU 使用率、JS スレッドの実行時間、消費電力、判定遅延をそれぞれ測ります。
