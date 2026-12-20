@@ -327,6 +327,9 @@ impl Trial {
             self.committed = self.assisted.take()
         }
     }
+    pub fn status(&self) -> (Phase, Option<f64>) {
+        (self.guarded.phase, self.guarded.base.above_ms)
+    }
     pub fn last(&self) -> Option<f64> {
         self.previous.map(|s| s.time_ms)
     }

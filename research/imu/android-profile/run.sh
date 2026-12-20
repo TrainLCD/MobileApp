@@ -30,7 +30,7 @@ trap cleanup EXIT
 dir="$tmp/device"
 mkdir -p "$dir"
 IMU_ANDROID_ABIS=arm64-v8a bash scripts/build-imu-rust.sh android >&2
-cp modules/trainlcd-imu/android/src/debug/jniLibs/arm64-v8a/libtrainlcd_imu.so "$dir"
+cp modules/trainlcd-imu/android/build/rustJniLibs/arm64-v8a/libtrainlcd_imu.so "$dir"
 # Read the same artifacts that Gradle resolved for this checkout.
 aar() {
   local file

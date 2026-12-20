@@ -52,6 +52,7 @@ pub(super) struct Confirmed {
     calibration: Option<Vector>,
     brake: Option<Brake>,
     pub since: f64,
+    pub above_ms: Option<f64>,
     score: Streak,
     previous_veto: bool,
     last_score: Option<f64>,
@@ -154,6 +155,7 @@ impl Confirmed {
         } else {
             self.calibration = None
         }
+        self.above_ms = None;
         let p = s.p?;
         let continuous = self.last_score.is_some_and(|last| t - last <= SCORE_GAP);
         let field_settled = continuous && self.previous_veto && s.quiet;
@@ -175,7 +177,9 @@ impl Confirmed {
             self.score.above = None;
             return Some(false);
         }
-        if self.score.duration(t, field_settled) >= 1000. {
+        let duration = self.score.duration(t, field_settled);
+        self.above_ms = Some(duration);
+        if duration >= 1000. {
             if s.check_brake && self.brake.as_mut().is_some_and(|b| b.defer(s)) {
                 return None;
             }

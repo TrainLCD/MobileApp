@@ -24,6 +24,14 @@ pub(super) enum Input {
         now_ms: f64,
     },
     Fix(Fix),
+    Begin {
+        timestamp: Option<f64>,
+        now_ms: f64,
+        accuracy: Option<f64>,
+        positive_infinity: bool,
+        max_accuracy: Option<f64>,
+    },
+    Finish(Fix),
     Route {
         stations: Vec<Station>,
     },
@@ -66,52 +74,51 @@ impl Pipeline {
         }
     }
 
-    fn deliver(&mut self, fix: Fix) -> Result<Point, Outcome> {
-        let timestamp = fix.timestamp.ok_or(Outcome::RejectedAsDuplicate)?;
-        self.last_timestamp = self.baseline(fix.now_ms);
+    fn begin(&mut self, timestamp: Option<f64>, now_ms: f64) -> Result<(), Outcome> {
+        let timestamp = timestamp.ok_or(Outcome::RejectedAsDuplicate)?;
+        self.last_timestamp = self.baseline(now_ms);
         if timestamp <= self.last_timestamp {
             return Err(Outcome::RejectedAsDuplicate);
         }
         // Both one-shot and continuous fixes consume their timestamp, even
         // when the accuracy filter later rejects the delivery.
         self.last_timestamp = timestamp;
-        self.filter.update(fix)
+        Ok(())
     }
 
     pub(super) fn send(&mut self, input: Input) -> Result<String, String> {
+        // Only eligible deliveries may advance the app's stateful ETA hold.
         match input {
-            Input::ResetClock => self.last_timestamp = 0.,
+            Input::Begin {
+                timestamp,
+                now_ms,
+                accuracy,
+                positive_infinity,
+                max_accuracy,
+            } => {
+                if let Err(reason) = self.begin(timestamp, now_ms) {
+                    return json(reason);
+                }
+                if filter::outlier(accuracy, positive_infinity, max_accuracy) {
+                    self.filter.outlier = true;
+                    return json(Outcome::RejectedByAccuracy);
+                }
+                return json(Outcome::Accepted);
+            }
+            Input::Finish(fix) => return self.result(Ok(fix)),
+            Input::Fix(fix) => {
+                let delivery = self.begin(fix.timestamp, fix.now_ms).map(|_| fix);
+                return self.result(delivery);
+            }
+            Input::ResetClock => {
+                self.last_timestamp = 0.;
+            }
             Input::ResetFilter => {
                 self.filter = Filter::default();
                 self.accepted = None;
             }
             Input::Probe { timestamp, now_ms } => {
                 return json(timestamp.is_some_and(|t| t > self.baseline(now_ms)));
-            }
-            Input::Fix(fix) => {
-                #[derive(Serialize)]
-                #[serde(rename_all = "camelCase")]
-                struct ResultFrame<'a> {
-                    outcome: Outcome,
-                    point: Option<Point>,
-                    history: &'a [f64],
-                    skip_smoothing: bool,
-                    outlier: bool,
-                }
-                let (outcome, point) = match self.deliver(fix) {
-                    Ok(p) => {
-                        self.accepted = Some(p);
-                        (Outcome::Accepted, self.accepted)
-                    }
-                    Err(reason) => (reason, None),
-                };
-                return json(ResultFrame {
-                    outcome,
-                    point,
-                    history: &self.filter.history,
-                    skip_smoothing: self.filter.skip_smoothing,
-                    outlier: self.filter.outlier,
-                });
             }
             Input::Route { stations } => self.route = stations,
             Input::Nearest {
@@ -134,8 +141,33 @@ impl Pipeline {
         }
         Ok("null".into())
     }
+    fn result(&mut self, delivery: Result<Fix, Outcome>) -> Result<String, String> {
+        let delivery = delivery.and_then(|fix| self.filter.update(fix));
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ResultFrame<'a> {
+            outcome: Outcome,
+            point: Option<Point>,
+            history: &'a [f64],
+            skip_smoothing: bool,
+            outlier: bool,
+        }
+        let (outcome, point) = match delivery {
+            Ok(p) => {
+                self.accepted = Some(p);
+                (Outcome::Accepted, self.accepted)
+            }
+            Err(reason) => (reason, None),
+        };
+        json(ResultFrame {
+            outcome,
+            point,
+            history: &self.filter.history,
+            skip_smoothing: self.filter.skip_smoothing,
+            outlier: self.filter.outlier,
+        })
+    }
 }
-
 #[cfg(test)]
 mod tests {
     use crate::Session;
