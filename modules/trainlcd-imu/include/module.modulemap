@@ -1,0 +1,4 @@
+module TrainLCDImuCore {
+  header "trainlcd_imu.h"
+  export *
+}

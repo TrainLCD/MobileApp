@@ -7,10 +7,11 @@ import { AppState, Platform, Pressable, StyleSheet, View } from 'react-native';
 import Typography from '~/components/Typography';
 import { useEstimateArrivalTimesRoute } from '~/hooks/useEstimateArrivalTimesRoute';
 import { useThreshold } from '~/hooks/useThreshold';
+import type { RideEstimator, RideTrial } from '~/lib/imuParity';
+import { rideEstimator, rideTrial } from '~/lib/imuRust';
 import {
   buildLeg,
   type Estimate,
-  ImuShadowEstimator,
   MAX_GAP_SECONDS,
   type RouteStop,
 } from '~/lib/imuShadow';
@@ -27,11 +28,7 @@ import {
   readMotionSample,
   subscribeImuTrialField,
 } from '~/lib/imuShadowSensor';
-import type {
-  ImuStopTrial,
-  StopTrialObservation,
-  StopTrialPhase,
-} from '~/lib/imuStopTrial';
+import type { StopTrialObservation, StopTrialPhase } from '~/lib/imuStopTrial';
 import { getTrackDistance } from '~/lib/trackDistances';
 import { lastActualLabelAtom } from '~/store/atoms/actualLabel';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
@@ -172,8 +169,8 @@ export const ImuShadowPanel = () => {
   const originAliasIdsRef = useRef(new Set<number>());
   const [autoAttempted, setAutoAttempted] = useState(false);
   const recordingRef = useRef<Recording | null>(null);
-  const trialRef = useRef<ImuStopTrial | null>(null);
-  const estimatorRef = useRef<ImuShadowEstimator | null>(null);
+  const trialRef = useRef<RideTrial | null>(null);
+  const estimatorRef = useRef<RideEstimator | null>(null);
   const subscriptionRef = useRef<Subscription | null>(null);
   const fieldSubscription = useRef<Subscription | null>(null);
   const [trialOutput, setTrialOutput] = useState<StopTrialObservation | null>(
@@ -372,10 +369,7 @@ export const ImuShadowPanel = () => {
     }
     recording.legs.push({ startedAtMs: Date.now(), leg: result.leg });
     nextIndexRef.current = result.nextIndex;
-    estimatorRef.current = new ImuShadowEstimator(
-      result.leg,
-      performance.now()
-    );
+    estimatorRef.current = rideEstimator(result.leg, performance.now());
     lastCandidateRef.current = false;
     departureRecordedRef.current = false;
     // Keep the actual line-specific station ID even if it is absent from ETA stops.
@@ -586,8 +580,10 @@ export const ImuShadowPanel = () => {
         throw new Error('foreground-required');
       }
       const trialModule: typeof import('~/lib/imuStopTrial') = require('~/lib/imuStopTrial');
-      const trial = new trialModule.ImuStopTrial((entry) =>
-        recordStopScore('recording', entry)
+      const trial = rideTrial(
+        new trialModule.ImuStopTrial((entry) =>
+          recordStopScore('recording', entry)
+        )
       );
       setTrialOutput(null);
       setTrialMotionFresh(false);
