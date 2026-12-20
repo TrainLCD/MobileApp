@@ -3,6 +3,8 @@ import type { HybridObject } from 'react-native-nitro-modules';
 import type { GuidanceTransport } from './update';
 import { bindGuidance } from './wire';
 
+export const configuredMode = process.env.EXPO_PUBLIC_RIDE_GUIDANCE;
+
 type Guidance = HybridObject<{ ios: 'c++'; android: 'c++' }> &
   GuidanceTransport;
 

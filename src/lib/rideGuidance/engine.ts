@@ -5,7 +5,7 @@ import { memoizeWeak } from '~/utils/memoizeLastCalls';
 import { imuDifference } from '../imuParity';
 import { type Answers, type Query, validAnswer } from './queries';
 import { decide, emptyHistory } from './reference';
-import { openGuidanceSession } from './session';
+import { configuredMode, openGuidanceSession } from './session';
 import type {
   Action,
   Decision,
@@ -66,7 +66,9 @@ export function stopRef(route: Station[], station?: Station | null) {
 }
 
 export type Mode = 'typescript' | 'compare' | 'rust';
-const configured = process.env.EXPO_PUBLIC_RIDE_GUIDANCE;
+// The iOS archive cache treats an empty setting as unset. Keep the
+// TypeScript fallback for unrecognized non-empty values.
+const configured = configuredMode || 'rust';
 const initialMode: Mode =
   configured === 'rust' || configured === 'compare' ? configured : 'typescript';
 

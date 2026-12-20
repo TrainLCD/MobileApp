@@ -145,6 +145,9 @@ jest.mock("react-native-maps", () => {
 });
 
 // Jest has no Expo native runtime. Replay suites exercise the Rust CLI separately.
+jest.mock('~/lib/rideGuidance/session', () => ({
+  configuredMode: 'typescript',
+}));
 jest.mock('~/lib/imuRust', () => ({
   rideTrial: (diagnose) => new (require('~/lib/imuStopTrial').ImuStopTrial)(diagnose),
   rideEstimator: (leg, receipt) => new (require('~/lib/imuShadow').ImuShadowEstimator)(leg, receipt),
