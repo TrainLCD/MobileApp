@@ -8,6 +8,7 @@ import { mockEncodeUpdate } from './ride-guidance.transport';
 
 jest.unmock('~/lib/imuRust');
 jest.unmock('~/lib/gpsRust');
+jest.unmock('~/lib/rideGuidance/session');
 jest.mock('expo', () => ({ requireNativeModule: jest.fn() }));
 jest.mock('react-native-nitro-modules', () => ({
   NitroModules: { createHybridObject: jest.fn() },
