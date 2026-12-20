@@ -20,6 +20,9 @@ $RNFirebaseAnalyticsWithoutAdIdSupport = true
 # SPM のままだと各 RNFB pod が Firebase を個別に埋め込み、リンク時にシンボルが重複する
 $RNFirebaseDisableSPM = true
 
+# CocoaPods must see the device and simulator slices when resolving the local pod.
+system('bash', File.expand_path('../scripts/build-imu-rust.sh', __dir__), 'ios', exception: true)
+
 prepare_react_native_project!
 
 abstract_target 'TrainLCD' do

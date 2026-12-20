@@ -4,7 +4,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 module="$PWD/modules/trainlcd-imu"
 target_dir="$PWD/rust/imu/target"
+export PATH="$HOME/.cargo/bin:$PATH"
+if [[ "${1:-}" == ios && (-n "${CI:-}" || -n "${EAS_BUILD:-}") ]] && ! command -v rustup >/dev/null; then
+  brew install rustup
+  export PATH="$(brew --prefix rustup)/bin:$PATH"
+  rustup toolchain install stable --profile minimal
+  export RUSTUP_TOOLCHAIN=stable
+fi
 build() {
+  rustup target add "$1"
   cargo build --manifest-path rust/imu/Cargo.toml --locked --release --lib \
     --target-dir "$target_dir" --target "$1"
 }
@@ -26,7 +34,7 @@ case "${1:-}" in
         *) echo "Unknown Android ABI: $abi" >&2; exit 1 ;;
       esac
       build "$target"
-      out="$module/android/src/debug/jniLibs/$abi"
+      out="$module/android/build/rustJniLibs/$abi"
       mkdir -p "$out"
       compiler="${target/armv7-/armv7a-}"
       "$ndk/toolchains/llvm/prebuilt/$host/bin/${compiler}24-clang" \

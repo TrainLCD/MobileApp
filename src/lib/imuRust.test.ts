@@ -1,7 +1,7 @@
 import { requireOptionalNativeModule } from 'expo';
 import { BarometerWindow } from './barometerWindow';
+import { rideEstimator, rideTrial } from './imuComparisonHarness';
 import { compareTrial, type ImuEvent, imuDifference } from './imuParity';
-import { rideEstimator, rideTrial } from './imuRust';
 import { ImuShadowEstimator, type Leg } from './imuShadow';
 import { ImuStopTrial } from './imuStopTrial';
 
@@ -87,7 +87,8 @@ test('development counters distinguish native input, mismatches and failed sessi
           send = send;
         },
       });
-      const { rideTrial } = require('./imuRust') as typeof import('./imuRust');
+      const { rideTrial } =
+        require('./imuComparisonHarness') as typeof import('./imuComparisonHarness');
       const trial = rideTrial(new ImuStopTrial());
       const data = {
         acceleration: { ...sample.acceleration, timestamp: 0.1 },
@@ -242,18 +243,4 @@ test('the native profile sends one batch without station, GPS or wall clock meta
   expect(profile).toHaveBeenCalledTimes(1);
   source.mockReturnValue(null);
   await expect(profileLastRide('rust')).rejects.toThrow('Finish');
-});
-
-test('release builds do not open native sessions', () => {
-  const dev = globalThis as typeof globalThis & { __DEV__: boolean };
-  const previous = dev.__DEV__;
-  try {
-    dev.__DEV__ = false;
-    const trial = new ImuStopTrial();
-    expect(rideTrial(trial)).toBe(trial);
-    expect(rideEstimator(leg)).toBeInstanceOf(ImuShadowEstimator);
-    expect(lookup).not.toHaveBeenCalled();
-  } finally {
-    dev.__DEV__ = previous;
-  }
 });

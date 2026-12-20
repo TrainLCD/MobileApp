@@ -11,6 +11,7 @@ const COARSE_ALPHA: f64 = 0.3;
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Fix {
     pub timestamp: Option<f64>,
+    #[serde(default)]
     pub now_ms: f64,
     pub ios: bool,
     pub point: Point,
@@ -23,11 +24,15 @@ pub(crate) struct Fix {
     eta_rejected: bool,
 }
 
+pub(super) fn outlier(
+    accuracy: Option<f64>,
+    positive_infinity: bool,
+    max_accuracy: Option<f64>,
+) -> bool {
+    max_accuracy.is_some_and(|limit| positive_infinity || accuracy.is_some_and(|a| a > limit))
+}
+
 impl Fix {
-    pub fn outlier(self) -> bool {
-        self.max_accuracy
-            .is_some_and(|limit| self.positive_infinity || self.accuracy.is_some_and(|a| a > limit))
-    }
     fn good(self) -> bool {
         self.accuracy.is_some_and(|a| (0. ..BAD_M).contains(&a))
     }
@@ -91,7 +96,7 @@ fn stable(history: &[f64]) -> bool {
 
 impl Filter {
     pub fn update(&mut self, fix: Fix) -> Result<Point, Outcome> {
-        self.outlier = fix.outlier();
+        self.outlier = outlier(fix.accuracy, fix.positive_infinity, fix.max_accuracy);
         if self.outlier {
             return Err(Outcome::RejectedByAccuracy);
         }

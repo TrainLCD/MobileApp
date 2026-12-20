@@ -1,10 +1,12 @@
-# IMU と GPS の Rust 版を比較する
+# IMU と GPS の Rust 実装
 
-[#7790](https://github.com/TrainLCD/MobileApp/issues/7790) の第1段階として、
-[#7789](https://github.com/TrainLCD/MobileApp/issues/7789) の走行推定と発車・停車判定を比較します。
-第2段階の [#7791](https://github.com/TrainLCD/MobileApp/issues/7791) では、
-GPS の測位処理、最寄り駅の選択、接近・到着の判定半径を比較します。
-駅の確定、表示、通知には引き続き TypeScript 版の結果だけを使います。
+iOS と Android の開発版、Canary、本番版では、次の処理に Rust だけを使います。
+
+- [#7789](https://github.com/TrainLCD/MobileApp/issues/7789) の IMU による走行距離の推定と発車・停車判定
+- [#7791](https://github.com/TrainLCD/MobileApp/issues/7791) の GPS 測位処理、最寄り駅の選択、接近・到着の判定半径の計算
+
+センサーの購読、ETA による測位の棄却、各判定を組み合わせた駅の確定、表示や通知の更新は TypeScript で行います。
+乗車中に同じ入力を TypeScript 版と並行して処理したり、Rust の呼び出しに失敗したときに TypeScript 版へ切り替えたりすることはありません。
 
 ## 端末を使わずに比較する
 
@@ -15,7 +17,11 @@ Node.js 26、npm 11 以降、Rust の stable ツールチェーンを使いま�
 cargo test --locked --manifest-path rust/imu/Cargo.toml
 npm run test:imu-rust
 npm run test:gps-rust
+npm test -- --testMatch '**/ride-rust.replay.ts' --runInBand
 ```
+
+最後のコマンドでは、Expo のネイティブモジュールの代わりに Rust の CLI を使います。
+開発版と本番版の両方の設定で、アプリから入力を渡して結果を受け取る経路を検証します。
 
 Rust のビルド時に、`assets/imu/stop-forest.json` と
 `assets/imu/brake-release-forest.json` から決定木を生成します。
@@ -64,7 +70,7 @@ IMU_VALIDATION_ROOT="$data" npm run test:imu-rust
 ## GPS の比較範囲
 
 `scripts/gps-rust.replay.tsx` では、アプリの測位処理とフックを実行します。
-開発版でネイティブモジュールに渡す入力を順に Rust の CLI に送り、各回の出力を照合します。
+テスト用の TypeScript 版と Rust の CLI に同じ入力を渡し、各回の出力を照合します。
 同じ GPX を iOS と Android の両方の処理で再生します。
 山手線と東北新幹線では報告精度を 30 m に設定します。
 F ライナーでは各点に記録した精度を使い、測位が途切れた区間は補間せずに再生します。
@@ -83,7 +89,9 @@ F ライナーでは各点に記録した精度を使い、測位が途切れた
 | 入力 | 処理 |
 | --- | --- |
 | `probe` | 補完測位が新しいかどうかを調べます。処理済み時刻は更新しません。 |
-| `fix` | 測位時刻と受信時の時計を照合し、精度と速度を判定して位置を平滑化します。 |
+| `begin` | 測位時刻の重複と精度の上限を調べます。棄却した場合は ETA を判定しません。 |
+| `finish` | ETA の判定を受け取り、精度履歴を更新して速度の判定と平滑化を行います。 |
+| `fix` | 再生テストで測位時刻と受信時の時計を照合し、精度と速度を判定して位置を平滑化します。 |
 | `route` | 選択済みの駅一覧を置き換えます。座標のない駅も元の位置に残します。 |
 | `nearest` | Rust で最後に受理した位置から最寄り駅を選びます。表示位置を直接変更した場合は、指定の座標を今回の探索だけに使います。 |
 | `threshold` | 現在駅と次駅の座標から判定半径を求めます。距離が 0 の場合や計算できない場合は上限値を使います。 |
@@ -98,7 +106,8 @@ ETA の上限を超えたかどうかは TypeScript で一度だけ判定し、`
 速度と最寄り駅の計算には球面距離を使い、駅間の判定半径には楕円体上の距離を使います。
 どちらもメートル単位に丸めます。最短距離の座標が複数ある場合は、配列で最初の座標を選びます。
 その座標に現在駅と次駅が重なる場合は現在駅を優先します。
-配列外の駅を選んだときは `routeIndex` を `null` にします。
+アプリでは配列外の現在駅と次駅を区別するため、駅数と駅数に 1 を足した値をそれぞれ一時的な添字として渡します。
+同じ駅 ID でも元の駅オブジェクトを返します。
 駅一覧を切り替えても測位の履歴は維持します。
 
 ## IMU の入力と状態の寿命
@@ -119,10 +128,9 @@ CLI では標準入力に1行ずつ JSON を渡します。各行に対して結
 | `applied` | 到着を適用した際に判定履歴を同期します。保留した場合は観測時刻と適用時刻を区別します。 |
 | `profile` | 乗車中の状態から独立して記録を一括再生します。 |
 
-開発版での並行比較では従来のセンサー購読を共有します。
-案内側では `readMotionSample` を通った入力について、Expo のイベントを JS からネイティブモジュールにも渡します。
-Rust 側でセンサー間の時刻差と回転速度を計算します。
-記録側では欠測も扱うため、変換後のモーションを比較します。
+案内と記録では、センサーの入力を整えてから `motion` で Rust に渡します。
+距離推定の現在値は `snapshot`、停車判定の状態や再発車をさかのぼる時間は `trialStatus` で取得します。
+再生テストでは `deviceMotion` で端末のイベントから時刻と回転速度を求める処理も検証します。
 加速度の時刻は起動後の秒数からミリ秒に変換します。
 重力を含む加速度との時刻差が500 msを超える場合は見送ります。
 回転速度は同じ範囲を外れた場合に欠測として扱います。
@@ -142,62 +150,28 @@ Rust 側でセンサー間の時刻差と回転速度を計算します。
 走行中の引き継ぎでは発車の確定を維持し、停車モデルの観測窓を作り直します。
 通常の案内で停車判定を作り直した場合は、Rust 側も新しいインスタンスで開始します。
 
-## 開発ビルドで並行比較する
+## 端末向けにビルドする
 
-端末向けバイナリは Git に含めません。通常の開発環境に Rust は不要です。
-比較する端末向けに以下を実行してからアプリを再ビルドします。
+ローカルでは rustup と Rust の stable ツールチェーンを用意します。
+`scripts/build-imu-rust.sh` で必要なターゲットを追加します。
 
 ### Android
 
-`ANDROID_NDK_HOME` にインストール済みの NDK のディレクトリを指定します。
+Gradle の `preBuild` で `reactNativeArchitectures` に合わせて Rust をビルドします。
+Debug と Release の両方に共有ライブラリを組み込みます。
 
 ```bash
-rustup target add aarch64-linux-android
-bash scripts/build-imu-rust.sh android
-npm run android
+(cd android && ./gradlew :trainlcd-imu:assembleDebug :trainlcd-imu:assembleRelease)
 ```
-
-既定では arm64-v8a 用にビルドします。
-他の ABI を含める場合は対応する Rust ターゲットを追加し、
-`IMU_ANDROID_ABIS="arm64-v8a x86_64"` のように空白で区切って指定します。
-共有ライブラリは Android の debug 用ディレクトリに配置します。
 
 ### iOS
 
-Xcode のある Mac で以下を実行します。
+Xcode のある Mac で `pod install` を実行すると、実機とシミュレータ用の XCFramework を生成します。
+Rust のコードやモデルを変更した後は、アプリの再ビルド前に同じコマンドを実行します。
 
 ```bash
-rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
-bash scripts/build-imu-rust.sh ios
 (cd ios && pod install)
-npm run ios
 ```
-
-### 比較中の動作と切り戻し
-
-Rust ライブラリを組み込んだ開発ビルドでは、通常案内と記録パネルで両実装を比較します。
-差異があれば `[IMU] Rust mismatch` と最初に異なった項目を開発ログに出します。
-差異や通信エラーが発生したインスタンスでは比較を止めます。
-Rust の出力は案内のアトムに書き込みません。
-ネイティブモジュールがない場合も従来の処理を続けます。
-比較を無効にするには `EXPO_PUBLIC_IMU_ENGINE=typescript` で Metro を起動し直してアプリを再読み込みします。
-
-`EXPO_PUBLIC_IMU_PROFILE=1` で起動した場合は、開発コンソールから
-`globalThis.trainLCDImuStatus()` を呼び出して比較の進み具合を確認できます。
-`sessions` は生成したインスタンス数です。`matches` は一致した入力の数です。
-`mismatches` は不一致、`errors` は呼び出し失敗の累計です。
-ライブラリがない場合や比較を無効にした場合は、案内を始めても `sessions` は増えません。
-
-GPS の比較状況は同じ設定で `globalThis.trainLCDGpsStatus()` から確認できます。
-`matches` には駅一覧の更新や判定半径の比較も含みます。
-不一致の場合は `[GPS] Rust mismatch` と処理名、項目名を出力します。測位の比較では時刻も出力します。
-座標はログに出しません。GPS の比較が止まっても IMU の比較は続けます。
-`EXPO_PUBLIC_IMU_ENGINE=typescript` で両方の比較を無効にできます。
-
-両実装で距離推定が同じ理由で無効になった場合も、`matches` に数えます。
-距離推定を確認するときは、記録の `observations[].estimate` で `phase` と `reason` も確認してください。
-例えば記録パネルで加速度の一部を欠く通知を受けると、`missing-motion` でその区間の距離推定を打ち切ります。
-次の区間で距離推定を作り直します。発車・停車の判定は、その間も有効な入力で続けます。
 
 ## 端末で単独再生する
 
@@ -218,8 +192,7 @@ Rust 版ではネイティブ側に記録をまとめて渡し、判定回数、
 - `totalMs` は入力の準備やネイティブとの受け渡しを含む経過時間です。
 
 単独再生では OS のセンサー配信から通知までの遅延は測れません。
-並行比較では TypeScript 版のために JS でもセンサー値を受け取ります。
-本番の案内を切り替える前に、iOS と Android の実機で CPU 使用率、JS スレッドの負荷、
+iOS と Android の実機で CPU 使用率、JS スレッドの負荷、
 消費電力、判定遅延をそれぞれ記録します。
 同じ端末と記録で比較し、実乗車では画面ロックと復帰を含めて案内の欠落や重複も確認します。
 

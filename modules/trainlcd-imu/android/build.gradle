@@ -8,5 +8,15 @@ version = '0.1.0'
 
 android {
   namespace "expo.modules.trainlcdimu"
+  sourceSets.main.jniLibs.srcDirs = ["$buildDir/rustJniLibs"]
+  // Ignore stale libraries from the former debug-only build script.
+  sourceSets.debug.jniLibs.srcDirs = []
   buildFeatures { buildConfig true }
 }
+
+def buildRideEngine = tasks.register("buildRideEngine", Exec) {
+  environment "ANDROID_NDK_HOME", new File(android.sdkDirectory, "ndk/${rootProject.ext.ndkVersion}")
+  environment "IMU_ANDROID_ABIS", project.property("reactNativeArchitectures").replace(",", " ")
+  commandLine "bash", file("../../../scripts/build-imu-rust.sh"), "android"
+}
+tasks.named("preBuild").configure { dependsOn buildRideEngine }

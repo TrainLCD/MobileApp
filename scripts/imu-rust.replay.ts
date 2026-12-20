@@ -395,7 +395,7 @@ if (process.env.TRAINLCD_REPLAY_ROOT) {
       jest.spyOn(factories, 'rideTrial').mockImplementation((trial) => {
         const run = replay();
         runs.push(run);
-        return run.trial(trial);
+        return run.trial(new ImuStopTrial(trial));
       });
       jest
         .spyOn(factories, 'rideEstimator')

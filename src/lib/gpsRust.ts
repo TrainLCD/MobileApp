@@ -2,7 +2,7 @@ import type { LocationObject } from 'expo-location';
 import type { Station } from '~/@types/graphql';
 import type { LocationProcessingOutcome } from '~/utils/locationDeliveryDiagnostics';
 import { memoizeLastCalls } from '~/utils/memoizeLastCalls';
-import { comparisonTotals, nativeComparison } from './rustComparison';
+import { openRideSession } from './rideSession';
 
 type Point = { latitude: number; longitude: number };
 type Stop = { id: number | null; point: Point | null };
@@ -21,6 +21,21 @@ export type GpsEvent = { kind: 'gps' } & (
       maxAccuracy: number | null;
       etaRejected: boolean;
     } & Clock)
+  | ({
+      op: 'begin';
+      accuracy: number | null;
+      positiveInfinity: boolean;
+      maxAccuracy: number | null;
+    } & Clock)
+  | {
+      op: 'finish';
+      timestamp: number | null;
+      ios: boolean;
+      point: Point;
+      accuracy: number | null;
+      positiveInfinity: boolean;
+      etaRejected: boolean;
+    }
   | { op: 'route'; stations: Stop[] }
   | {
       op: 'nearest';
@@ -60,160 +75,124 @@ const point = (
     : null;
 const stop = (s: Station): Stop => ({ id: s.id ?? null, point: point(s) });
 
-const totals = comparisonTotals();
-if (__DEV__ && totals) {
-  Object.assign(globalThis, { trainLCDGpsStatus: () => ({ ...totals }) });
+// The CLI replay injects its reference observer in Jest. Neither mobile build
+// runs a second filter or publishes a second decision.
+export const gpsComparison = (): ReturnType<
+  typeof import('./gpsComparisonHarness').gpsComparison
+> => null;
+
+let session: ReturnType<typeof openRideSession> | undefined;
+function send<T = void>(event: GpsEvent): T {
+  session ??= openRideSession();
+  return session<T>(event);
 }
-
-// Use the same lifetime as the TS delivery clock and filter. Route changes
-// must never clear a pending recovery or reopen processed timestamps.
-function createComparison() {
-  const send = nativeComparison<GpsEvent, GpsResult>(
-    'GPS',
-    totals,
-    (event) =>
-      'timestamp' in event ? (event.timestamp ?? undefined) : undefined,
-    () => {
-      comparison = null;
-    }
-  );
-  if (!send) return null;
-  let lastAccepted: LocationObject | null = null;
-  let route: Station[] | undefined;
-  const indices = new Map<Station, number>();
-  const index = (station: Station) => indices.get(station) ?? null;
-  const preferred = (station?: Station) =>
-    station ? { station: stop(station), routeIndex: index(station) } : null;
-
-  return {
-    resetClock: () => send({ kind: 'gps', op: 'resetClock' }, null),
-    resetFilter: () => {
-      lastAccepted = null;
-      send({ kind: 'gps', op: 'resetFilter' }, null);
-    },
-    probe(timestamp: number, nowMs: number, fresh: boolean) {
-      send(
-        { kind: 'gps', op: 'probe', timestamp: finite(timestamp), nowMs },
-        fresh
-      );
-    },
-    fix(
-      location: LocationObject,
-      nowMs: number,
-      maxAccuracy: number | null,
-      ios: boolean,
-      result: {
-        outcome: LocationProcessingOutcome;
-        displayed: LocationObject | null;
-        history: number[];
-        skipSmoothing: boolean;
-        outlier: boolean;
+let route: Station[] | undefined;
+let indices = new Map<Station, number>();
+function preferred(station: Station | undefined, externalIndex: number) {
+  return station
+    ? {
+        station: stop(station),
+        routeIndex: indices.get(station) ?? externalIndex,
       }
-    ) {
-      const { outcome, displayed, history, skipSmoothing, outlier } = result;
-      if (outcome === 'accepted') lastAccepted = displayed;
-      const { latitude, longitude, accuracy } = location.coords;
-      send(
-        {
-          kind: 'gps',
-          op: 'fix',
-          nowMs,
-          timestamp: finite(location.timestamp),
-          point: { latitude, longitude },
-          accuracy: finite(accuracy),
-          positiveInfinity: accuracy === Number.POSITIVE_INFINITY,
-          maxAccuracy,
-          ios,
-          etaRejected: outcome === 'rejectedByEta',
-        },
-        {
-          outcome,
-          point: outcome === 'accepted' ? point(displayed?.coords) : null,
-          history,
-          skipSmoothing,
-          outlier,
-        }
-      );
-    },
-    // Multiple hooks observe the same committed render. Only transmit the
-    // route on replacement, preserving gaps and duplicate station IDs.
-    nearest: memoizeLastCalls(
-      (
-        stations: Station[],
-        location: LocationObject | null,
-        current: Station | undefined,
-        next: Station | undefined,
-        result: Station | undefined
-      ) => {
-        if (route !== stations) {
-          route = stations;
-          indices.clear();
-          const stops = stations.map((station, i) => {
-            // The same ID can occur twice. Match the first reference, like indexOf.
-            if (!indices.has(station)) indices.set(station, i);
-            return stop(station);
-          });
-          send({ kind: 'gps', op: 'route', stations: stops }, null);
-        }
-        send(
-          {
-            kind: 'gps',
-            op: 'nearest',
-            // Only use the Rust fix for its corresponding committed render.
-            // Simulation, manual writes and older renders have their own point.
-            position:
-              location && location === lastAccepted
-                ? 'filtered'
-                : { external: point(location?.coords) },
-            current: preferred(current),
-            next: preferred(next),
-          },
-          result ? { id: result.id ?? null, routeIndex: index(result) } : null
-        );
-      },
-      1
-    ),
-    threshold: memoizeLastCalls(
-      (
-        current: Station | undefined,
-        next: Station | undefined,
-        arrivedThreshold: number,
-        approachingThreshold: number
-      ) => {
-        send(
-          {
-            kind: 'gps',
-            op: 'threshold',
-            current: point(current),
-            next: point(next),
-          },
-          { arrivedThreshold, approachingThreshold }
-        );
-      },
-      1
-    ),
-    effective(
-      base: Radii,
-      accuracy: number | null | undefined,
-      targetSpeed: number | null | undefined,
-      result: Radii
-    ) {
-      send(
-        {
-          kind: 'gps',
-          op: 'effective',
-          base,
-          accuracy: finite(accuracy),
-          targetSpeed: finite(targetSpeed),
-        },
-        result
-      );
-    },
-  };
+    : null;
 }
+export const gpsEngine = {
+  resetClock: () => send({ kind: 'gps', op: 'resetClock' }),
+  resetFilter: () => send({ kind: 'gps', op: 'resetFilter' }),
+  probe: (timestamp: number, nowMs: number) =>
+    send<boolean>({
+      kind: 'gps',
+      op: 'probe',
+      timestamp: finite(timestamp),
+      nowMs,
+    }),
+  begin(location: LocationObject, nowMs: number, maxAccuracy: number | null) {
+    const { accuracy } = location.coords;
+    return send<'accepted' | 'rejectedAsDuplicate' | 'rejectedByAccuracy'>({
+      kind: 'gps',
+      op: 'begin',
+      timestamp: finite(location.timestamp),
+      nowMs,
+      accuracy: finite(accuracy),
+      positiveInfinity: accuracy === Number.POSITIVE_INFINITY,
+      maxAccuracy,
+    });
+  },
+  finish(location: LocationObject, ios: boolean, etaRejected: boolean) {
+    const { latitude, longitude, accuracy } = location.coords;
+    return send<Extract<GpsResult, { outcome: LocationProcessingOutcome }>>({
+      kind: 'gps',
+      op: 'finish',
+      timestamp: finite(location.timestamp),
+      ios,
+      point: { latitude, longitude },
+      accuracy: finite(accuracy),
+      positiveInfinity: accuracy === Number.POSITIVE_INFINITY,
+      etaRejected,
+    });
+  },
+};
 
-let comparison: ReturnType<typeof createComparison> | undefined;
-export const gpsComparison = () => {
-  if (comparison === undefined) comparison = createComparison();
-  return comparison;
+export const gpsGeometry = {
+  nearest: memoizeLastCalls(
+    (
+      stations: Station[],
+      location: LocationObject | null,
+      current?: Station,
+      next?: Station
+    ) => {
+      if (route !== stations) {
+        const positions = new Map<Station, number>();
+        const stops = stations.map((station, i) => {
+          if (!positions.has(station)) positions.set(station, i);
+          return stop(station);
+        });
+        send({ kind: 'gps', op: 'route', stations: stops });
+        route = stations;
+        indices = positions;
+      }
+      const choice = send<{
+        id: number | null;
+        routeIndex: number | null;
+      } | null>({
+        kind: 'gps',
+        op: 'nearest',
+        position: { external: point(location?.coords) },
+        // Off-route candidates can share an ID. Give each a distinct slot.
+        current: preferred(current, stations.length),
+        next: preferred(next, stations.length + 1),
+      });
+      if (choice?.routeIndex == null) return undefined;
+      if (choice.routeIndex === stations.length) return current;
+      if (choice.routeIndex === stations.length + 1) return next;
+      return stations[choice.routeIndex];
+    },
+    4
+  ),
+  threshold: memoizeLastCalls(
+    (current?: Station, next?: Station) =>
+      send<Radii>({
+        kind: 'gps',
+        op: 'threshold',
+        current: point(current),
+        next: point(next),
+      }),
+    4
+  ),
+  effective: memoizeLastCalls(
+    (
+      arrivedThreshold: number,
+      approachingThreshold: number,
+      accuracy: number | null | undefined,
+      targetSpeed: number | null | undefined
+    ) =>
+      send<Radii>({
+        kind: 'gps',
+        op: 'effective',
+        base: { arrivedThreshold, approachingThreshold },
+        accuracy: finite(accuracy),
+        targetSpeed: finite(targetSpeed),
+      }),
+    4
+  ),
 };

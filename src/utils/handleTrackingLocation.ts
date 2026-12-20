@@ -1,6 +1,6 @@
 import type * as Location from 'expo-location';
 import { Platform } from 'react-native';
-import { gpsComparison } from '~/lib/gpsRust';
+import { gpsComparison, gpsEngine } from '~/lib/gpsRust';
 import { getMaxPermitAccuracy } from '~/lib/remoteConfig';
 import { store } from '~/store';
 import { shadowRecordingActiveAtom } from '~/store/atoms/imuShadow';
@@ -52,7 +52,8 @@ export const resetTrackingLocationDedup = () => {
   lastProcessedTimestampMs = 0;
   lastProcessedAtMs = null;
   lastLocationAgeAtDeliveryMs = 0;
-  if (__DEV__) gpsComparison()?.resetClock();
+  if (gpsEngine) gpsEngine.resetClock();
+  else gpsComparison()?.resetClock();
 };
 
 // 継続測位を最後に処理してからの経過時間(ms)。一度も処理していなければnull。
@@ -75,13 +76,14 @@ export const getTrackedLocationAgeMs = (): number | null => {
 // 時計が巻き戻った場合は共通入口と同じ条件で過去の基準を無効にする。
 export const isNewTrackingLocation = (timestamp: number): boolean => {
   const nowMs = Date.now();
+  if (gpsEngine) return gpsEngine.probe(timestamp, nowMs);
   const fresh =
     Number.isFinite(timestamp) &&
     timestamp >
       (lastProcessedTimestampMs > nowMs + CLOCK_ROLLBACK_TOLERANCE_MS
         ? 0
         : lastProcessedTimestampMs);
-  if (__DEV__) gpsComparison()?.probe(timestamp, nowMs, fresh);
+  gpsComparison()?.probe(timestamp, nowMs, fresh);
   return fresh;
 };
 
@@ -118,13 +120,18 @@ const compareDelivery = (
 // setLocationへ渡す。古い応答では位置の更新だけを省略し、呼出元の検索は続行する。
 export const setOneShotLocation = (location: Location.LocationObject): void => {
   const nowMs = Date.now();
-  if (!acceptLocationTimestamp(location.timestamp, nowMs)) {
+  if (
+    gpsEngine
+      ? gpsEngine.begin(location, nowMs, null) === 'rejectedAsDuplicate'
+      : !acceptLocationTimestamp(location.timestamp, nowMs)
+  ) {
     countLocationRejectedAsDuplicate();
-    if (__DEV__) compareDelivery(location, nowMs, null, 'rejectedAsDuplicate');
+    if (!gpsEngine)
+      compareDelivery(location, nowMs, null, 'rejectedAsDuplicate');
     return;
   }
   const outcome = setLocation(location);
-  if (__DEV__) compareDelivery(location, nowMs, null, outcome);
+  if (!gpsEngine) compareDelivery(location, nowMs, null, outcome);
 };
 
 // watchPositionAsync / startLocationUpdatesAsync 双方の継続測位の共通入口。
@@ -153,7 +160,7 @@ export const handleTrackingLocation = (
       nowMs
     );
     finish(outcome ?? 'unreported');
-    if (__DEV__)
+    if (!gpsEngine)
       compareDelivery(trackingLocation, nowMs, maxPermitAccuracy, outcome);
     return outcome;
   } catch (error) {
@@ -173,7 +180,12 @@ const processTrackingLocation = (
   // 下流の最寄り駅探索・到着判定・再レンダーも全て二重に走って電池を無駄に消費する。
   // また、クォータでスロットルされたTaskManagerのバッチが遅れて届いた場合、直接
   // コールバック済みの新しい測位より古い座標へ位置が引き戻されるのもここで防ぐ。
-  if (!acceptLocationTimestamp(location.timestamp, nowMs)) {
+  const eligibility = gpsEngine?.begin(location, nowMs, maxPermitAccuracy);
+  if (
+    gpsEngine
+      ? eligibility === 'rejectedAsDuplicate'
+      : !acceptLocationTimestamp(location.timestamp, nowMs)
+  ) {
     // 破棄した事実だけ数える。重複排除はlastProcessedAtMsを更新する前に抜けるので、
     // 経過時間からは「OSが呼んでいない」状態と区別が付かない(locationPipelineStats)。
     countLocationRejectedAsDuplicate();
@@ -200,7 +212,11 @@ const processTrackingLocation = (
   }
 
   const { accuracy } = location.coords;
-  if (accuracy != null && accuracy > maxPermitAccuracy) {
+  if (
+    gpsEngine
+      ? eligibility === 'rejectedByAccuracy'
+      : accuracy != null && accuracy > maxPermitAccuracy
+  ) {
     // ワープ対策として座標自体は破棄するが、棄却が起きたことは記録する。
     // 座標を捨てるとlocationAtomが前回値で凍結し精度悪化が下流から見えなくなるため、
     // この外れ値フラグを介して到着判定に「位置を信用できない」状態を伝える。

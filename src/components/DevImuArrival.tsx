@@ -971,9 +971,7 @@ export const DevImuArrival = () => {
       } else if (!leg.distanceM || ride.distanceInterrupted) {
         ride.distanceEstimator = null;
       }
-      const { ImuStopTrial: Trial } =
-        require('~/lib/imuStopTrial') as typeof import('~/lib/imuStopTrial');
-      ride.trial ??= rideTrial(new Trial());
+      ride.trial ??= rideTrial();
       ensureFieldSubscription();
       const previousSub = nativeSensor.current.motionSub;
       if (!previousSub) sensor.setUpdateInterval(100);
@@ -1032,7 +1030,7 @@ export const DevImuArrival = () => {
             !ride.awaitingHandoffSample &&
             (ride.phase !== 'running' || AppState.currentState === 'active')
           ) {
-            ride.trial = rideTrial(new Trial());
+            ride.trial = rideTrial();
             ride.phase = 'waiting';
             ride.comparisonStop = undefined;
             record('gap-reset', sample.timeMs);
