@@ -22,6 +22,10 @@ iOS と Android の開発版、Canary、本番版では、駅の確定に標準�
 上記以外の値を指定した場合は、従来どおり TypeScript 版を使います。
 Rust の呼び出しに失敗した場合は、最後に確定した乗車状態を引き継いで [TypeScript 版に切り戻します](#乗車中に切り戻す)。
 
+カナリア版では、[iOS のアーカイブ](../.github/workflows/build_ios_canary.yml)と
+[Android のビルド](../.github/workflows/build_android_canary.yml)で
+`EXPO_PUBLIC_RIDE_GUIDANCE=rust` を指定します。
+
 案内元や計測の設定を変更したら、Metro を起動し直すか、配布用のバンドルを再作成します。
 `EXPO_PUBLIC_RIDE_GUIDANCE` と `EXPO_PUBLIC_RIDE_PROFILE` の組み合わせごとに
 [Metro の変換結果](../metro.config.js)を分けます。
