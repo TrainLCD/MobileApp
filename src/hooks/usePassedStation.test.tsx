@@ -56,6 +56,7 @@ const setup = (
       longitude: 139.39607,
       accuracy: 7,
       altitude: null,
+      mslAltitude: null,
       altitudeAccuracy: null,
       heading: null,
       speed: 80,

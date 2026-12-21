@@ -94,6 +94,7 @@ const makeLocation = (timestamp: number): Location.LocationObject => ({
     longitude: 139.767125,
     accuracy: 30,
     altitude: 0,
+    mslAltitude: null,
     altitudeAccuracy: 0,
     heading: 0,
     speed: 0,

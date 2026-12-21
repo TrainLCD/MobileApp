@@ -30,7 +30,7 @@ export const LOCATION_TIME_INTERVAL = 10000;
 //   旧既定値10mへ戻す。10mであれば停車中もGPSの揺らぎで測位が届き続ける一方、25mでは
 //   揺らぎが閾値を超えず停車中の更新が止まりやすい。
 // iOSは背景でもこの距離制限を適用し、背景のJS配信は10秒でまとめる。
-// パッチ: patches/expo-location+58.0.16.patch
+// パッチ: patches/expo-location+59.0.3.patch
 export const LOCATION_DISTANCE_INTERVAL = Platform.OS === 'ios' ? 10 : 0;
 
 // 継続測位が途絶えたときに測位を自前で取りに行く補完測位(ハートビート)を要するか。

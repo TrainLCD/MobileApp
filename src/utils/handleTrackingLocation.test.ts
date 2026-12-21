@@ -50,6 +50,7 @@ const makeLocationAt = (
     longitude,
     accuracy,
     altitude: 0,
+    mslAltitude: null,
     altitudeAccuracy: 0,
     heading: 0,
     speed: 0,

@@ -83,6 +83,7 @@ function setup(
           speed,
           accuracy,
           altitude: null,
+          mslAltitude: null,
           altitudeAccuracy: null,
           heading: null,
         },

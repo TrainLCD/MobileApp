@@ -10,6 +10,7 @@ const buildLocation = (accuracy: number | null): Location.LocationObject => ({
     longitude: 139.0,
     accuracy,
     altitude: null,
+    mslAltitude: null,
     altitudeAccuracy: null,
     heading: null,
     speed: null,

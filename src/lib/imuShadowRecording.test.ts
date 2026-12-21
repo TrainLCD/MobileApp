@@ -165,6 +165,7 @@ test('requires recent accepted position evidence, not stale or corrected arrival
     longitude: 139,
     accuracy: 10,
     altitude: null,
+    mslAltitude: null,
     altitudeAccuracy: null,
     heading: null,
     speed: null,

@@ -41,6 +41,7 @@ const fix = (timestamp: number, latitude: number): LocationObject => ({
     longitude: 139,
     accuracy: 10,
     altitude: null,
+    mslAltitude: null,
     altitudeAccuracy: null,
     speed: null,
     heading: null,

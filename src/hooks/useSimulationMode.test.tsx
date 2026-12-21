@@ -141,6 +141,7 @@ const mockLocationObject = (lat: number, lon: number) => ({
     longitude: lon,
     accuracy: 0,
     altitude: null,
+    mslAltitude: null,
     altitudeAccuracy: null,
     speed: 0,
     heading: null,
@@ -462,6 +463,7 @@ describe('useSimulationMode', () => {
     const { rerender } = renderHook(useSimulationMode);
     act(() => jest.advanceTimersByTime(10000));
     const movingLocation = store.get(locationAtom);
+    expect(movingLocation?.coords.mslAltitude).toBeNull();
     state.station = stations[1];
     rerender({});
     expect(store.get(locationAtom)).toBe(movingLocation);

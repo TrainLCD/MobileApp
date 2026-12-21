@@ -20,7 +20,7 @@ import {
 
 // expo-locationのiOSタスクはoptions辞書をそのままネイティブへ渡す。
 // 保存済みの旧設定に関係なく、背景でも10mの距離制限を適用する。
-// 独自キーはpatches/expo-location+58.0.16.patchで解釈する。
+// 独自キーはpatches/expo-location+59.0.3.patchで解釈する。
 const IOS_TASK_OPTIONS_WITH_DISTANCE_FILTER: Location.LocationTaskOptions & {
   trainLCDBypassBackgroundDistanceFilter: boolean;
   trainLCDBackgroundHeartbeatInterval: number;

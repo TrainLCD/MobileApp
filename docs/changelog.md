@@ -6,6 +6,23 @@ CLAUDE.md「Security & Configuration Guardrails」に従い、依存更新後に
 
 新しいエントリを上に追加する。
 
+## 2026-12-21 — Expo SDK 59 へ移行
+
+- Expo を 59.0.5、React Native を 0.89.1 に更新しました。React は 19.3.0 を維持しました。
+- iOS 本体と両 App Clip では、起動時のバンドル指定を `bundleURL()` に統一しました。Android では `DefaultReactActivityDelegate` に Fabric のフラグを渡す処理を削除しました。
+- iOS の背景測位パッチとテストの参照先を `ExpoLocationObjC` に移しました。駅選択やシミュレーションで作成する位置情報には、平均海面からの高度を示す `mslAltitude` に `null` を設定します。
+- Android のモーション、磁気、気圧の背景取得を Expo Modules API 2.0 に移行しました。iOS のモーションと磁気の共有処理と、Android の音声読み上げ用パッチも SDK 59 に移植しました。
+- Android の `expo-quick-actions` では、Kotlin が `setIcon` の戻り値の型を推論できないため、パッチで型を明示しました。Web では SQLite のバイナリを配信できるよう、Metro のアセット対象に `.wasm` を追加しました。
+
+### 検証結果
+
+- Node.js 26.13.0 と npm 11.20.0 で `npm ci` を実行しました。全7件のパッチが適用され、Expo 関連の4件ではコンパイルやテストに使ったファイルと一致しました。
+- `npx expo install --check`、`npm run lint`、`npm run typecheck` は成功しました。`npm test -- --maxWorkers=3` は396スイートの5,381件がすべて成功しました。
+- `npx expo export` で iOS、Android、Web のバンドルを生成しました。Web の出力に SQLite の `.wasm` が含まれることを確認しました。
+- Android の `:app:compileDevDebugKotlin` は arm64-v8a で成功しました。`google-services.json` がないため、検証時に `:app:processDevDebugGoogleServices` を除外しました。APK の生成、iOS のネイティブビルド、実機での動作確認は行っていません。
+- `npx expo-doctor@latest` は19項目中18項目が成功しました。React Native Directory との照合で、`react-native-edge-to-edge` の保守状況と、ローカルモジュール `audio-focus`、`trainlcd-imu` の登録情報の欠落を指摘されました。
+- `npm ls --all` では更新前と同じく、`expo-quick-actions` が間接的に利用する `@expo/require-utils` の要求と TypeScript 6.0.3 の不一致が残っています。
+
 ## 2026-12-05 — App Clip の依存更新後の検証
 
 #7535 で更新した `react-native-app-clip` について、Node.js 24.22.2 で検証しました。
