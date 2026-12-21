@@ -64,6 +64,7 @@ it('南千住の中心を越えて停車し、発車後に三河島への接近�
           speed,
           accuracy: 20,
           altitude: null,
+          mslAltitude: null,
           altitudeAccuracy: null,
           heading: null,
         },

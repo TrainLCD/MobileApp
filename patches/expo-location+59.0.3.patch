@@ -1,42 +1,7 @@
-diff --git a/node_modules/expo-location/ios/LocationModule.swift b/node_modules/expo-location/ios/LocationModule.swift
-index c733522..a9c39a8 100644
---- a/node_modules/expo-location/ios/LocationModule.swift
-+++ b/node_modules/expo-location/ios/LocationModule.swift
-@@ -44,6 +44,15 @@ public final class LocationModule: Module {
-       EXPermissionsMethodsDelegate.register(requesters, withPermissionsManager: permissionsManager)
-     }
- 
-+    AsyncFunction("acceptTrainLCDMovingFix") { (token: String) in
-+      EXLocationTaskConsumer.acceptMovingFix(token)
-+    }.runOnQueue(.main)
-+
-+    // Snapshot only; never start a location request when copying diagnostics.
-+    AsyncFunction("getTrainLCDBackgroundDiagnosticsAsync") { () -> [String: Any] in
-+      return EXLocationTaskConsumer.trainLCDBackgroundDiagnostics()
-+    }.runOnQueue(.main)
-+
-     AsyncFunction("getProviderStatusAsync") {
-       return [
-         "locationServicesEnabled": CLLocationManager.locationServicesEnabled(),
-diff --git a/node_modules/expo-location/ios/TaskConsumers/EXLocationTaskConsumer.h b/node_modules/expo-location/ios/TaskConsumers/EXLocationTaskConsumer.h
-index 4d7ff94..1835c22 100644
---- a/node_modules/expo-location/ios/TaskConsumers/EXLocationTaskConsumer.h
-+++ b/node_modules/expo-location/ios/TaskConsumers/EXLocationTaskConsumer.h
-@@ -9,6 +9,10 @@ NS_ASSUME_NONNULL_BEGIN
- 
- @property (nonatomic, strong) id<EXTaskInterface> task;
- 
-++ (void)acceptMovingFix:(NSString *)token NS_SWIFT_NAME(acceptMovingFix(_:));
-+
-++ (NSDictionary<NSString *, id> *)trainLCDBackgroundDiagnostics NS_SWIFT_NAME(trainLCDBackgroundDiagnostics());
-+
- @end
- 
- NS_ASSUME_NONNULL_END
-diff --git a/node_modules/expo-location/ios/TaskConsumers/EXLocationTaskConsumer.m b/node_modules/expo-location/ios/TaskConsumers/EXLocationTaskConsumer.m
+diff --git a/node_modules/expo-location/ios/ExpoLocationObjC/EXLocationTaskConsumer.m b/node_modules/expo-location/ios/ExpoLocationObjC/EXLocationTaskConsumer.m
 index b7132b8..46908c6 100644
---- a/node_modules/expo-location/ios/TaskConsumers/EXLocationTaskConsumer.m
-+++ b/node_modules/expo-location/ios/TaskConsumers/EXLocationTaskConsumer.m
+--- a/node_modules/expo-location/ios/ExpoLocationObjC/EXLocationTaskConsumer.m
++++ b/node_modules/expo-location/ios/ExpoLocationObjC/EXLocationTaskConsumer.m
 @@ -2,34 +2,189 @@
  
  #import <CoreLocation/CLLocationManager.h>
@@ -713,11 +678,11 @@ index b7132b8..46908c6 100644
    }
  }
  
-diff --git a/node_modules/expo-location/ios/TaskConsumers/EXTrainLCDLocationPolicy.h b/node_modules/expo-location/ios/TaskConsumers/EXTrainLCDLocationPolicy.h
+diff --git a/node_modules/expo-location/ios/ExpoLocationObjC/EXTrainLCDLocationPolicy.h b/node_modules/expo-location/ios/ExpoLocationObjC/EXTrainLCDLocationPolicy.h
 new file mode 100644
 index 0000000..d6ea43f
 --- /dev/null
-+++ b/node_modules/expo-location/ios/TaskConsumers/EXTrainLCDLocationPolicy.h
++++ b/node_modules/expo-location/ios/ExpoLocationObjC/EXTrainLCDLocationPolicy.h
 @@ -0,0 +1,101 @@
 +// TrainLCD: keep the configured foreground and power-saving distance filters.
 +#ifndef EX_TRAINLCD_LOCATION_POLICY_H
@@ -820,3 +785,38 @@ index 0000000..d6ea43f
 +}
 +
 +#endif
+diff --git a/node_modules/expo-location/ios/ExpoLocationObjC/include/ExpoLocation/EXLocationTaskConsumer.h b/node_modules/expo-location/ios/ExpoLocationObjC/include/ExpoLocation/EXLocationTaskConsumer.h
+index 4d7ff94..1835c22 100644
+--- a/node_modules/expo-location/ios/ExpoLocationObjC/include/ExpoLocation/EXLocationTaskConsumer.h
++++ b/node_modules/expo-location/ios/ExpoLocationObjC/include/ExpoLocation/EXLocationTaskConsumer.h
+@@ -9,6 +9,10 @@ NS_ASSUME_NONNULL_BEGIN
+ 
+ @property (nonatomic, strong) id<EXTaskInterface> task;
+ 
+++ (void)acceptMovingFix:(NSString *)token NS_SWIFT_NAME(acceptMovingFix(_:));
++
+++ (NSDictionary<NSString *, id> *)trainLCDBackgroundDiagnostics NS_SWIFT_NAME(trainLCDBackgroundDiagnostics());
++
+ @end
+ 
+ NS_ASSUME_NONNULL_END
+diff --git a/node_modules/expo-location/ios/LocationModule.swift b/node_modules/expo-location/ios/LocationModule.swift
+index 44cdc2a..4bb6407 100644
+--- a/node_modules/expo-location/ios/LocationModule.swift
++++ b/node_modules/expo-location/ios/LocationModule.swift
+@@ -41,6 +41,15 @@ public final class LocationModule: Module {
+       MotionActivityRegistry.warnOnceIfCompanionIsMissing()
+     }
+ 
++    AsyncFunction("acceptTrainLCDMovingFix") { (token: String) in
++      EXLocationTaskConsumer.acceptMovingFix(token)
++    }.runOnQueue(.main)
++
++    // Snapshot only; never start a location request when copying diagnostics.
++    AsyncFunction("getTrainLCDBackgroundDiagnosticsAsync") { () -> [String: Any] in
++      return EXLocationTaskConsumer.trainLCDBackgroundDiagnostics()
++    }.runOnQueue(.main)
++
+     AsyncFunction("getProviderStatusAsync") {
+       return [
+         "locationServicesEnabled": CLLocationManager.locationServicesEnabled(),

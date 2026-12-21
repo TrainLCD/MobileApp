@@ -29,6 +29,7 @@ const fix = (meters: number, timestamp: number, accuracy = 2000) =>
       speed: -1,
       heading: null,
       altitude: null,
+      mslAltitude: null,
       altitudeAccuracy: null,
     },
   }) as Location.LocationObject;

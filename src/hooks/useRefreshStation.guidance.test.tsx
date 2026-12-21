@@ -124,6 +124,7 @@ function setup(transportType = TransportType.Rail, count: 2 | 3 = 3) {
           accuracy: 8,
           speed,
           altitude: null,
+          mslAltitude: null,
           altitudeAccuracy: null,
           heading: null,
         },

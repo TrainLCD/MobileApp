@@ -77,6 +77,7 @@ const BASE_LOCATION = {
     longitude: 139.0,
     accuracy: 30,
     altitude: null,
+    mslAltitude: null,
     altitudeAccuracy: null,
     speed: null,
     heading: null,

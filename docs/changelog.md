@@ -6,6 +6,38 @@ CLAUDE.md「Security & Configuration Guardrails」に従い、依存更新後に
 
 新しいエントリを上に追加する。
 
+## 2026-12-22 — React Native 0.89.1 での Android ネイティブビルドを修正
+
+- Firebase App と Analytics（26.4.0）、React Native Maps（1.29.11）に同梱された JNI コードでは、非推奨の `invokeJavaMethod` を呼び出すため、C++ のコンパイルが失敗していました。
+- React Native 側でメソッドをキャッシュするため、`patch-package` で呼び出し側のキャッシュ変数と引数を削除しました。`-Werror` は維持しています。依存更新時に同梱コードが新しい呼び出し形式に移行したら、対応するパッチを削除できます。
+- `npm ci` 後の呼び出し形式を検査する回帰テストを追加しました。`npm run lint` と `npm run typecheck` は成功しました。`npm test -- --maxWorkers=3` は全5,387件が成功し、終了時にワーカーの強制終了に関する警告が出ました。
+- arm64-v8a で `:app:mergeDevReleaseNativeLibs` と `:app:mergeProdReleaseNativeLibs` が成功しました。配布用 AAB の生成は実施していません。`:app:assembleLocalDebug` で作成した APK を SC-54D にインストールし、起動を確認しました。
+
+## 2026-12-22 — Expo SDK 59 での全画面表示と Expo Doctor の検証
+
+- 保守が終了した `react-native-edge-to-edge` を削除しました。Android では `loadReactNative(this)` で既存の `edgeToEdgeEnabled=true` を反映し、React Native の `StatusBar` と `expo-navigation-bar` の `NavigationBar` で両方のバーを非表示にします。
+- iOS では引き続きルートのネイティブスタックでステータスバーを制御します。Android の非表示と自動配色の指定、iOS と Web では表示を上書きしないことをテストに追加しました。
+- アプリ内で管理する `modules/audio-focus` と `modules/trainlcd-imu` を React Native Directory の照合対象から外しました。ほかのパッケージに対する未登録の警告は有効です。
+- `npx expo-doctor@latest` は19項目すべて成功しました。`npm ci`、`npx expo install --check`、`npm run lint`、`npm run typecheck` も成功しました。`npm test -- --maxWorkers=3` では397スイートの5,384件がすべて成功しました。
+- iOS、Android、Web のバンドルを生成しました。Android の `:app:compileDevDebugKotlin` は arm64-v8a で成功しました。`google-services.json` がないため、検証時は `:app:processDevDebugGoogleServices` を除外しました。実機での表示は確認していません。
+
+## 2026-12-21 — Expo SDK 59 へ移行
+
+- Expo を 59.0.5、React Native を 0.89.1 に更新しました。React は 19.3.0 を維持しました。
+- iOS 本体と両 App Clip では、起動時のバンドル指定を `bundleURL()` に統一しました。Android では `DefaultReactActivityDelegate` に Fabric のフラグを渡す処理を削除しました。
+- iOS の背景測位パッチとテストの参照先を `ExpoLocationObjC` に移しました。駅選択やシミュレーションで作成する位置情報には、平均海面からの高度を示す `mslAltitude` に `null` を設定します。
+- Android のモーション、磁気、気圧の背景取得を Expo Modules API 2.0 に移行しました。iOS のモーションと磁気の共有処理と、Android の音声読み上げ用パッチも SDK 59 に移植しました。
+- Android の `expo-quick-actions` では、Kotlin が `setIcon` の戻り値の型を推論できないため、パッチで型を明示しました。Web では SQLite のバイナリを配信できるよう、Metro のアセット対象に `.wasm` を追加しました。
+
+### 検証結果
+
+- Node.js 26.13.0 と npm 11.20.0 で `npm ci` を実行しました。全7件のパッチが適用され、Expo 関連の4件ではコンパイルやテストに使ったファイルと一致しました。
+- `npx expo install --check`、`npm run lint`、`npm run typecheck` は成功しました。`npm test -- --maxWorkers=3` は396スイートの5,381件がすべて成功しました。
+- `npx expo export` で iOS、Android、Web のバンドルを生成しました。Web の出力に SQLite の `.wasm` が含まれることを確認しました。
+- Android の `:app:compileDevDebugKotlin` は arm64-v8a で成功しました。`google-services.json` がないため、検証時に `:app:processDevDebugGoogleServices` を除外しました。APK の生成、iOS のネイティブビルド、実機での動作確認は行っていません。
+- `npx expo-doctor@latest` は19項目中18項目が成功しました。React Native Directory との照合で、`react-native-edge-to-edge` の保守状況と、ローカルモジュール `audio-focus`、`trainlcd-imu` の登録情報の欠落を指摘されました。
+- `npm ls --all` では更新前と同じく、`expo-quick-actions` が間接的に利用する `@expo/require-utils` の要求と TypeScript 6.0.3 の不一致が残っています。
+
 ## 2026-12-05 — App Clip の依存更新後の検証
 
 #7535 で更新した `react-native-app-clip` について、Node.js 24.22.2 で検証しました。

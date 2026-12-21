@@ -58,6 +58,7 @@ it('有効化後の測位だけで警告し、設定・経路・オートモー�
         speed: 15,
         accuracy: 10,
         altitude: null,
+        mslAltitude: null,
         altitudeAccuracy: null,
         heading: null,
       },

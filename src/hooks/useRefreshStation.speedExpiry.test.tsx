@@ -94,6 +94,7 @@ function setup(store = createStore()) {
           accuracy: 8,
           speed,
           altitude: null,
+          mslAltitude: null,
           altitudeAccuracy: null,
           heading: null,
         },
@@ -182,6 +183,7 @@ it.each([
       accuracy: 8,
       speed: 3,
       altitude: null,
+      mslAltitude: null,
       altitudeAccuracy: null,
       heading: null,
     };

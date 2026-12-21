@@ -1,17 +1,18 @@
 diff --git a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorProxy.kt b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorProxy.kt
-index 4bface74e..bb7866ecf 100644
+index 5e20717..5cc9172 100644
 --- a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorProxy.kt
 +++ b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorProxy.kt
-@@ -6,6 +6,7 @@ import android.hardware.SensorEvent
+@@ -5,6 +5,8 @@ import android.hardware.Sensor
+ import android.hardware.SensorEvent
  import android.hardware.SensorEventListener2
  import android.hardware.SensorManager
- import android.os.Bundle
 +import android.os.PowerManager
- import expo.modules.kotlin.AppContext
- import expo.modules.kotlin.exception.Exceptions
- import expo.modules.kotlin.modules.Module
-@@ -27,8 +28,38 @@ class SensorProxy(
-   }
++import com.facebook.react.common.LifecycleState
+ import com.facebook.react.bridge.LifecycleEventListener
+ import io.github.expo.modules.v2.Module
+ import io.github.expo.modules.v2.react.androidContext
+@@ -29,8 +31,38 @@ class SensorProxy(
+     }
  
    private var isObserving = false
 +  @Volatile private var inBackground = false
@@ -36,7 +37,7 @@ index 4bface74e..bb7866ecf 100644
 +    }
 +    val needWakeLock = registered && inBackground
 +    if (needWakeLock && (wakeLock == null || wakeLock?.isHeld != true)) {
-+      val power = appContextHolder.get()?.reactContext?.getSystemService(Context.POWER_SERVICE) as? PowerManager
++      val power = contextProvider().getSystemService(Context.POWER_SERVICE) as? PowerManager
 +      wakeLock = power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TrainLCD:RideSensor:$sensorType")?.apply { acquire() }
 +    } else if (!needWakeLock) {
 +      if (wakeLock?.isHeld == true) wakeLock?.release()
@@ -49,7 +50,7 @@ index 4bface74e..bb7866ecf 100644
      onNewEvent(event)
    }
  
-@@ -40,35 +71,35 @@ class SensorProxy(
+@@ -42,35 +74,36 @@ class SensorProxy(
      sensorKernelServiceSubscription.updateInterval = updateInterval.toLong()
    }
  
@@ -59,7 +60,8 @@ index 4bface74e..bb7866ecf 100644
 +    updateRegistration()
 +  }
 +
-+  fun startObserving() = synchronized(this) {
++  fun startObserving(background: Boolean) = synchronized(this) {
++    inBackground = background
      isObserving = true
 -    sensorKernelServiceSubscription.startObserving()
 +    updateRegistration()
@@ -75,49 +77,47 @@ index 4bface74e..bb7866ecf 100644
 +    updateRegistration()
    }
  
--  fun onHostResume() {
+-  override fun onHostResume() {
 -    if (isObserving) {
 -      sensorKernelServiceSubscription.startObserving()
 -    }
-+  fun onHostResume() = synchronized(this) {
++  override fun onHostResume() = synchronized(this) {
 +    inBackground = false
 +    updateRegistration()
    }
  
--  fun onHostPause() {
+-  override fun onHostPause() {
 -    if (isObserving) {
 -      sensorKernelServiceSubscription.stopObserving()
 -    }
-+  fun onHostPause() = synchronized(this) {
++  override fun onHostPause() = synchronized(this) {
 +    inBackground = true
 +    updateRegistration()
    }
  
--  fun onHostDestroy() {
+-  override fun onHostDestroy() {
 -    if (isObserving) {
 -      sensorKernelServiceSubscription.stopObserving()
 -      isObserving = false
 -    }
-+  fun onHostDestroy() = synchronized(this) {
++  override fun onHostDestroy() = synchronized(this) {
 +    isObserving = false
 +    allowBackground = false
 +    updateRegistration()
    }
  }
  
-@@ -82,6 +113,10 @@ internal fun ModuleDefinitionBuilder.UseSensorProxy(
- ) {
-   Events(eventName)
+@@ -83,7 +116,7 @@ internal fun Module.createSensorProxy(sensorType: Int, onNewEvent: OnNewEvent):
+  */
+ internal fun Module.startObserving(sensorProxy: SensorProxy) {
+   reactContext.addLifecycleEventListener(sensorProxy)
+-  sensorProxy.startObserving()
++  sensorProxy.startObserving(reactContext.lifecycleState != LifecycleState.RESUMED)
+ }
  
-+  Function("setRideBackgroundEnabled") { enabled: Boolean ->
-+    sensorProxyGetter().setRideBackgroundEnabled(enabled)
-+  }
-+
-   OnStartObserving {
-     listenerDecorator?.invoke()
-     sensorProxyGetter().startObserving()
+ internal fun Module.stopObserving(sensorProxy: SensorProxy) {
 diff --git a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorSubscription.kt b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorSubscription.kt
-index 999fcaeee..be2e7a174 100644
+index 17b48ed..6bfd481 100644
 --- a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorSubscription.kt
 +++ b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorSubscription.kt
 @@ -26,6 +26,7 @@ class SensorSubscription(
@@ -154,22 +154,43 @@ index 999fcaeee..be2e7a174 100644
    }
  
    private fun hasHighSamplingRateSensorsPermission(): Boolean {
+diff --git a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/BarometerModule.kt b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/BarometerModule.kt
+index 1ba7b9e..b2a75c0 100644
+--- a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/BarometerModule.kt
++++ b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/BarometerModule.kt
+@@ -39,6 +39,11 @@ class BarometerModule : Module() {
+     stopObserving(sensorProxy)
+   }
+ 
++  @JS
++  fun setRideBackgroundEnabled(enabled: Boolean) {
++    sensorProxy.setRideBackgroundEnabled(enabled)
++  }
++
+   @JS
+   fun setUpdateInterval(updateInterval: Int): Promise<Unit> {
+     sensorProxy.setUpdateInterval(updateInterval)
 diff --git a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt
-index 033d0766a..129a34880 100644
+index 60d59e0..eafb175 100644
 --- a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt
 +++ b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt
-@@ -6,6 +6,9 @@ import android.hardware.SensorEvent
+@@ -6,10 +6,14 @@ import android.hardware.SensorEvent
  import android.hardware.SensorEventListener2
  import android.hardware.SensorManager
  import android.os.Build
 +import android.os.Handler
 +import android.os.Looper
 +import android.os.PowerManager
- import android.os.Bundle
- import android.view.Choreographer
+ import android.util.Log
  import android.view.Surface
-@@ -55,6 +58,73 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
-   private val dispatchEventRunnable = DispatchEventRunnable(WeakReference(this))
+ import android.view.WindowManager
+ import com.facebook.react.bridge.LifecycleEventListener
++import com.facebook.react.common.LifecycleState
+ import expo.modules.sensors.DefaultUpdateInterval
+ import expo.modules.sensors.DeviceMotionEvent
+ import expo.modules.sensors.PermissionResponse
+@@ -77,6 +81,80 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+   private val dataChanged = Channel<Unit>(Channel.CONFLATED)
  
    private var isObserving = false
 +  @Volatile private var inBackground = false
@@ -223,11 +244,18 @@ index 033d0766a..129a34880 100644
 +      allRegistered = false
 +      subscriptions.forEach { it.stopObserving() }
 +    }
++    // The SDK dispatcher is for foreground samples. During a ride only linear
++    // acceleration events drive delivery while the screen is off.
++    if (registered && !inBackground) {
++      if (dispatchJob?.isActive != true) startDispatching()
++    } else {
++      stopDispatching()
++    }
 +    if (registered && inBackground && allowBackground) {
 +      wakeLockHandler.removeCallbacks(releaseGraceWakeLockRunnable)
 +      wakeLockGracePending = false
 +      if (wakeLock == null || wakeLock?.isHeld != true) {
-+        val power = appContext.reactContext?.getSystemService(Context.POWER_SERVICE) as? PowerManager
++        val power = androidContextOrNull?.getSystemService(Context.POWER_SERVICE) as? PowerManager
 +        wakeLock = power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TrainLCD:RideMotion")?.apply { acquire() }
 +      }
 +    } else if (!registered && inBackground && allowBackground && wakeLock?.isHeld == true) {
@@ -240,123 +268,128 @@ index 033d0766a..129a34880 100644
 +    }
 +  }
  
-   private val subscriptions: List<SensorSubscription> by lazy {
-     val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
-@@ -106,35 +176,50 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
-       }
-     }
+   private val dispatchScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+   private var dispatchJob: Job? = null
+@@ -125,28 +203,29 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+     return Promise.resolve(result)
+   }
  
-+    Function("setRideBackgroundEnabled") { enabled: Boolean ->
-+      synchronized(this@DeviceMotionModule) {
-+        allowBackground = enabled
-+        updateRegistration()
-+      }
-+    }
++  @JS
++  fun setRideBackgroundEnabled(enabled: Boolean) = synchronized(this) {
++    allowBackground = enabled
++    updateRegistration()
++  }
 +
-     OnDestroy {
--      if (isObserving) {
--        subscriptions.forEach { it.stopObserving() }
-+      synchronized(this@DeviceMotionModule) {
-+        isObserving = false
-+        allowBackground = false
-+        updateRegistration()
-       }
-+      currentFrameCallback.stop()
-     }
+   override fun onDestroy() {
+-    dispatchScope.cancel()
+     reactContextOrNull?.removeLifecycleEventListener(this)
+-    if (isObserving) {
+-      subscriptions.forEach { it.stopObserving() }
+-    }
++    onHostDestroy()
++    dispatchScope.cancel()
+   }
  
-     OnStartObserving {
+-  private fun startObservingSensors() {
++  private fun startObservingSensors() = synchronized(this) {
+     reactContext.addLifecycleEventListener(this)
+-    subscriptions.forEach { it.startObserving() }
+-    startDispatching()
++    inBackground = reactContext.lifecycleState != LifecycleState.RESUMED
+     isObserving = true
++    updateRegistration()
+   }
+ 
+-  private fun stopObservingSensors() {
++  private fun stopObservingSensors() = synchronized(this) {
+     reactContextOrNull?.removeLifecycleEventListener(this)
+-    if (isObserving) {
+-      subscriptions.forEach { it.stopObserving() }
+-    }
+-    stopDispatching()
+     isObserving = false
++    updateRegistration()
+     acceleration = null
+     accelerometer = null
+     rotation = null
+@@ -154,25 +233,20 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+     gravityVector = null
+   }
+ 
+-  override fun onHostResume() {
+-    if (isObserving) {
 -      subscriptions.forEach { it.startObserving() }
--      isObserving = true
-+      synchronized(this@DeviceMotionModule) {
-+        isObserving = true
-+        updateRegistration()
-+      }
-     }
+-      startDispatching()
+-    }
++  override fun onHostResume() = synchronized(this) {
++    inBackground = false
++    updateRegistration()
+   }
  
-     OnActivityEntersForeground {
--      if (isObserving) {
--        subscriptions.forEach { it.startObserving() }
-+      synchronized(this@DeviceMotionModule) {
-+        inBackground = false
-+        updateRegistration()
-       }
-     }
+-  override fun onHostPause() {
+-    if (isObserving) {
+-      subscriptions.forEach { it.stopObserving() }
+-      stopDispatching()
+-    }
++  override fun onHostPause() = synchronized(this) {
++    inBackground = true
++    updateRegistration()
+   }
  
-     OnActivityEntersBackground {
--      if (isObserving) {
--        subscriptions.forEach { it.stopObserving() }
-+      synchronized(this@DeviceMotionModule) {
-+        inBackground = true
-+        updateRegistration()
-       }
-+      currentFrameCallback.stop()
-     }
+-  override fun onHostDestroy() {
+-    if (isObserving) {
+-      subscriptions.forEach { it.stopObserving() }
+-      stopDispatching()
+-    }
++  override fun onHostDestroy() = synchronized(this) {
++    isObserving = false
++    allowBackground = false
++    updateRegistration()
+   }
  
-     OnStopObserving {
--      if (isObserving) {
--        subscriptions.forEach { it.stopObserving() }
-+      synchronized(this@DeviceMotionModule) {
-+        isObserving = false
-+        updateRegistration()
-       }
-       currentFrameCallback.stop()
--      isObserving = false
-       accelerationEvent = null
-       accelerationIncludingGravityEvent = null
-       rotationEvent = null
-@@ -163,7 +248,18 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
-       Sensor.TYPE_ROTATION_VECTOR -> rotationEvent = sensorEvent
-       Sensor.TYPE_GRAVITY -> gravityEvent = sensorEvent
-     }
--    currentFrameCallback.maybePostFromNonUI()
+   @Synchronized
+@@ -201,6 +275,7 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+   }
+ 
+   override fun onSensorChanged(sensorEvent: SensorEvent) {
 +    if (!registered) return
-+    if (inBackground) {
-+      // Screen-off delivery cannot use Choreographer's display frames.
-+      if (sensor.type == Sensor.TYPE_LINEAR_ACCELERATION &&
-+        sensorEvent.timestamp - lastBackgroundSampleNs >= updateInterval * 1_000_000.0
-+      ) {
-+        lastBackgroundSampleNs = sensorEvent.timestamp
-+        sendEvent("deviceMotionDidUpdate", eventsToMap())
-+      }
-+    } else {
-+      currentFrameCallback.maybePostFromNonUI()
+     when (sensorEvent.sensor.type) {
+       Sensor.TYPE_GYROSCOPE -> rotationRate = sensorEvent.toRotationRateEvent()
+       Sensor.TYPE_ACCELEROMETER -> accelerometer = sensorEvent.toThreeAxisSensorEvent()
+@@ -212,7 +287,14 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+         return
+       }
+     }
+-    dataChanged.trySend(Unit)
++    if (!inBackground) {
++      dataChanged.trySend(Unit)
++    } else if (sensorEvent.sensor.type == Sensor.TYPE_LINEAR_ACCELERATION &&
++      sensorEvent.timestamp - lastBackgroundSampleNs >= updateInterval.inWholeNanoseconds
++    ) {
++      lastBackgroundSampleNs = sensorEvent.timestamp
++      onUpdate(createEvent())
 +    }
    }
  
    override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) = Unit
-@@ -210,7 +306,7 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
-     }
+diff --git a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/MagnetometerModule.kt b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/MagnetometerModule.kt
+index de80bbc..db4621b 100644
+--- a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/MagnetometerModule.kt
++++ b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/MagnetometerModule.kt
+@@ -32,6 +32,11 @@ class MagnetometerModule : Module() {
+     stopObserving(sensorProxy)
+   }
  
-     fun maybePostFromNonUI() {
--      if (mIsPosted) {
-+      if (mIsPosted && !mShouldStop) {
-         return
-       }
-       uiManager.runOnUiQueueThread { maybePost() }
-@@ -261,14 +357,16 @@ class DeviceMotionModule : Module(), SensorEventListener2 {
-       )
-     }
-     rotationEvent?.let { rotation ->
--      SensorManager.getRotationMatrixFromVector(rotationMatrix, rotation.values)
--      SensorManager.getOrientation(rotationMatrix, rotationResult)
-+      val matrix = FloatArray(9)
-+      val result = FloatArray(3)
-+      SensorManager.getRotationMatrixFromVector(matrix, rotation.values)
-+      SensorManager.getOrientation(matrix, result)
-       map.putBundle(
-         "rotation",
-         Bundle().apply {
--          putDouble("alpha", (-rotationResult[0]).toDouble())
--          putDouble("beta", (-rotationResult[1]).toDouble())
--          putDouble("gamma", rotationResult[2].toDouble())
-+          putDouble("alpha", (-result[0]).toDouble())
-+          putDouble("beta", (-result[1]).toDouble())
-+          putDouble("gamma", result[2].toDouble())
-           putDouble("timestamp", rotation.timestamp / 1_000_000_000.0)
-         }
-       )
++  @JS
++  fun setRideBackgroundEnabled(enabled: Boolean) {
++    sensorProxy.setRideBackgroundEnabled(enabled)
++  }
++
+   @JS
+   fun setUpdateInterval(updateInterval: Int): Promise<Unit> {
+     sensorProxy.setUpdateInterval(updateInterval)
 diff --git a/node_modules/expo-sensors/ios/DeviceMotionModule.swift b/node_modules/expo-sensors/ios/DeviceMotionModule.swift
-index 55752dd19..c7f884d0f 100644
+index 55752dd..c7f884d 100644
 --- a/node_modules/expo-sensors/ios/DeviceMotionModule.swift
 +++ b/node_modules/expo-sensors/ios/DeviceMotionModule.swift
 @@ -9,8 +9,7 @@ private let GRAVITY = 9.80665
@@ -423,7 +456,7 @@ index 55752dd19..c7f884d0f 100644
      }
    }
 diff --git a/node_modules/expo-sensors/ios/MagnetometerModule.swift b/node_modules/expo-sensors/ios/MagnetometerModule.swift
-index 49351b777..8fd23cc64 100644
+index 49351b7..8fd23cc 100644
 --- a/node_modules/expo-sensors/ios/MagnetometerModule.swift
 +++ b/node_modules/expo-sensors/ios/MagnetometerModule.swift
 @@ -6,8 +6,7 @@ import ExpoModulesCore
@@ -483,7 +516,7 @@ index 49351b777..8fd23cc64 100644
    }
  }
 diff --git a/node_modules/expo-sensors/ios/SensorsUtils.swift b/node_modules/expo-sensors/ios/SensorsUtils.swift
-index f48273382..dfabab60c 100644
+index f482733..dfabab6 100644
 --- a/node_modules/expo-sensors/ios/SensorsUtils.swift
 +++ b/node_modules/expo-sensors/ios/SensorsUtils.swift
 @@ -28,3 +28,87 @@ internal func getDeviceOrientationRotation() -> Int {

@@ -17,6 +17,7 @@ const makeLocation = (
     longitude,
     accuracy,
     altitude: null,
+    mslAltitude: null,
     altitudeAccuracy: null,
     heading: null,
     speed: 12.5,

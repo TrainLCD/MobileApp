@@ -110,6 +110,7 @@ export const setupTelemetrySenderMocks = (): jest.Mock => {
       accuracy: 5,
       speed: 10,
       altitude: null,
+      mslAltitude: null,
       altitudeAccuracy: null,
       heading: null,
     },
