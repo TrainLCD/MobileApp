@@ -83,7 +83,7 @@ const mergeJunctionSegments = (
 
 // locationAtom は書くたびに新しいオブジェクトへ置き換わり、座標を購読する走行画面の
 // フックが一斉に再評価される。終点での停車や経路の取得待ちの間は毎ティック同じ座標・
-// speed=0 を書くことになるため、座標・速度・方位・精度が前回と同じなら書かない。
+// speed=0 を書くことになるため、緯度・経度・海抜高度・速度・方位・精度が前回と同じなら書かない。
 // 実機の iOS も停車中は変位ゲート(distanceInterval)で測位が届かないので、それに揃う。
 const setSimulatedLocation = (next: Location.LocationObject): void => {
   const prev = store.get(locationAtom)?.coords;
@@ -92,6 +92,7 @@ const setSimulatedLocation = (next: Location.LocationObject): void => {
     prev &&
     prev.latitude === coords.latitude &&
     prev.longitude === coords.longitude &&
+    prev.mslAltitude === coords.mslAltitude &&
     prev.speed === coords.speed &&
     prev.heading === coords.heading &&
     prev.accuracy === coords.accuracy

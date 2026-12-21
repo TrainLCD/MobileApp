@@ -545,6 +545,35 @@ describe('useSimulationMode', () => {
   });
 
   describe('開始駅の決定（resolveStartIndex）', () => {
+    it.each([0, null])(
+      '開始駅と同じ位置では海抜高度が未取得になるときだけ書き込む（変更前 %s）',
+      (mslAltitude) => {
+        const station = mockStation(1, 1, 35.681, 139.767);
+        setupAtomMocks(
+          { station, stations: [station], selectedDirection: 'INBOUND' },
+          { autoModeEnabled: true }
+        );
+        const location = mockLocationObject(35.681, 139.767);
+        seedStore(locationAtom, {
+          ...location,
+          coords: {
+            ...location.coords,
+            accuracy: null,
+            speed: null,
+            mslAltitude,
+          },
+        });
+
+        renderHook(useSimulationMode);
+
+        expect(store.get(locationAtom)?.coords.mslAltitude).toBeNull();
+        const writes = (store.set as jest.Mock).mock.calls.filter(
+          ([atom]) => atom === locationAtom
+        );
+        expect(writes).toHaveLength(mslAltitude === null ? 0 : 1);
+      }
+    );
+
     it('currentStationが対象路線に含まれる場合、その駅から開始する', () => {
       const stations = [
         mockStation(1, 1, 35.681, 139.767),
