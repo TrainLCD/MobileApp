@@ -6,6 +6,14 @@ CLAUDE.md「Security & Configuration Guardrails」に従い、依存更新後に
 
 新しいエントリを上に追加する。
 
+## 2026-12-22 — Expo SDK 59 での全画面表示と Expo Doctor の検証
+
+- 保守が終了した `react-native-edge-to-edge` を削除しました。Android では `loadReactNative(this)` で既存の `edgeToEdgeEnabled=true` を反映し、React Native の `StatusBar` と `expo-navigation-bar` の `NavigationBar` で両方のバーを非表示にします。
+- iOS では引き続きルートのネイティブスタックでステータスバーを制御します。Android の非表示と自動配色の指定、iOS と Web では表示を上書きしないことをテストに追加しました。
+- アプリ内で管理する `modules/audio-focus` と `modules/trainlcd-imu` を React Native Directory の照合対象から外しました。ほかのパッケージに対する未登録の警告は有効です。
+- `npx expo-doctor@latest` は19項目すべて成功しました。`npm ci`、`npx expo install --check`、`npm run lint`、`npm run typecheck` も成功しました。`npm test -- --maxWorkers=3` では397スイートの5,384件がすべて成功しました。
+- iOS、Android、Web のバンドルを生成しました。Android の `:app:compileDevDebugKotlin` は arm64-v8a で成功しました。`google-services.json` がないため、検証時は `:app:processDevDebugGoogleServices` を除外しました。実機での表示は確認していません。
+
 ## 2026-12-21 — Expo SDK 59 へ移行
 
 - Expo を 59.0.5、React Native を 0.89.1 に更新しました。React は 19.3.0 を維持しました。

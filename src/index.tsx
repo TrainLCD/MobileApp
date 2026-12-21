@@ -14,8 +14,8 @@ import { Provider, useAtomValue } from 'jotai';
 import React, { useEffect, useMemo, useState } from 'react';
 // biome-ignore lint/style/noRestrictedImports: Configure native Text defaults globally, including third-party components; Typography cannot configure those defaults.
 import { Platform, Text } from 'react-native';
-import { SystemBars } from 'react-native-edge-to-edge';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import AndroidSystemBars from './components/AndroidSystemBars';
 import CommonDialogPresenter from './components/CommonDialogPresenter';
 import CustomErrorBoundary from './components/CustomErrorBoundary';
 import { FxImuSettingsTelemetry } from './components/FxImuSettingsTelemetry';
@@ -118,7 +118,7 @@ const AppContent: React.FC = () => {
 
   return (
     <>
-      {Platform.OS !== 'ios' && <SystemBars hidden style="auto" />}
+      <AndroidSystemBars />
 
       <Stack.Navigator screenOptions={screenOptions}>
         {!permStatus?.granted ? (
