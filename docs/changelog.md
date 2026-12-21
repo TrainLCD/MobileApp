@@ -6,6 +6,13 @@ CLAUDE.md「Security & Configuration Guardrails」に従い、依存更新後に
 
 新しいエントリを上に追加する。
 
+## 2026-12-22 — React Native 0.89.1 での Android ネイティブビルドを修正
+
+- Firebase App と Analytics（26.4.0）、React Native Maps（1.29.11）に同梱された JNI コードでは、非推奨の `invokeJavaMethod` を呼び出すため、C++ のコンパイルが失敗していました。
+- React Native 側でメソッドをキャッシュするため、`patch-package` で呼び出し側のキャッシュ変数と引数を削除しました。`-Werror` は維持しています。依存更新時に同梱コードが新しい呼び出し形式に移行したら、対応するパッチを削除できます。
+- `npm ci` 後の呼び出し形式を検査する回帰テストを追加しました。`npm run lint` と `npm run typecheck` は成功しました。`npm test -- --maxWorkers=3` は全5,387件が成功し、終了時にワーカーの強制終了に関する警告が出ました。
+- arm64-v8a で `:app:mergeDevReleaseNativeLibs` と `:app:mergeProdReleaseNativeLibs` が成功しました。配布用 AAB の生成は実施していません。`:app:assembleLocalDebug` で作成した APK を SC-54D にインストールし、起動を確認しました。
+
 ## 2026-12-22 — Expo SDK 59 での全画面表示と Expo Doctor の検証
 
 - 保守が終了した `react-native-edge-to-edge` を削除しました。Android では `loadReactNative(this)` で既存の `edgeToEdgeEnabled=true` を反映し、React Native の `StatusBar` と `expo-navigation-bar` の `NavigationBar` で両方のバーを非表示にします。
