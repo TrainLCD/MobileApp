@@ -217,6 +217,7 @@ export const NowHeader = ({
           accuracy: 0,
           heading: null,
           speed: 0,
+          mslAltitude: null,
           altitudeAccuracy: null,
         },
         timestamp: Date.now(),

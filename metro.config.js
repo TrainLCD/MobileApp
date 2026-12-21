@@ -12,4 +12,9 @@ config.cacheVersion = JSON.stringify([
 // Add .d.ts to source extensions
 config.resolver.sourceExts.push('d.ts');
 
+// Expo SQLite's web worker imports the wa-sqlite binary as an asset.
+if (!config.resolver.assetExts.includes('wasm')) {
+  config.resolver.assetExts.push('wasm');
+}
+
 module.exports = config;

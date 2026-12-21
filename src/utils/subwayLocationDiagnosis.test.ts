@@ -51,6 +51,7 @@ const fix = (
     accuracy: 2000,
     speed: -1,
     altitude: null,
+    mslAltitude: null,
     altitudeAccuracy: null,
     heading: null,
   },

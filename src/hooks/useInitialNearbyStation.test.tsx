@@ -238,6 +238,7 @@ describe('useInitialNearbyStation', () => {
             longitude: 139,
             accuracy: 30,
             altitude: null,
+            mslAltitude: null,
             altitudeAccuracy: null,
             heading: null,
             speed: null,

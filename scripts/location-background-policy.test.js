@@ -39,7 +39,7 @@ int main(void) {
 `);
     execFileSync('cc', [
       '-std=c99', '-Wall', '-Wextra', '-Werror',
-      '-I', path.resolve(__dirname, '../node_modules/expo-location/ios/TaskConsumers'),
+      '-I', path.resolve(__dirname, '../node_modules/expo-location/ios/ExpoLocationObjC'),
       source, '-o', binary,
     ], { stdio: 'pipe' });
     execFileSync(binary, [], { stdio: 'pipe' });
@@ -121,7 +121,7 @@ int main(void) {
 `);
     execFileSync('cc', [
       '-std=c99', '-Wall', '-Wextra', '-Werror',
-      '-I', path.resolve(__dirname, '../node_modules/expo-location/ios/TaskConsumers'),
+      '-I', path.resolve(__dirname, '../node_modules/expo-location/ios/ExpoLocationObjC'),
       source, '-o', binary,
     ], { stdio: 'pipe' });
     execFileSync(binary, [], { stdio: 'pipe' });
@@ -209,7 +209,7 @@ int main(void) {
 `);
     execFileSync('cc', [
       '-std=c99', '-Wall', '-Wextra', '-Werror',
-      '-I', path.resolve(__dirname, '../node_modules/expo-location/ios/TaskConsumers'),
+      '-I', path.resolve(__dirname, '../node_modules/expo-location/ios/ExpoLocationObjC'),
       source, '-lm', '-o', binary,
     ], { stdio: 'pipe' });
     execFileSync(binary, [], { stdio: 'pipe' });
