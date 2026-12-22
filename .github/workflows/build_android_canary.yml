@@ -147,6 +147,7 @@ jobs:
       - name: Build devRelease
         working-directory: android
         env:
+          EXPO_PUBLIC_RIDE_GUIDANCE: "rust"
           EXPERIMENTAL_TELEMETRY_TOKEN: "${{ secrets.EXPERIMENTAL_TELEMETRY_TOKEN }}"
         run: ./gradlew :app:bundleDevRelease :wearable:bundleDevRelease --no-daemon
 
