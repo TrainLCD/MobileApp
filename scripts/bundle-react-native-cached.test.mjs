@@ -41,6 +41,7 @@ function createFixture() {
     fakeBundler,
     `#!/bin/bash
 set -euo pipefail
+printf '%s\\n' "\${CLI_PATH:-}" "\${BUNDLE_COMMAND:-}" > "${root}/cli.txt"
 echo "run:\${TARGET_NAME:-unknown}:\${APP_VARIANT:-}" >> "${countFile}"
 if [[ -n "\${FAKE_BUNDLER_SLEEP:-}" ]]; then
   sleep "\${FAKE_BUNDLER_SLEEP}"
@@ -87,6 +88,8 @@ fi
     baseEnv(overrides = {}) {
       return {
         ...process.env,
+        CLI_PATH: '',
+        BUNDLE_COMMAND: '',
         TRAINLCD_RN_XCODE_SCRIPT: fakeBundler,
         TRAINLCD_RN_BUNDLE_CACHE_DIR: cacheDir,
         ACTION: 'install',
@@ -105,6 +108,42 @@ fi
     },
   };
 }
+
+test('uses Expo CLI for iOS bundles with and without the archive cache', () => {
+  const fx = createFixture();
+  try {
+    const cli = join(fx.root, 'node_modules/expo/bin/cli');
+    for (const cache of ['', fx.cacheDir]) {
+      execFileSync(wrapperPath, [], {
+        env: fx.baseEnv({
+          PROJECT_ROOT: fx.root,
+          TRAINLCD_RN_BUNDLE_CACHE_DIR: cache,
+        }),
+      });
+      assert.equal(
+        readFileSync(join(fx.root, 'cli.txt'), 'utf8'),
+        `${cli}\nexport:embed\n`
+      );
+    }
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('keeps explicit bundler settings and separates cache entries by CLI path', () => {
+  const fx = createFixture();
+  try {
+    for (const cli of ['first', 'second']) {
+      execFileSync(wrapperPath, [], {
+        env: fx.baseEnv({ CLI_PATH: cli, BUNDLE_COMMAND: 'bundle' }),
+      });
+      assert.equal(readFileSync(join(fx.root, 'cli.txt'), 'utf8'), `${cli}\nbundle\n`);
+    }
+    assert.equal(fx.invocations().length, 2);
+  } finally {
+    fx.cleanup();
+  }
+});
 
 test('passes through directly when TRAINLCD_RN_BUNDLE_CACHE_DIR is unset', () => {
   const fx = createFixture();
