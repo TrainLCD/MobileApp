@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Easing, Animated as RNAnimated } from 'react-native';
 import type { Station } from '~/@types/graphql';
 import type { HeaderAnimationState } from '../components/Header.types';
 import type { HeaderTransitionState } from '../models/HeaderTransitionState';
-import { useLazyPrevious } from './useLazyPrevious';
 
 type UseHeaderAnimationOptions = {
   selectedBound: Station | null;
@@ -36,121 +35,76 @@ export const useHeaderAnimation = (
     isJapaneseState,
   } = options;
 
-  const [fadeOutFinished, setFadeOutFinished] = useState(false);
-  const [previousTexts, setPreviousTexts] = useState(() => ({
-    stationText,
-    stateText,
-    stateTextRight,
-    boundText,
-    connectionText,
-    isJapaneseState,
-  }));
-  const progress = useRef(new RNAnimated.Value(1)).current;
-  const boundProgress = useRef(new RNAnimated.Value(1)).current;
-
-  // Previous value tracking
-  const prevHeaderState = useLazyPrevious(headerState, fadeOutFinished);
-  const prevBoundIsDifferent = previousTexts.boundText !== boundText;
-
-  const hasHeaderContentChanged = useMemo(
-    () =>
-      previousTexts.stationText !== stationText ||
-      previousTexts.stateText !== stateText ||
-      previousTexts.stateTextRight !== stateTextRight ||
-      previousTexts.boundText !== boundText ||
-      previousTexts.connectionText !== connectionText ||
-      previousTexts.isJapaneseState !== isJapaneseState,
-    [
-      boundText,
-      connectionText,
-      isJapaneseState,
-      previousTexts,
+  // 言語・案内状態と文字列を同時に確定し、切り替え途中の再描画で再始動させない。
+  const current = useMemo(
+    () => ({
+      headerState,
       stationText,
       stateText,
       stateTextRight,
+      boundText,
+      connectionText,
+      isJapaneseState,
+    }),
+    [
+      headerState,
+      stationText,
+      stateText,
+      stateTextRight,
+      boundText,
+      connectionText,
+      isJapaneseState,
     ]
   );
+  const [previousTexts, setPreviousTexts] = useState(current);
+  const hasBound = selectedBound != null;
+
+  // 中断したネイティブアニメーションの通知が遅れても、次の表示の進捗には反映させない。
+  const transition = useMemo(() => {
+    const animateBound =
+      hasBound && previousTexts.boundText !== current.boundText;
+    const animate =
+      hasBound &&
+      (animateBound ||
+        previousTexts.headerState !== current.headerState ||
+        previousTexts.stationText !== current.stationText ||
+        previousTexts.stateText !== current.stateText ||
+        previousTexts.stateTextRight !== current.stateTextRight ||
+        previousTexts.connectionText !== current.connectionText ||
+        previousTexts.isJapaneseState !== current.isJapaneseState);
+    return {
+      animate,
+      animateBound,
+      progress: new RNAnimated.Value(animate ? 0 : 1),
+      boundProgress: new RNAnimated.Value(animateBound ? 0 : 1),
+      duration: headerTransitionDelay,
+    };
+  }, [current, previousTexts, hasBound, headerTransitionDelay]);
+  const { progress, boundProgress } = transition;
 
   useEffect(() => {
-    if (!selectedBound) {
+    if (!transition.animate) {
+      if (!hasBound) setPreviousTexts(current);
+      return;
+    }
+
+    const config = {
+      toValue: 1,
+      duration: transition.duration,
+      easing: Easing.linear,
+      useNativeDriver: true,
+    };
+    RNAnimated.timing(progress, config).start(({ finished }) => {
+      if (finished) setPreviousTexts(current);
+    });
+    if (transition.animateBound) {
+      RNAnimated.timing(boundProgress, config).start();
+    }
+    return () => {
       progress.stopAnimation();
       boundProgress.stopAnimation();
-      progress.setValue(1);
-      boundProgress.setValue(1);
-      setPreviousTexts({
-        stationText,
-        stateText,
-        stateTextRight,
-        boundText,
-        connectionText,
-        isJapaneseState,
-      });
-      setFadeOutFinished(true);
-      return;
-    }
-
-    if (
-      prevHeaderState === headerState &&
-      !hasHeaderContentChanged &&
-      !prevBoundIsDifferent
-    ) {
-      setFadeOutFinished(true);
-      return;
-    }
-
-    setFadeOutFinished(false);
-
-    progress.stopAnimation();
-    progress.setValue(0);
-    RNAnimated.timing(progress, {
-      toValue: 1,
-      duration: headerTransitionDelay,
-      easing: Easing.linear,
-      useNativeDriver: true,
-    }).start(({ finished }) => {
-      if (finished) {
-        setPreviousTexts({
-          stationText,
-          stateText,
-          stateTextRight,
-          boundText,
-          connectionText,
-          isJapaneseState,
-        });
-        setFadeOutFinished(true);
-      }
-    });
-
-    if (!prevBoundIsDifferent) {
-      boundProgress.stopAnimation();
-      boundProgress.setValue(1);
-      return;
-    }
-
-    boundProgress.stopAnimation();
-    boundProgress.setValue(0);
-    RNAnimated.timing(boundProgress, {
-      toValue: 1,
-      duration: headerTransitionDelay,
-      easing: Easing.linear,
-      useNativeDriver: true,
-    }).start();
-  }, [
-    boundProgress,
-    hasHeaderContentChanged,
-    headerTransitionDelay,
-    headerState,
-    isJapaneseState,
-    boundText,
-    connectionText,
-    prevBoundIsDifferent,
-    prevHeaderState,
-    progress,
-    stateText,
-    stateTextRight,
-    stationText,
-    selectedBound,
-  ]);
+    };
+  }, [current, hasBound, progress, boundProgress, transition]);
 
   const inverseProgress = useMemo(
     () =>
