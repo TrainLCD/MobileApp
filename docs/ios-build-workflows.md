@@ -68,6 +68,18 @@ variables. App Store Connect credentials, certificate data, and the Fonts SSH
 key remain step-scoped secrets. Both certificate imports are validated before
 the archive starts so a missing private key fails with a targeted error.
 
+## JavaScript bundling
+
+The app and App Clip use Expo CLI `export:embed` through
+`ios/scripts/bundle-react-native-cached.sh` for both Canary and Production.
+Expo CLI includes `expo/virtual/streams.js` before the app starts. In SDK 59,
+`fetch` needs `ReadableStream` even when reading a JSON response with
+`response.text()`. The default React Native CLI bundle omits this polyfill.
+
+After an SDK update, check the iOS release source map for
+`expo/virtual/streams.js`. In the installed build, verify that nearby stations
+load, then search by name and select a station to load its details.
+
 ## Safe dry-run
 
 1. Open **Actions** and select **Build iOS Canary** or

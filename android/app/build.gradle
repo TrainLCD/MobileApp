@@ -209,12 +209,12 @@ android {
             dimension "environment"
             applicationId "me.tinykitten.trainlcd.dev"
             versionNameSuffix "-dev"
-            versionCode 100001183
+            versionCode 100001185
             versionName "10.21.0"
         }
         prod {
             dimension "environment"
-            versionCode 100001183
+            versionCode 100001185
             versionName "10.21.0"
         }
         // ストア配信する dev (Canary) と applicationId を分けた、ローカル検証専用のフレーバー。
@@ -225,7 +225,7 @@ android {
             dimension "environment"
             applicationId "me.tinykitten.trainlcd.local"
             versionNameSuffix "-local"
-            versionCode 100001183
+            versionCode 100001185
             versionName "10.21.0"
         }
     }

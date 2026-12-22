@@ -17,6 +17,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="${PROJECT_ROOT:-$(cd "${SCRIPT_DIR}/../.." && pwd)}"
 RN_XCODE_SCRIPT="${TRAINLCD_RN_XCODE_SCRIPT:-${PROJECT_ROOT}/node_modules/react-native/scripts/react-native-xcode.sh}"
 
+# Expo SDK 59's fetch reads even JSON responses through ReadableStream.
+# Expo CLI adds the streams polyfill before app startup on both build paths.
+if [[ -z "${CLI_PATH:-}" && -z "${BUNDLE_COMMAND:-}" ]]; then
+  export CLI_PATH="${PROJECT_ROOT}/node_modules/expo/bin/cli"
+  export BUNDLE_COMMAND="export:embed"
+fi
+
 # Use ${1+"$@"} rather than "$@" so macOS /bin/bash 3.2 with `set -u` does not
 # fail with "unbound variable" when invoked with zero positional arguments.
 passthrough() {
@@ -113,6 +120,7 @@ CACHE_KEY="$(
     "EXPO_PUBLIC_RIDE_PROFILE=${EXPO_PUBLIC_RIDE_PROFILE:-}" \
     "ENTRY_FILE=${RESOLVED_ENTRY_FILE}" \
     "BUNDLE_NAME=${BUNDLE_NAME}" \
+    "CLI_PATH=${CLI_PATH:-}" \
     "BUNDLE_COMMAND=${BUNDLE_COMMAND}" \
     "BUNDLE_CONFIG=${BUNDLE_CONFIG:-}" \
     "USE_HERMES=${USE_HERMES:-}" \
