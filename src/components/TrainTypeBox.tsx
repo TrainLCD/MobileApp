@@ -1,13 +1,7 @@
 import { LinearGradient } from 'expo-linear-gradient';
 import { useAtomValue } from 'jotai';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Easing,
-  Platform,
-  Animated as RNAnimated,
-  StyleSheet,
-  View,
-} from 'react-native';
+import React, { useMemo } from 'react';
+import { Platform, StyleSheet, View } from 'react-native';
 import type { TrainType } from '~/@types/graphql';
 import AnimatedTypography from '~/components/AnimatedTypography';
 import { FONTS, parenthesisRegexp } from '../constants';
@@ -18,6 +12,7 @@ import {
   useNextTrainType,
   usePrevious,
 } from '../hooks';
+import { useTrainTypeNameFade } from '../hooks/useTrainTypeNameFade';
 import type { HeaderLangState } from '../models/HeaderTransitionState';
 import { APP_THEME, type AppTheme } from '../models/Theme';
 import { headerStateAtom } from '../store/atoms/navigation';
@@ -151,8 +146,6 @@ const TrainTypeBox: React.FC<Props> = ({
   const currentLine = useCurrentLine();
   const nextTrainType = useNextTrainType();
 
-  const textOpacityAnim = useRef(new RNAnimated.Value(0)).current;
-
   const trainTypeColor = useMemo(() => {
     const base = colorOverride ?? trainType?.color ?? '#1f63c6';
     return base;
@@ -253,33 +246,14 @@ const TrainTypeBox: React.FC<Props> = ({
     }),
     [animatedTextBaseStyle, headerLangState, trainTypeName]
   );
-  const [settledName, setSettledName] = useState(trainTypeName);
+  const { prevTrainTypeName: settledName, textOpacityAnim } =
+    useTrainTypeNameFade(trainTypeName, headerTransitionDelay);
   // 同じ文字列のフォント・行高は即座に更新し、文字列が変わる間だけ旧表示を保持する。
   const prevTrainTypeDisplayState = useLazyPrevious(
     trainTypeDisplayState,
     settledName === trainTypeName
   );
   const prevTrainTypeName = prevTrainTypeDisplayState.name;
-
-  useEffect(() => {
-    textOpacityAnim.setValue(0);
-    if (prevTrainTypeName === trainTypeName) return;
-
-    RNAnimated.timing(textOpacityAnim, {
-      toValue: 1,
-      duration: headerTransitionDelay,
-      easing: Easing.inOut(Easing.ease),
-      useNativeDriver: true,
-    }).start(({ finished }) => {
-      if (finished) setSettledName(trainTypeName);
-    });
-    return () => textOpacityAnim.stopAnimation();
-  }, [
-    headerTransitionDelay,
-    prevTrainTypeName,
-    textOpacityAnim,
-    trainTypeName,
-  ]);
 
   const textTopAnimatedStyles = useMemo(
     () => ({
