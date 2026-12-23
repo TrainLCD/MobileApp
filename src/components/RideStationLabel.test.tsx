@@ -299,10 +299,35 @@ it.each([139, 140])(
         280 *
         (0.5 +
           (coordinate.longitude - region.longitude) / region.longitudeDelta);
-      expect(x + centerOffset.x - 72).toBeGreaterThanOrEqual(0);
-      expect(x + centerOffset.x + 72).toBeLessThanOrEqual(280);
+      // 実測幅 144 の半分に、影を含めるための余白 4 を足す。
+      expect(x + centerOffset.x - 76).toBeGreaterThanOrEqual(0);
+      expect(x + centerOffset.x + 76).toBeLessThanOrEqual(280);
     }
     expect(Math.abs(markers[1].props.centerOffset.x)).toBeGreaterThan(0);
+  }
+);
+
+it.each([139, 140])(
+  '経度 %s のカード端で実測幅が見積もりを超えたら、駅が単独でも吹き出しを内側へ移す',
+  (longitude) => {
+    const station = { ...okachimachi, name: '高崎商科大学前駅', longitude };
+    const view = render(
+      <LegacyRideRouteMapView
+        variant="card"
+        routes={{ ...routes, stations: [station] }}
+      />
+    );
+    act(() => {
+      view.UNSAFE_getByType(MapView).props.onLayout({
+        nativeEvent: { layout: { width: 280, height: 200 } },
+      });
+      view.getByTestId('ride-station-pill').props.onLayout({
+        nativeEvent: { layout: { width: 160 } },
+      });
+    });
+    // 推定幅 146 と実測幅 160 の差の半分だけ、先端を残して内側にずらす。
+    const { centerOffset } = view.UNSAFE_getByType(Marker).props;
+    expect(centerOffset.x).toBeCloseTo(longitude === 139 ? 7 : -7);
   }
 );
 

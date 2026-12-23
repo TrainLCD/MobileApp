@@ -171,17 +171,14 @@ export const useRideStationLabel = (
   // 丸みのある両端に先端の付け根が掛からない範囲で、ピルだけを左右に逃がす。
   const maxShift = Math.max(0, width / 2 - radius - TIP_HALF_WIDTH);
   const halfWidth = width / 2 + PADDING;
-  const minOffset = cardSpace
-    ? Math.min(0, halfWidth - cardSpace.left)
-    : -maxShift;
-  const maxOffset = cardSpace
-    ? Math.max(0, cardSpace.right - halfWidth)
-    : maxShift;
-  const offset = Math.max(
-    -maxShift,
-    minOffset,
-    Math.min(maxShift, maxOffset, shift)
-  );
+  // 実測幅が見積もりを超えたときは、近くに駅がなくてもカードの内側へ寄せる。
+  const cardShift = cardSpace
+    ? Math.max(
+        halfWidth - cardSpace.left,
+        Math.min(cardSpace.right - halfWidth, shift)
+      )
+    : shift;
+  const offset = Math.max(-maxShift, Math.min(maxShift, cardShift));
   const tip = width / 2 - offset;
   const inset = BORDER / 2;
   const r = radius - inset;

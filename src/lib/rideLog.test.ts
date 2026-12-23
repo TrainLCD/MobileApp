@@ -64,11 +64,11 @@ const stop = (seq: number, overrides: Partial<RideStopRecord> = {}) => ({
   ...overrides,
 });
 
-describe('rideLog', () => {
-  afterEach(() => {
-    jest.clearAllMocks();
-  });
+afterEach(() => {
+  jest.clearAllMocks();
+});
 
+describe('rideLog', () => {
   it('最初の書き込みの前にテーブルを作り、外部キー制約を有効にする', async () => {
     await insertRideSession(
       {
@@ -457,13 +457,18 @@ it('駅番号の列を追加できなくても履歴の確認と全件削除が�
     db.execAsync.mockImplementation(async (sql: string) => {
       if (sql === alter) throw new Error('migration failed');
     });
-    await expect(log.getRideSessionsStartedBetween(0, 100)).rejects.toThrow(
+    await expect(log.ensureRideLogDbInitialized()).rejects.toThrow(
       'migration failed'
     );
     await expect(log.hasRideLogs()).resolves.toBe(true);
     await log.deleteAllRideLogs();
     const statements = db.execAsync.mock.calls.map(([sql]) => sql);
     expect(statements[0]).toBe('PRAGMA foreign_keys = ON;');
+    expect(
+      statements.find((sql) =>
+        sql.includes('CREATE TABLE IF NOT EXISTS ride_stops')
+      )
+    ).toContain('REFERENCES ride_sessions(id) ON DELETE CASCADE');
     expect(statements.at(-1)).toBe('DELETE FROM ride_sessions;');
     expect(statements.filter((sql) => sql === alter)).toHaveLength(1);
     db.execAsync.mockResolvedValue(undefined);
@@ -472,5 +477,136 @@ it('駅番号の列を追加できなくても履歴の確認と全件削除が�
       []
     );
     expect(db.execAsync).toHaveBeenCalledWith(alter);
+  });
+});
+
+it.each(['lineSymbol', 'stationNumber', 'lineSymbolShape'])(
+  '%s 列を追加できなくても履歴の読み書きと削除ができ、復旧後は駅番号を保存する',
+  async (column) => {
+    await jest.isolateModulesAsync(async () => {
+      const log = require('./rideLog') as typeof import('./rideLog');
+      const { DatabaseSync } = require('node:sqlite');
+      const sqlite = new DatabaseSync(':memory:');
+      let fail = true;
+      try {
+        jest.requireMock('expo-sqlite').openDatabaseSync.mockReturnValueOnce({
+          ...mockDb,
+          execAsync: async (sql: string) => {
+            if (fail && sql.includes(`ADD COLUMN ${column} TEXT`))
+              throw new Error('migration failed');
+            sqlite.exec(sql);
+          },
+          getFirstAsync: async (sql: string) => sqlite.prepare(sql).get(),
+          getAllAsync: async (sql: string, params = []) =>
+            sqlite.prepare(sql).all(...params),
+          runAsync: async (sql: string, params: unknown[]) =>
+            sqlite.prepare(sql).run(...params),
+        });
+        // テーブルを作成した後、駅番号の記録を始める前の構成に戻す。
+        await log.hasRideLogs();
+        sqlite.exec(`
+        ALTER TABLE ride_stops DROP COLUMN lineSymbol;
+        ALTER TABLE ride_stops DROP COLUMN stationNumber;
+        ALTER TABLE ride_stops DROP COLUMN lineSymbolShape;
+        INSERT INTO ride_sessions (id, startedAt, endedAt) VALUES ('old', 1, 2);
+        INSERT INTO ride_stops (sessionId, seq, stationId, stationName, kind, distanceSource)
+        VALUES ('old', 0, 1, '高崎', 'arrived', 'track');
+      `);
+        const read = () => log.getRideSessionsStartedBetween(0, 10000);
+        const [old] = await read();
+        expect(old.stops[0]).toMatchObject({
+          stationName: '高崎',
+          stationNumber: null,
+        });
+        await log.deleteAllRideLogs();
+        expect(await log.hasRideLogs()).toBe(false);
+        expect(sqlite.prepare('SELECT * FROM ride_stops').all()).toHaveLength(
+          0
+        );
+        const numbering = {
+          lineSymbol: 'JC',
+          stationNumber: 'JC-01',
+          lineSymbolShape: 'SQUARE',
+        };
+        await log.insertRideSession(
+          {
+            id: 'new',
+            startedAt: 100,
+            endedAt: 1000,
+            lineId: 11,
+            lineName: '中央線快速',
+            lineColor: '#F15A22',
+            trainTypeId: null,
+            direction: null,
+          },
+          [stop(0, numbering), stop(1)]
+        );
+        await log.updateRideStopDeparture('new', 1, 1200);
+        await log.appendRideStop('new', stop(2, numbering));
+        await expect(log.appendRideStop('new', stop(2))).rejects.toThrow(
+          'UNIQUE constraint failed'
+        );
+        const [ride] = await read();
+        expect(ride.endedAt).toBe(2000);
+        expect(ride.stops).toMatchObject([
+          { seq: 0, stationName: '駅0', lineSymbol: null, stationNumber: null },
+          { seq: 1, departedAt: 1200 },
+          {
+            seq: 2,
+            stationName: '駅2',
+            stationNumber: null,
+            lineSymbolShape: null,
+            distanceFromPrevious: 500,
+          },
+        ]);
+        // 先行する書き込みの途中で読み込みが始まっても、列追加を割り込ませない。
+        let finishWrite: () => void = () => {};
+        const pending = log.enqueueRideLogMutation(
+          () =>
+            new Promise<void>((resolve) => {
+              finishWrite = resolve;
+            })
+        );
+        fail = false;
+        const reading = read();
+        await new Promise((resolve) => setImmediate(resolve));
+        const addedColumn = () =>
+          sqlite
+            .prepare(
+              "SELECT 1 FROM pragma_table_info('ride_stops') WHERE name = ?"
+            )
+            .get(column);
+        expect(addedColumn()).toBeUndefined();
+        finishWrite();
+        await pending;
+        await reading;
+        expect(addedColumn()).toBeDefined();
+        await log.appendRideStop('new', stop(3, numbering));
+        const [recovered] = await read();
+        expect(recovered.stops[2].stationNumber).toBeNull();
+        expect(recovered.stops[3]).toMatchObject(numbering);
+      } finally {
+        sqlite.close();
+      }
+    });
+  }
+);
+
+it('既存の必須列の追加に失敗したら読み書きを中止してエラーを返す', async () => {
+  await jest.isolateModulesAsync(async () => {
+    const db = jest.requireMock('expo-sqlite').__mockDb as typeof mockDb;
+    const log = require('./rideLog') as typeof import('./rideLog');
+    db.getAllAsync.mockResolvedValue([]);
+    db.execAsync.mockImplementation(async (sql: string) => {
+      if (sql.includes('ADD COLUMN latitude'))
+        throw new Error('required column');
+    });
+    await expect(log.getRideSessionsStartedBetween(0, 100)).rejects.toThrow(
+      'required column'
+    );
+    await expect(log.appendRideStop('s', stop(1))).rejects.toThrow(
+      'required column'
+    );
+    expect(db.runAsync).not.toHaveBeenCalled();
   });
 });
