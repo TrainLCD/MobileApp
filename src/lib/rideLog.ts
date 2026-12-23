@@ -85,7 +85,20 @@ const getDb = (): SQLite.SQLiteDatabase => {
   return dbInstance;
 };
 
-const initDb = async (): Promise<void> => {
+// 同じ初期化を並行して実行せず、失敗した段階だけ次回やり直す。
+const initializeOnce = (initialize: () => Promise<void>) => {
+  let pending: Promise<void> | undefined;
+  return () => {
+    pending ??= initialize().catch((error) => {
+      pending = undefined;
+      throw error;
+    });
+    return pending;
+  };
+};
+
+// 履歴の有無の確認と全件削除は、駅番号などの列の追加に失敗しても実行できるようにする。
+const ensureRideLogTables = initializeOnce(async () => {
   const db = getDb();
   // 外部キー制約は接続ごとの設定なので、開くたびに有効化する
   await db.execAsync('PRAGMA foreign_keys = ON;');
@@ -127,6 +140,11 @@ const initDb = async (): Promise<void> => {
     PRIMARY KEY (sessionId, seq)
   );`
   );
+});
+
+export const ensureRideLogDbInitialized = initializeOnce(async () => {
+  await ensureRideLogTables();
+  const db = getDb();
   // 移動経路の地図のために後から足した列。それより前に作ったテーブルに足す。
   // 既存の行は null のままにする(当時の駅リストが残っておらず埋められないため)
   const columns = await db.getAllAsync<{ name: string }>(
@@ -165,20 +183,7 @@ const initDb = async (): Promise<void> => {
   await db.execAsync(
     'CREATE INDEX IF NOT EXISTS idx_ride_sessions_startedAt ON ride_sessions(startedAt);'
   );
-};
-
-// モジュールスコープで初期化 Promise を保持し、並行実行を防ぐ
-let initPromise: Promise<void> | null = null;
-
-export const ensureRideLogDbInitialized = (): Promise<void> => {
-  if (!initPromise) {
-    initPromise = initDb().catch((err) => {
-      initPromise = null;
-      throw err;
-    });
-  }
-  return initPromise;
-};
+});
 
 // 乗車ログへの書き込みと削除を1本の列に並べる。記録用のフックが Main 画面を
 // 抜けるときに積んだ最後の書き込みより先に全件削除が走ると、削除した乗車が
@@ -333,7 +338,7 @@ export const updateRideStopDeparture = async (
  */
 export const deleteAllRideLogs = (): Promise<void> =>
   enqueueRideLogMutation(async () => {
-    await ensureRideLogDbInitialized();
+    await ensureRideLogTables();
     const db = getDb();
     await db.execAsync('DELETE FROM ride_sessions;');
   });
@@ -346,7 +351,7 @@ export const deleteAllRideLogs = (): Promise<void> =>
 export const hasRideLogs = (): Promise<boolean> =>
   new Promise<boolean>((resolve, reject) => {
     enqueueRideLogMutation(async () => {
-      await ensureRideLogDbInitialized();
+      await ensureRideLogTables();
       const row = await getDb().getFirstAsync<{ found: number }>(
         'SELECT 1 AS found FROM ride_sessions LIMIT 1'
       );

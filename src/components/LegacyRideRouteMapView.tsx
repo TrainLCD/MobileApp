@@ -112,7 +112,8 @@ export const LegacyRideRouteMapView = ({
   const labels = useRideStationLabels(
     terminals,
     shownLatitudeDelta,
-    size.height
+    size,
+    isCard ? initialRegion : undefined
   );
 
   if (!initialRegion) {

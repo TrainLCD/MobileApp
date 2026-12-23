@@ -57,17 +57,20 @@ const StationLabelImage = memo(
     id,
     item,
     isDark,
+    fallbackPosition,
     onImage,
   }: {
     id: string;
     item: StationLabel;
     isDark: boolean;
-    onImage: (id: string, image: LabelImage | undefined) => void;
+    fallbackPosition?: { x: number; y: number };
+    onImage: (id: string, image: LabelImage | null | undefined) => void;
   }) => {
     const ref = useRef<ComponentRef<typeof View>>(null);
     const {
       label,
       width,
+      tipPosition,
       anchor: { x, y },
     } = useRideStationLabel(item, isDark);
     useEffect(() => {
@@ -84,7 +87,7 @@ const StationLabelImage = memo(
           const image = await Image.loadAsync(uri);
           if (active) onImage(id, { icon: image, anchor: { x, y } });
         } catch {
-          // 失敗時は iOS の駅名と Android の標準マーカーを残す。
+          if (active) onImage(id, null);
         } finally {
           if (uri) releaseCapture(uri);
         }
@@ -96,7 +99,21 @@ const StationLabelImage = memo(
     // ズームで先端を移す間は前の画像とアンカーを保ち、標準マーカーの点滅を防ぐ。
     useEffect(() => () => onImage(id, undefined), [id, onImage]);
     return (
-      <View ref={ref} collapsable={false} style={{ alignSelf: 'flex-start' }}>
+      <View
+        ref={ref}
+        collapsable={false}
+        testID={fallbackPosition ? 'ride-station-overlay' : undefined}
+        pointerEvents="none"
+        accessibilityElementsHidden={!fallbackPosition}
+        importantForAccessibility={
+          fallbackPosition ? 'auto' : 'no-hide-descendants'
+        }
+        style={{
+          position: 'absolute',
+          left: fallbackPosition ? fallbackPosition.x - tipPosition.x : -10000,
+          top: fallbackPosition ? fallbackPosition.y - tipPosition.y : 0,
+        }}
+      >
         {label}
       </View>
     );
@@ -142,20 +159,24 @@ const ExpoRideRouteMapView = ({ routes, variant, mapPadding }: Props) => {
   const handleRegionChangeComplete = useCallback((region: CameraMoveEvent) => {
     setLatitudeDelta(quantizeLatitudeDelta(region.latitudeDelta));
   }, []);
-  const [labelImages, setLabelImages] = useState<Record<string, LabelImage>>(
-    {}
-  );
+  // 未取得と画像化の失敗 (null) を区別し、失敗した駅だけ地図に直接重ねる。
+  const [labelImages, setLabelImages] = useState<
+    Record<string, LabelImage | null>
+  >({});
+  const needsOverlay = isCard && Platform.OS === 'android';
   const handleLabelImage = useCallback(
-    (id: string, image: LabelImage | undefined) => {
+    (id: string, image: LabelImage | null | undefined) => {
+      // 全画面では再取得に失敗しても直前の画像とアンカーを保つ。
+      if (image === null && !needsOverlay) return;
       setLabelImages((previous) => {
         if (previous[id] === image) return previous;
         const next = { ...previous };
-        if (image) next[id] = image;
+        if (image !== undefined) next[id] = image;
         else delete next[id];
         return next;
       });
     },
-    []
+    [needsOverlay]
   );
   // カードは表示範囲を動かせないので、期間を切り替えたときも経路の範囲から求める
   const shownLatitudeDelta = isCard
@@ -168,7 +189,8 @@ const ExpoRideRouteMapView = ({ routes, variant, mapPadding }: Props) => {
   const labels = useRideStationLabels(
     terminals,
     shownLatitudeDelta,
-    size.height
+    size,
+    isCard ? initialRegion : undefined
   );
 
   const markers = labels.map((item) => {
@@ -272,24 +294,6 @@ const ExpoRideRouteMapView = ({ routes, variant, mapPadding }: Props) => {
       onLayout={handleLayout}
       pointerEvents={isCard ? 'none' : 'auto'}
     >
-      {markers.length > 0 ? (
-        <View
-          pointerEvents="none"
-          accessibilityElementsHidden
-          importantForAccessibility="no-hide-descendants"
-          style={{ position: 'absolute', left: -10000, top: 0 }}
-        >
-          {markers.map(({ key, item }) => (
-            <StationLabelImage
-              key={key}
-              id={key}
-              item={item}
-              isDark={isDark}
-              onImage={handleLabelImage}
-            />
-          ))}
-        </View>
-      ) : null}
       {size.width > 0 && size.height > 0 ? (
         Platform.OS === 'ios' ? (
           <AppleMaps.View
@@ -331,13 +335,15 @@ const ExpoRideRouteMapView = ({ routes, variant, mapPadding }: Props) => {
                 ? GoogleMaps.MapColorScheme.DARK
                 : GoogleMaps.MapColorScheme.LIGHT
             }
-            markers={markers.map(({ id, item: { station }, image }) => ({
-              id,
-              coordinates: station,
-              ...(image
-                ? { ...image, showCallout: false }
-                : { title: station.name ?? '', showCallout: true }),
-            }))}
+            markers={markers
+              .filter(({ image }) => !isCard || image !== null)
+              .map(({ id, item: { station }, image }) => ({
+                id,
+                coordinates: station,
+                ...(image
+                  ? { ...image, showCallout: false }
+                  : { title: station.name ?? '', showCallout: true }),
+              }))}
             properties={{
               mapStyleOptions: {
                 json: JSON.stringify(isDark ? DARK_MAP_STYLE : LIGHT_MAP_STYLE),
@@ -358,6 +364,36 @@ const ExpoRideRouteMapView = ({ routes, variant, mapPadding }: Props) => {
           />
         ) : null
       ) : null}
+      {markers.map(({ key, item, image }) => {
+        // Android のカードではタップできない。画像化できなかった吹き出しは
+        // 固定カメラと同じメルカトル投影で駅の位置に直接重ねる。
+        let fallbackPosition: { x: number; y: number } | undefined;
+        if (needsOverlay && image === null) {
+          const world = 256 * 2 ** zoom;
+          fallbackPosition = {
+            x:
+              size.width / 2 +
+              ((item.station.longitude - initialRegion.longitude) * world) /
+                360,
+            y:
+              size.height / 2 +
+              ((mercatorSpan(initialRegion.latitude) -
+                mercatorSpan(item.station.latitude)) *
+                world) /
+                (2 * Math.PI),
+          };
+        }
+        return (
+          <StationLabelImage
+            key={key}
+            id={key}
+            item={item}
+            isDark={isDark}
+            fallbackPosition={fallbackPosition}
+            onImage={handleLabelImage}
+          />
+        );
+      })}
     </View>
   );
 };

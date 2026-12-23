@@ -5,6 +5,7 @@ import { DARK_APP_COLORS, LIGHT_APP_COLORS } from '~/constants/colorScheme';
 import { ROUND_SHAPES } from '~/constants/numbering';
 import {
   getRideRouteRegion,
+  type RideRouteRegion,
   type RideRouteStation,
   type RideRoutes,
 } from '~/utils/rideRoutes';
@@ -49,6 +50,7 @@ const styles = StyleSheet.create({
 export type StationLabel = {
   station: RideRouteStation;
   shift: number;
+  cardSpace?: { left: number; right: number };
 };
 
 // 近接判定とカードの余白は全角の駅名で幅を見積もる。先端の位置には必ず実測幅を使う。
@@ -103,12 +105,13 @@ export const useRideMapLayout = (routes: RideRoutes, isCard: boolean) => {
 export const useRideStationLabels = (
   terminals: RideRouteStation[],
   latitudeDelta: number,
-  mapHeight: number
+  size: { width: number; height: number },
+  cardRegion?: RideRouteRegion
 ) => {
   return useMemo(
     () =>
       terminals.map((station, index) => {
-        const scale = latitudeDelta > 0 ? mapHeight / latitudeDelta : 0;
+        const scale = latitudeDelta > 0 ? size.height / latitudeDelta : 0;
         let shift = 0;
         if (scale > 0) {
           const longitudeScale =
@@ -129,14 +132,26 @@ export const useRideStationLabels = (
             }
           }
         }
-        return { station, shift };
+        if (!cardRegion || !size.width) return { station, shift };
+        // 縦方向に合わせて地図が縮むと、駅は中央に寄る。左右とも狭い方の余白で制限する。
+        const dx =
+          ((station.longitude - cardRegion.longitude) * size.width) /
+          cardRegion.longitudeDelta;
+        return {
+          station,
+          shift,
+          cardSpace: {
+            left: size.width / 2 + Math.min(0, dx),
+            right: size.width / 2 - Math.max(0, dx),
+          },
+        };
       }),
-    [terminals, latitudeDelta, mapHeight]
+    [terminals, latitudeDelta, size, cardRegion]
   );
 };
 
 export const useRideStationLabel = (
-  { station, shift }: StationLabel,
+  { station, shift, cardSpace }: StationLabel,
   isDark: boolean
 ) => {
   const shadow = useId();
@@ -155,7 +170,18 @@ export const useRideStationLabel = (
   const totalHeight = height + TIP_HEIGHT + 2 * PADDING;
   // 丸みのある両端に先端の付け根が掛からない範囲で、ピルだけを左右に逃がす。
   const maxShift = Math.max(0, width / 2 - radius - TIP_HALF_WIDTH);
-  const offset = Math.max(-maxShift, Math.min(maxShift, shift));
+  const halfWidth = width / 2 + PADDING;
+  const minOffset = cardSpace
+    ? Math.min(0, halfWidth - cardSpace.left)
+    : -maxShift;
+  const maxOffset = cardSpace
+    ? Math.max(0, cardSpace.right - halfWidth)
+    : maxShift;
+  const offset = Math.max(
+    -maxShift,
+    minOffset,
+    Math.min(maxShift, maxOffset, shift)
+  );
   const tip = width / 2 - offset;
   const inset = BORDER / 2;
   const r = radius - inset;
@@ -172,6 +198,7 @@ export const useRideStationLabel = (
       y: 1 - PADDING / totalHeight,
     },
     centerOffset: { x: offset, y: PADDING - totalHeight / 2 },
+    tipPosition: { x: tip + PADDING, y: totalHeight - PADDING },
     label: (
       <View style={styles.label}>
         {width > 0 && (

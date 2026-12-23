@@ -436,3 +436,41 @@ describe('rideLog', () => {
     });
   });
 });
+
+it('駅番号の列を追加できなくても履歴の確認と全件削除ができ、次の読み込みで移行を再試行する', async () => {
+  await jest.isolateModulesAsync(async () => {
+    const db = jest.requireMock('expo-sqlite').__mockDb as typeof mockDb;
+    const log = require('./rideLog') as typeof import('./rideLog');
+    const alter = 'ALTER TABLE ride_stops ADD COLUMN stationNumber TEXT;';
+    const columns = [
+      'latitude',
+      'longitude',
+      'pathFromPrevious',
+      'prefectureId',
+      'etaMinutesFromPrevious',
+      'lineSymbol',
+    ];
+    db.getAllAsync.mockImplementation(async (sql: string) =>
+      sql.startsWith('PRAGMA') ? columns.map((name) => ({ name })) : []
+    );
+    db.getFirstAsync.mockResolvedValueOnce({ found: 1 });
+    db.execAsync.mockImplementation(async (sql: string) => {
+      if (sql === alter) throw new Error('migration failed');
+    });
+    await expect(log.getRideSessionsStartedBetween(0, 100)).rejects.toThrow(
+      'migration failed'
+    );
+    await expect(log.hasRideLogs()).resolves.toBe(true);
+    await log.deleteAllRideLogs();
+    const statements = db.execAsync.mock.calls.map(([sql]) => sql);
+    expect(statements[0]).toBe('PRAGMA foreign_keys = ON;');
+    expect(statements.at(-1)).toBe('DELETE FROM ride_sessions;');
+    expect(statements.filter((sql) => sql === alter)).toHaveLength(1);
+    db.execAsync.mockResolvedValue(undefined);
+    db.execAsync.mockClear();
+    await expect(log.getRideSessionsStartedBetween(0, 100)).resolves.toEqual(
+      []
+    );
+    expect(db.execAsync).toHaveBeenCalledWith(alter);
+  });
+});

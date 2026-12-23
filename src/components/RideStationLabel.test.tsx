@@ -1,4 +1,5 @@
 import { act, render } from '@testing-library/react-native';
+import { Image } from 'expo-image';
 import { AppleMaps, GoogleMaps } from 'expo-maps';
 import { createStore, Provider } from 'jotai';
 import { Platform, View } from 'react-native';
@@ -266,4 +267,113 @@ it('カードの上端と左右に駅名が収まる余白を確保し、期間�
   );
   expect(view.queryByText('池袋')).toBeNull();
   expect(view.getByText('御徒町')).toBeTruthy();
+});
+
+it.each([139, 140])(
+  '経度 %s のカード端で近接する駅を横にずらしても左右が切れない',
+  (longitude) => {
+    const station = { ...okachimachi, name: '高崎商科大学前駅', longitude };
+    const neighbor = {
+      ...station,
+      longitude: longitude === 139 ? 139.0001 : 139.9999,
+    };
+    const view = render(
+      <LegacyRideRouteMapView
+        variant="card"
+        routes={{ ...routes, stations: [station, neighbor] }}
+      />
+    );
+    act(() => {
+      view.UNSAFE_getByType(MapView).props.onLayout({
+        nativeEvent: { layout: { width: 280, height: 200 } },
+      });
+      for (const label of view.getAllByTestId('ride-station-pill')) {
+        label.props.onLayout({ nativeEvent: { layout: { width: 144 } } });
+      }
+    });
+    const { region } = view.UNSAFE_getByType(MapView).props;
+    const markers = view.UNSAFE_getAllByType(Marker);
+    for (const marker of markers) {
+      const { coordinate, centerOffset } = marker.props;
+      const x =
+        280 *
+        (0.5 +
+          (coordinate.longitude - region.longitude) / region.longitudeDelta);
+      expect(x + centerOffset.x - 72).toBeGreaterThanOrEqual(0);
+      expect(x + centerOffset.x + 72).toBeLessThanOrEqual(280);
+    }
+    expect(Math.abs(markers[1].props.centerOffset.x)).toBeGreaterThan(0);
+  }
+);
+
+it('Android のカードでは画像化に失敗した駅だけをタップ不要で地図に重ねる', async () => {
+  Platform.OS = 'android';
+  jest.mocked(captureRef).mockRejectedValueOnce(new Error('capture failed'));
+  const view = render(<RideRouteMapView variant="card" routes={routes} />);
+  act(() =>
+    view.UNSAFE_getAllByType(View)[0].props.onLayout({
+      nativeEvent: { layout: { width: 400, height: 500 } },
+    })
+  );
+  await layoutLabels(view);
+  expect(view.getByText('池袋')).toBeVisible();
+  expect(view.queryByText('御徒町')).toBeNull();
+  expect(view.getByTestId('ride-station-overlay')).toHaveStyle({
+    left: 150,
+    top: 212,
+  });
+  const markers = view.UNSAFE_getByType(GoogleMaps.View).props.markers;
+  expect(markers).toHaveLength(2);
+  expect(markers[0].icon).toBeDefined();
+  await act(async () => {
+    view.rerender(
+      <RideRouteMapView
+        variant="card"
+        routes={{ ...routes, stations: [okachimachi] }}
+      />
+    );
+  });
+  expect(view.queryByText('池袋')).toBeNull();
+});
+
+it('Android のカードで画像を読み込めないときは駅の位置に先端を合わせ、配色変更後は画像に戻せる', async () => {
+  Platform.OS = 'android';
+  const store = createStore();
+  store.set(colorSchemePreferenceAtom, 'LIGHT');
+  jest.mocked(Image.loadAsync).mockRejectedValueOnce(new Error('load failed'));
+  const station = { ...ikebukuro, longitude: 139.75, latitude: 35.75 };
+  const view = render(
+    <Provider store={store}>
+      <RideRouteMapView
+        variant="card"
+        routes={{ ...routes, stations: [station] }}
+      />
+    </Provider>
+  );
+  act(() =>
+    view.UNSAFE_getAllByType(View)[0].props.onLayout({
+      nativeEvent: { layout: { width: 400, height: 500 } },
+    })
+  );
+  const measure = async () => {
+    await act(async () =>
+      view
+        .getByTestId('ride-station-pill', { includeHiddenElements: true })
+        .props.onLayout({
+          nativeEvent: { layout: { width: 66 } },
+        })
+    );
+  };
+  await measure();
+  expect(releaseCapture).toHaveBeenCalledWith('tmp.png');
+  const position = view.getByTestId('ride-station-overlay').props.style;
+  // 経度幅 1.3 度が 400dp のカードに収まる。先端は中心から東へ 0.25 度、北へ 0.25 度。
+  expect(position.left + 37).toBeCloseTo(200 + (400 * 0.25) / 1.3);
+  expect(position.top + 38).toBeCloseTo(155, 0);
+  act(() => store.set(colorSchemePreferenceAtom, 'DARK'));
+  await measure();
+  expect(view.queryByTestId('ride-station-overlay')).toBeNull();
+  expect(
+    view.UNSAFE_getByType(GoogleMaps.View).props.markers[0].icon
+  ).toBeDefined();
 });
