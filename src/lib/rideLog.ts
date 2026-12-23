@@ -32,7 +32,14 @@ export type RideSessionRecord = {
 // 駅の座標。利用者の位置ではなく、StationAPI が返す駅の位置
 export type RideCoordinate = { latitude: number; longitude: number };
 
-export type RideStopRecord = {
+// 駅番号の記録を始める前の乗車は、駅名だけで表示する。
+export type RideStationNumber = {
+  lineSymbol?: string | null;
+  stationNumber?: string | null;
+  lineSymbolShape?: string | null;
+};
+
+export type RideStopRecord = RideStationNumber & {
   seq: number;
   stationId: number;
   stationGroupId: number | null;
@@ -104,6 +111,9 @@ const initDb = async (): Promise<void> => {
     lineId INTEGER,
     lineName TEXT,
     lineColor TEXT,
+    lineSymbol TEXT,
+    stationNumber TEXT,
+    lineSymbolShape TEXT,
     kind TEXT NOT NULL CHECK (kind IN ('arrived', 'passed')),
     arrivedAt INTEGER,
     departedAt INTEGER,
@@ -145,6 +155,11 @@ const initDb = async (): Promise<void> => {
     await db.execAsync(
       'ALTER TABLE ride_stops ADD COLUMN etaMinutesFromPrevious REAL;'
     );
+  }
+  for (const column of ['lineSymbol', 'stationNumber', 'lineSymbolShape']) {
+    if (!columnNames.has(column)) {
+      await db.execAsync(`ALTER TABLE ride_stops ADD COLUMN ${column} TEXT;`);
+    }
   }
   // 期間ごとの集計は乗りはじめた時刻で絞り込む
   await db.execAsync(
@@ -215,8 +230,8 @@ const parsePath = (value: string | null): RideCoordinate[] | null => {
 
 const insertStop = (sessionId: string, stop: RideStopRecord) =>
   getDb().runAsync(
-    `INSERT INTO ride_stops (sessionId, seq, stationId, stationGroupId, stationName, lineId, lineName, lineColor, kind, arrivedAt, departedAt, distanceFromPrevious, distanceSource, latitude, longitude, pathFromPrevious, prefectureId, etaMinutesFromPrevious)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO ride_stops (sessionId, seq, stationId, stationGroupId, stationName, lineId, lineName, lineColor, lineSymbol, stationNumber, lineSymbolShape, kind, arrivedAt, departedAt, distanceFromPrevious, distanceSource, latitude, longitude, pathFromPrevious, prefectureId, etaMinutesFromPrevious)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       sessionId,
       stop.seq,
@@ -226,6 +241,9 @@ const insertStop = (sessionId: string, stop: RideStopRecord) =>
       stop.lineId,
       stop.lineName,
       stop.lineColor,
+      stop.lineSymbol ?? null,
+      stop.stationNumber ?? null,
+      stop.lineSymbolShape ?? null,
       stop.kind,
       stop.arrivedAt,
       stop.departedAt,
@@ -374,7 +392,7 @@ export const getRideSessionsStartedBetween = async (
     return [];
   }
   const rows = await db.getAllAsync<RideStopRow>(
-    `SELECT s.sessionId, s.seq, s.stationId, s.stationGroupId, s.stationName, s.lineId, s.lineName, s.lineColor, s.kind, s.arrivedAt, s.departedAt, s.distanceFromPrevious, s.distanceSource, s.latitude, s.longitude, s.pathFromPrevious, s.prefectureId, s.etaMinutesFromPrevious
+    `SELECT s.sessionId, s.seq, s.stationId, s.stationGroupId, s.stationName, s.lineId, s.lineName, s.lineColor, s.lineSymbol, s.stationNumber, s.lineSymbolShape, s.kind, s.arrivedAt, s.departedAt, s.distanceFromPrevious, s.distanceSource, s.latitude, s.longitude, s.pathFromPrevious, s.prefectureId, s.etaMinutesFromPrevious
     FROM ride_stops s JOIN ride_sessions r ON r.id = s.sessionId
     WHERE r.startedAt >= ? AND r.startedAt < ?
     ORDER BY s.sessionId, s.seq`,

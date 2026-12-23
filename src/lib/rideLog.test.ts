@@ -96,6 +96,9 @@ describe('rideLog', () => {
     // 座標の列が無い古いテーブル(table_info が列を返さない)には列を足す
     expect(sqls).toEqual(
       expect.arrayContaining([
+        'ALTER TABLE ride_stops ADD COLUMN lineSymbol TEXT;',
+        'ALTER TABLE ride_stops ADD COLUMN stationNumber TEXT;',
+        'ALTER TABLE ride_stops ADD COLUMN lineSymbolShape TEXT;',
         'ALTER TABLE ride_stops ADD COLUMN latitude REAL;',
         'ALTER TABLE ride_stops ADD COLUMN longitude REAL;',
         'ALTER TABLE ride_stops ADD COLUMN pathFromPrevious TEXT;',
@@ -122,6 +125,9 @@ describe('rideLog', () => {
         11,
         '中央線快速',
         '#F15A22',
+        null,
+        null,
+        null,
         'arrived',
         null,
         null,
@@ -163,6 +169,9 @@ describe('rideLog', () => {
         Promise.resolve(
           sql.startsWith('PRAGMA')
             ? [
+                { name: 'lineSymbol' },
+                { name: 'stationNumber' },
+                { name: 'lineSymbolShape' },
                 { name: 'latitude' },
                 { name: 'longitude' },
                 { name: 'pathFromPrevious' },
@@ -179,6 +188,34 @@ describe('rideLog', () => {
       );
       expect(sqls.some((q) => q.startsWith('ALTER TABLE'))).toBe(false);
     });
+  });
+
+  it('駅番号と記号の形を追加した駅に書き、古い駅と一緒に読み戻す', async () => {
+    const numbering = {
+      lineSymbol: 'JY',
+      stationNumber: 'JY-04',
+      lineSymbolShape: 'SQUARE',
+    };
+    await appendRideStop('s1', stop(1, numbering));
+    const [sql, params] = mockDb.runAsync.mock.calls[0];
+    expect(sql).toContain('lineSymbol, stationNumber, lineSymbolShape');
+    expect(params.slice(8, 11)).toEqual(['JY', 'JY-04', 'SQUARE']);
+    mockReads(
+      [{ id: 's1' }],
+      [
+        { sessionId: 's1', ...stop(0), stationNumber: null },
+        { sessionId: 's1', ...stop(1, numbering) },
+      ]
+    );
+    const [session] = await getRideSessionsStartedBetween(0, 2000);
+    expect(mockDb.getAllAsync).toHaveBeenCalledWith(
+      expect.stringContaining(
+        's.lineSymbol, s.stationNumber, s.lineSymbolShape'
+      ),
+      [0, 2000]
+    );
+    expect(session.stops[0].stationNumber).toBeNull();
+    expect(session.stops[1]).toMatchObject(numbering);
   });
 
   it('駅の都道府県を書く', async () => {

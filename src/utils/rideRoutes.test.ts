@@ -67,6 +67,35 @@ const ride = (
 };
 
 describe('buildRideRoutes', () => {
+  it('同じ位置では最後の駅名と同じ記録から路線色と番号を採り、以前の番号は引き継がない', () => {
+    const first = ride('first', 0, [
+      { at: A, name: '旧駅名' },
+      { at: B, name: 'B' },
+    ]);
+    const last = ride('last', MINUTE, [
+      { at: B, name: 'B' },
+      { at: A, name: '池袋', color: '#E60012' },
+    ]);
+    first.stops[0].stationNumber = 'JY-13';
+    const numbering = {
+      lineSymbol: 'M',
+      stationNumber: 'M-25',
+      lineSymbolShape: 'ROUND',
+    };
+    Object.assign(last.stops[1], { lineId: 22, ...numbering });
+    const endpoint = () =>
+      buildRideRoutes([first, last], range).stations.find(
+        (s) => s.longitude === A.longitude
+      );
+    expect(endpoint()).toMatchObject({
+      name: '池袋',
+      lineColor: '#E60012',
+      ...numbering,
+    });
+    last.stops[1].stationNumber = null;
+    expect(endpoint()?.stationNumber).toBeNull();
+  });
+
   it('検出した駅のあいだを、記録時にたどった駅で埋めて1本の線にする', () => {
     const routes = buildRideRoutes(
       [

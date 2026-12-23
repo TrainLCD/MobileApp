@@ -1,5 +1,5 @@
 import { useAtomValue } from 'jotai';
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { StyleSheet } from 'react-native';
 import MapView, {
   Circle,
@@ -8,16 +8,17 @@ import MapView, {
   Polyline,
   type Region,
 } from 'react-native-maps';
-import Typography from '~/components/Typography';
 import { DARK_MAP_STYLE, LIGHT_MAP_STYLE } from '~/constants/mapStyles';
 import { COLOR_SCHEME } from '~/models/ColorScheme';
 import { resolvedColorSchemeAtom } from '~/store/atoms/colorScheme';
 import { isLEDThemeAtom } from '~/store/atoms/theme';
+import type { RideRoutes } from '~/utils/rideRoutes';
 import {
-  getRideRouteRegion,
-  type RideRouteStation,
-  type RideRoutes,
-} from '~/utils/rideRoutes';
+  type StationLabel,
+  useRideMapLayout,
+  useRideStationLabel,
+  useRideStationLabels,
+} from './RideStationLabel';
 
 // 太さの段階(1〜3)ごとの線の太さ。カードは小さく表示するので細くする
 const LINE_WIDTHS = {
@@ -37,43 +38,26 @@ const quantizeLatitudeDelta = (delta: number): number =>
     ? 2 ** (Math.round(Math.log2(delta) * 4) / 4)
     : 0;
 const METERS_PER_LATITUDE_DEGREE = 111_000;
-// 駅名を出す駅の上限。年の表示で端の駅が多くなっても地図を埋めないようにする
-const MAX_STATION_LABELS = 30;
-
 const styles = StyleSheet.create({
   map: { flex: 1 },
-  label: {
-    fontSize: 11,
-    fontWeight: 'bold',
-    textShadowRadius: 3,
-    textShadowOffset: { width: 0, height: 0 },
-  },
 });
 
 const toLineWidth = (variant: 'card' | 'fullscreen', level: number): number =>
   LINE_WIDTHS[variant][Math.min(Math.max(level, 1), 3) - 1];
 
-const StationLabel = React.memo(
-  ({ station, isDark }: { station: RideRouteStation; isDark: boolean }) => (
-    <Marker
-      coordinate={station}
-      anchor={{ x: 0, y: 1 }}
-      // 中身が変わらないので、描き直しの負荷を避ける
-      tracksViewChanges={false}
-    >
-      <Typography
-        style={[
-          styles.label,
-          {
-            color: isDark ? '#fff' : '#222',
-            textShadowColor: isDark ? '#000' : '#fff',
-          },
-        ]}
+const LegacyStationLabel = React.memo(
+  ({ item, isDark }: { item: StationLabel; isDark: boolean }) => {
+    const { label, centerOffset } = useRideStationLabel(item, isDark);
+    return (
+      <Marker
+        coordinate={item.station}
+        centerOffset={centerOffset}
+        tracksViewChanges={false}
       >
-        {station.name}
-      </Typography>
-    </Marker>
-  )
+        {label}
+      </Marker>
+    );
+  }
 );
 
 type Props = {
@@ -99,9 +83,9 @@ export const LegacyRideRouteMapView = ({
   const isDark = isLEDTheme || colorScheme === COLOR_SCHEME.DARK;
   const isCard = variant === 'card';
 
-  const initialRegion = useMemo(
-    () => (routes.bounds ? getRideRouteRegion(routes.bounds) : undefined),
-    [routes.bounds]
+  const { size, handleLayout, terminals, initialRegion } = useRideMapLayout(
+    routes,
+    isCard
   );
   const [latitudeDelta, setLatitudeDelta] = useState(
     quantizeLatitudeDelta(initialRegion?.latitudeDelta ?? 0)
@@ -125,14 +109,10 @@ export const LegacyRideRouteMapView = ({
     shownLatitudeDelta *
     METERS_PER_LATITUDE_DEGREE *
     STATION_RADIUS_RATIO[variant];
-  const labels = useMemo(
-    () =>
-      isCard
-        ? []
-        : routes.stations
-            .filter((s) => s.isTerminal && s.name != null)
-            .slice(0, MAX_STATION_LABELS),
-    [isCard, routes.stations]
+  const labels = useRideStationLabels(
+    terminals,
+    shownLatitudeDelta,
+    size.height
   );
 
   if (!initialRegion) {
@@ -149,6 +129,7 @@ export const LegacyRideRouteMapView = ({
       initialRegion={initialRegion}
       onRegionChangeComplete={isCard ? undefined : handleRegionChangeComplete}
       onMapReady={handleMapReady}
+      onLayout={handleLayout}
       mapPadding={mapReady ? mapPadding : undefined}
       // Android はカードを静止画の地図(ライトモード)にして、スクロール中の負荷を抑える
       liteMode={isCard}
@@ -200,10 +181,10 @@ export const LegacyRideRouteMapView = ({
             />
           ))
         : null}
-      {labels.map((station) => (
-        <StationLabel
-          key={`${station.latitude},${station.longitude}`}
-          station={station}
+      {labels.map((item) => (
+        <LegacyStationLabel
+          key={`${item.station.latitude},${item.station.longitude}`}
+          item={item}
           isDark={isDark}
         />
       ))}
