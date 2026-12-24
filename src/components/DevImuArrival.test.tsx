@@ -13,7 +13,6 @@ import { useNextStation } from '~/hooks/useNextStation';
 import * as androidRideMotion from '~/lib/androidRideMotion';
 import { ImuShadowEstimator, type RouteStop } from '~/lib/imuShadow';
 import * as recordingStore from '~/lib/imuShadowRecording';
-
 import {
   ImuStopTrial,
   type StopTrialObservation,
@@ -55,10 +54,12 @@ import stationState, {
   stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
+import tuningState from '~/store/atoms/tuning';
 import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
 import * as imuTelemetry from '~/utils/imuDecisionTelemetry';
 import * as appVariant from '~/utils/isDevApp';
 import * as monotonicNowModule from '~/utils/monotonicNow';
+import * as observations from '~/utils/rideObservation';
 import * as telemetryConfig from '~/utils/telemetryConfig';
 import { createStation, createStationNumber } from '~/utils/test/factories';
 import { feedHandlingStop, handlingStopCases } from '~/utils/test/handlingStop';
@@ -1240,6 +1241,119 @@ describe('Canary ETA for a single rail leg', () => {
         route,
       };
     };
+
+    const pressureOnly = {
+      pressureReleaseConfirmed: true,
+      tunnelStop: 'pressureOnly',
+      stopProbability: null,
+    } as const;
+    const rebound = {
+      pressureReleaseConfirmed: true,
+      tunnelStop: 'scoredRebound',
+    } as const;
+
+    it.each([false, true])(
+      'rechecks only B after an unlocated pressure stop and a new braking event (reverse: %s)',
+      (reverse) => {
+        const { store, stepBy, a, b, c } = begin(reverse);
+        // B is due at 100 s, C at 230 s. The first stop cannot locate us.
+        stepBy(180, 'stop', 'running', pressureOnly);
+        expect(store.get(ambiguousImuStopAtom)).toBe(true);
+        expect(store.get(stationAtom)).toBe(a);
+        stepBy(10, 'stop', 'running');
+        // A delayed restart confirmation must not shorten the measured run.
+        stepBy(36, 'running', 'running', { vibrationStartMs: 211000 });
+        expect(store.get(displayArrivedAtom)).toBe(false);
+        stepBy(84, 'stop', 'running', rebound);
+        expect(store.get(locationAtom)).toBeNull();
+        expect(store.get(stationForHeaderAtom)).toBe(b);
+        expect(store.get(displayArrivedAtom)).toBe(true);
+        expect(store.get(ambiguousImuStopAtom)).toBe(false);
+        expect(store.get(currentStationVisitAtom)).toMatchObject({
+          station: b,
+          timestamp: Date.now(),
+          source: 'imu',
+        });
+        expect(store.get(lastImuArrivalAtom)?.etaRoute?.targetIndex).toBe(1);
+        stepBy(30, 'running');
+        expect(store.get(imuEtaTargetAtom)).toBe(c);
+        stepBy(100, 'stop');
+        expect(store.get(stationForHeaderAtom)).toBe(c);
+      }
+    );
+
+    it.each([
+      'motion confirmed the first stop',
+      'motion stopped during the hold',
+      'following station already due',
+      'missing restart onset',
+      'missing dwell',
+      'long dwell',
+      'short run',
+      'long run',
+      'position before hold',
+      'position after restart',
+      'gap',
+      'correction',
+      'no rebound',
+      'intervening stop',
+    ])('keeps the original hold without independent evidence: %s', (reason) => {
+      const { store, stepBy, a, fix, route } = begin(false, (_, rows) => {
+        if (reason === 'missing dwell')
+          rows[1].departureCumulativeMinutes = null;
+      });
+      if (reason === 'position before hold') fix(1000);
+      const held = reason === 'following station already due' ? 230 : 180;
+      stepBy(
+        held,
+        'stop',
+        'running',
+        reason === 'motion confirmed the first stop' ? rebound : pressureOnly
+      );
+      expect(store.get(ambiguousImuStopAtom)).toBe(true);
+      const motionDelay = reason === 'motion stopped during the hold' ? 1 : 0;
+      if (motionDelay) stepBy(motionDelay, 'stop', 'stop');
+      // The tolerance is strictly less than half the shorter interval (15 s).
+      const dwell = reason === 'long dwell' ? 45 : 30;
+      stepBy(
+        dwell + 2 - motionDelay,
+        'running',
+        'running',
+        reason === 'missing restart onset'
+          ? {}
+          : {
+              vibrationStartMs: (1 + held + dwell) * 1000,
+            }
+      );
+      if (reason === 'position after restart') {
+        fix(1000);
+        act(() => store.set(locationAtom, null));
+      }
+      if (reason === 'gap') act(() => store.set(recordedRidePhaseAtom, null));
+      if (reason === 'correction')
+        act(() =>
+          store.set(manualStationCorrectionAtom, {
+            station: a,
+            stations: route,
+            location: null,
+          })
+        );
+      if (reason === 'intervening stop') {
+        stepBy(20, 'stop', 'running', pressureOnly);
+        stepBy(32, 'running', 'running', { vibrationStartMs: 263000 });
+      }
+      const run =
+        reason === 'short run' ? 85 : reason === 'long run' ? 115 : 100;
+      stepBy(
+        run - 2,
+        'stop',
+        'running',
+        reason === 'no rebound' ? pressureOnly : rebound
+      );
+      stepBy(15, 'stop', 'running', rebound);
+      expect(store.get(stationAtom)).toBe(a);
+      expect(store.get(lastImuArrivalAtom)).toBeNull();
+    });
 
     it('does not count a previous motion stop after a pressure-only restart', () => {
       const { store, stepBy, stopFix, restartFix, e } = begin();
@@ -3653,3 +3767,47 @@ it('uses vibrationStartMs when checking whether a post-stop restart crossed the 
     AppState.currentState = previous;
   }
 });
+
+it.each([true, false])(
+  'observes the active leg on consent without restarting motion (recording=%s)',
+  async (recording) => {
+    jest.replaceProperty(telemetryConfig, 'isTelemetryEnabledByBuild', true);
+    const observe = jest
+      .spyOn(observations, 'observeRide')
+      .mockResolvedValue(true);
+    const store = createStore();
+    const stops = [1, 2].map((id) =>
+      createStation(id, { line: { transportType: TransportType.Rail } })
+    );
+    mockNextByOrigin = new Map([[1, stops[1]]]);
+    store.set(imuShadowEnabledAtom, true);
+    store.set(imuRecordingActiveAtom, recording);
+    store.set(stationsAtom, stops);
+    store.set(stationAtom, stops[0]);
+    store.set(selectedDirectionAtom, 'INBOUND');
+    store.set(selectedBoundAtom, stops[1]);
+    const previous = AppState.currentState;
+    AppState.currentState = 'active';
+    const view = render(
+      <Provider store={store}>
+        <EnabledImuArrival />
+      </Provider>
+    );
+    const legs = () => observe.mock.calls.filter(([, kind]) => kind === 'leg');
+    try {
+      await act(async () => {});
+      const count = mockAddListener.mock.calls.length;
+      expect(legs()).toHaveLength(0);
+      act(() =>
+        store.set(tuningState, (old) => ({ ...old, telemetryEnabled: true }))
+      );
+      expect(legs()).toHaveLength(1);
+      expect(legs()[0][3]).toMatchObject({ fromId: 1, toId: 2 });
+      expect(mockAddListener).toHaveBeenCalledTimes(count);
+    } finally {
+      view.unmount();
+      AppState.currentState = previous;
+      observe.mockRestore();
+    }
+  }
+);

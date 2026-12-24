@@ -1,6 +1,7 @@
 import type { DeviceMotionMeasurement } from 'expo-sensors';
 import {
   getMotionSampleTimeMs,
+  horizontalAcceleration,
   MAX_GAP_SECONDS,
   type MotionSample,
 } from './imuShadow';
@@ -15,21 +16,39 @@ const withinMotionWindow = (timeMs: number, seconds: number | undefined) => {
 };
 
 export const readMotionSample = (
-  data: DeviceMotionMeasurement
+  data: DeviceMotionMeasurement & {
+    rawGravity?: DeviceMotionMeasurement['acceleration'];
+  }
 ): MotionSample | null => {
   const timeMs = getMotionSampleTimeMs(data.acceleration?.timestamp);
   if (
     timeMs == null ||
+    !data.acceleration ||
     !data.accelerationIncludingGravity ||
+    ![
+      data.acceleration.x,
+      data.acceleration.y,
+      data.acceleration.z,
+      data.accelerationIncludingGravity.x,
+      data.accelerationIncludingGravity.y,
+      data.accelerationIncludingGravity.z,
+    ].every(Number.isFinite) ||
+    (data.rawGravity != null &&
+      !withinMotionWindow(timeMs, data.rawGravity.timestamp)) ||
     !withinMotionWindow(timeMs, data.accelerationIncludingGravity.timestamp)
   )
     return null;
-  return {
+  const sample: MotionSample = {
     timeMs,
     acceleration: data.acceleration,
     accelerationIncludingGravity: data.accelerationIncludingGravity,
     rotationDegPerSecond:
       data.rotationRate == null ||
+      ![
+        data.rotationRate.alpha,
+        data.rotationRate.beta,
+        data.rotationRate.gamma,
+      ].every(Number.isFinite) ||
       !withinMotionWindow(timeMs, data.rotationRate.timestamp)
         ? null
         : Math.hypot(
@@ -39,6 +58,32 @@ export const readMotionSample = (
           ),
     rotation: data.rotation,
   };
+  // Android subtracts twice the latest gravity from the raw accelerometer.
+  // Only repair an impossible result when both components of linear - gravity
+  // were actually measured at the very same instant. Never extrapolate.
+  const { rawGravity: g, acceleration: a } = data;
+  if (
+    g &&
+    g.timestamp === a.timestamp &&
+    data.accelerationIncludingGravity.timestamp !== a.timestamp &&
+    sample.rotationDegPerSecond != null &&
+    Number.isFinite(g.x) &&
+    Number.isFinite(g.y) &&
+    Number.isFinite(g.z) &&
+    !horizontalAcceleration(sample)
+  ) {
+    const aligned = {
+      ...sample,
+      accelerationIncludingGravity: {
+        x: a.x - g.x,
+        y: a.y - g.y,
+        z: a.z - g.z,
+        timestamp: a.timestamp,
+      },
+    };
+    if (horizontalAcceleration(aligned)) return aligned;
+  }
+  return sample;
 };
 
 export const subscribeImuTrialField = async (

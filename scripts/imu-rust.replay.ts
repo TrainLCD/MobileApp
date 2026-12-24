@@ -303,6 +303,52 @@ test('pressure series, vibration departure, commit and resume without assistance
   expect(stop).toBe(true);
 });
 
+test.each([0.149, 0.15, 0.2])(
+  'checks horizontal vibration of %s m/s² before backdating a restart',
+  (vibration) => {
+    const run = replay();
+    const trial = run.trial();
+    const pressure = new BarometerWindow();
+    trial.startFromMovingFix(0);
+    trial.guidanceLeg = {
+      ...leg,
+      etaSeconds: 60,
+      getDepartureSensorMs: () => 0,
+    };
+    let stopped = false;
+    let restart: ReturnType<typeof trial.step> = null;
+    for (let i = 0; i <= 700; i++) {
+      const t = i * 100;
+      trial.addField(t, 50 + (stopped ? 10 * (i % 2) : 0));
+      if (i % 10 === 0) pressure.add(t, i < 180 ? 1021 : 1020);
+      // The alternating horizontal acceleration averages to zero even
+      // during a real vibration-only departure. Acceleration resumes at 68 s.
+      const x = !stopped
+        ? 0.18 * Math.sin(i * 1.5)
+        : i >= 680
+          ? 0.65
+          : vibration * (-1) ** i;
+      const decision = trial.step(
+        sample(t, x, 2, 0, 0.2 * Math.sin(i * 1.3)),
+        true,
+        undefined,
+        pressure
+      );
+      if (!stopped && decision?.assistedPhase === 'stop') {
+        expect(decision.tunnelStop).toBe('pressureOnly');
+        trial.markArrivalApplied();
+        stopped = true;
+      }
+      if (stopped && decision?.assistedPhase === 'running')
+        restart ??= decision;
+    }
+    run.verify();
+    if (vibration < 0.15)
+      expect(restart?.accelerationStartMs).toBeGreaterThanOrEqual(67900);
+    else expect(restart?.vibrationStartMs).toBe(38500);
+  }
+);
+
 test('training clock boundaries use seconds and the frozen stop forest', () => {
   const run = replay();
   const trial = run.trial();
@@ -594,5 +640,323 @@ test.each([
     }
     run.verify();
     expect(stops).toEqual(expected ? [35000] : []);
+  }
+);
+
+test('distance candidates recheck the ETA gate while stopped with both tracks near the station', () => {
+  const run = replay();
+  const estimator = run.estimator({ ...leg, etaSeconds: 80 });
+  for (let i = 0; i <= 480; i++) {
+    const x = i <= 100 ? 1 : i <= 300 ? 0 : i <= 400 ? -1 : 0;
+    const value = estimator.step(sample(i * 100, x));
+    if (i >= 440) expect(value.phase).toBe('stopped');
+    expect(value.arrivalCandidate).toBe(i === 480);
+  }
+  run.verify();
+});
+
+test('the native stream and normalized Android input agree on calibration and short departures', () => {
+  const { readMotionSample } = jest.requireActual<
+    typeof import('../src/lib/imuShadowSensor')
+  >('../src/lib/imuShadowSensor');
+  const events: ImuEvent[] = [];
+  const run = replay();
+  const trial = run.trial();
+  for (let i = 0; i <= 15; i++) {
+    const timestamp = i / 10;
+    const data = {
+      interval: 100,
+      orientation: 0 as const,
+      acceleration: { x: 0.55, y: 0, z: 0, timestamp },
+      accelerationIncludingGravity: {
+        x: 0.55,
+        y: 0,
+        z: i === 7 ? -13 : -9.81,
+        timestamp: i === 7 ? 0.6 : timestamp,
+      },
+      rawGravity: { x: 0, y: 0, z: 9.81, timestamp },
+      rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp },
+      rotation: { alpha: 0, beta: 0, gamma: 0, timestamp },
+    };
+    const input = readMotionSample(data);
+    if (!input) throw new Error('expected a complete frame');
+    trial.step(input, false, undefined, undefined, data);
+    events.push({
+      kind: 'motion',
+      sample: input,
+      magnetic: false,
+      diagnostics: true,
+    });
+  }
+  expect(run.verify().deviceMotion).toBe(16);
+  const { stdout, status } = spawnSync(binary, [], {
+    input: `${events.map((e) => JSON.stringify(e)).join('\n')}\n`,
+    encoding: 'utf8',
+  });
+  expect(status).toBe(0);
+  const frames = stdout
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  expect(frames[1].calibrating).toBe(true);
+  expect(frames[7].calibrating).toBe(true);
+  expect(frames[11]).toMatchObject({
+    calibrating: false,
+    decision: { guardedRestart: 'running' },
+  });
+});
+
+test.each([
+  'turn during braking',
+  'turn ended',
+  'brief final turn',
+  'turn without reversal',
+  'coasting',
+  'brake then coast',
+  'reaccelerating',
+  'missing attitude',
+  'stale attitude',
+  'invalid attitude',
+  'sparse motion',
+  'no fading',
+  'incomplete motion',
+  'new departure',
+  'early stop',
+  'strong field',
+  'no tunnel wave',
+  'pressure still varying',
+  'settled before ETA',
+  'late release',
+] as const)('turning phone in a tunnel: %s', (scenario) => {
+  const run = replay();
+  const trial = run.trial();
+  const pressure = new BarometerWindow();
+  trial.startFromMovingFix(0);
+  trial.guidanceLeg = {
+    ...leg,
+    etaSeconds:
+      scenario === 'early stop'
+        ? 50
+        : scenario === 'settled before ETA'
+          ? 45
+          : 40,
+    getDepartureSensorMs: () => (scenario === 'new departure' ? 20000 : 0),
+  };
+  const stops: number[] = [];
+  for (let i = 0; i <= 400; i++) {
+    const t = i * 100;
+    trial.addField(t, 50 + (i % 2) * (scenario === 'strong field' ? 60 : 10));
+    if (i % 10 === 0) {
+      const drop = scenario === 'no tunnel wave' ? 0 : 1;
+      const residual =
+        scenario === 'pressure still varying'
+          ? i % 20 === 0
+            ? 0.4
+            : 0.3
+          : scenario === 'settled before ETA' || scenario === 'late release'
+            ? 0.4
+            : 0.18;
+      pressure.add(t, i < 180 ? 1020 + drop : i < 300 ? 1020 : 1020 - residual);
+    }
+    if (scenario === 'sparse motion' && (i === 275 || i === 276)) continue;
+    if (scenario === 'incomplete motion' && i === 275) {
+      trial.noteIncompleteMotion(t);
+      continue;
+    }
+    // Half a turn would reverse the sign in phone coordinates even on
+    // a moving train. Only a real reversal should survive the projection.
+    const finalTurn =
+      scenario === 'turn ended'
+        ? Number.POSITIVE_INFINITY
+        : scenario === 'brief final turn'
+          ? 390
+          : 360;
+    const yaw =
+      Math.PI *
+      (Math.max(0, Math.min(1, (i - 240) / 40)) +
+        Math.max(0, (i - finalTurn) / 40));
+    let force = i < 280 ? -0.6 : i < 360 ? 0.5 : 0.2;
+    if (scenario === 'turn without reversal') force = Math.abs(force);
+    if (
+      scenario === 'coasting' ||
+      (scenario === 'brake then coast' && i >= 280)
+    )
+      force = 0;
+    if (scenario === 'no fading' && i >= 360) force = 0.5;
+    if (scenario === 'reaccelerating' && i >= 360) force = 0.8;
+    const motion = sample(
+      t,
+      force * Math.cos(yaw),
+      (i >= 240 && i < 280) || i > finalTurn ? 45 : 0,
+      -force * Math.sin(yaw)
+    );
+    if (scenario === 'missing attitude' && i === 260)
+      motion.rotation = undefined;
+    else if (motion.rotation) {
+      motion.rotation.alpha =
+        scenario === 'invalid attitude' && i === 220 ? Number.NaN : yaw;
+      if (scenario === 'stale attitude' && i === 260)
+        motion.rotation.timestamp = 0;
+    }
+    const obs = trial.step(motion, true, undefined, pressure);
+    if (obs?.pressureReleaseConfirmed) stops.push(t);
+  }
+  run.verify();
+  if (scenario === 'turn during braking' || scenario === 'late release') {
+    expect(stops).toHaveLength(1);
+    expect(stops[0]).toBeGreaterThanOrEqual(36000);
+    if (scenario === 'late release') expect(stops[0]).toBe(40000);
+  } else expect(stops).toEqual([]);
+});
+
+test.each([
+  'quiet release',
+  'scored release',
+  'before ETA',
+  'no tunnel wave',
+  'pressure still changing',
+  'field still changing',
+  'missing attitude',
+  'interrupted brake',
+  'no turn during braking',
+  'turn without reversal',
+  'rebound drifts sideways',
+  'short brake',
+  'no decay',
+  'reaccelerating',
+] as const)('phone settles between braking and release: %s', (scenario) => {
+  const run = replay();
+  const trial = run.trial();
+  const pressure = new BarometerWindow();
+  trial.startFromMovingFix(0);
+  trial.guidanceLeg = {
+    ...leg,
+    etaSeconds: scenario === 'before ETA' ? 40.001 : 40,
+    getDepartureSensorMs: () => 0,
+  };
+  const stops = [];
+  let yaw = 0;
+  for (let i = 0; i <= 400; i++) {
+    const t = i * 100;
+    const noisy = i < 380 || scenario === 'field still changing';
+    trial.addField(t, 50 + (i % 2) * (noisy ? 10 : 1));
+    if (i % 10 === 0) {
+      const wave = i < 180 && scenario !== 'no tunnel wave';
+      const drift = scenario === 'pressure still changing' && i >= 390;
+      pressure.add(t, wave ? 1021 : i < 300 || drift ? 1020 : 1019.84);
+    }
+    // Rotate through 180 degrees during the first half of the brake.
+    // Compute both phone axes from the same rate as the measured attitude.
+    const turning =
+      i > 160 && i <= 200 && scenario !== 'no turn during braking';
+    const rate = turning ? 45 : (i <= 320 ? 4 : 2) * (1 + Math.cos(i));
+    yaw += (rate * Math.PI) / 1800;
+    if (scenario === 'interrupted brake' && i === 185) {
+      trial.noteIncompleteMotion(t);
+      continue;
+    }
+    const brakeEnds = scenario === 'short brake' ? 200 : 240;
+    let force =
+      i <= brakeEnds ? -0.8 : i <= 360 ? -0.1 : i <= 380 ? 0.48 : 0.34;
+    if (scenario === 'turn without reversal') force = Math.abs(force);
+    if (scenario === 'no decay' && i > 380) force = 0.48;
+    if (scenario === 'reaccelerating' && i > 395) force = 0.8;
+    force += 0.1 * Math.sin(i * 1.5);
+    const vibration = scenario === 'scored release' ? 0.6 : 0.3;
+    // Two aligned release windows can straddle the perpendicular to braking.
+    const direction =
+      scenario === 'rebound drifts sideways' && i > 360
+        ? yaw - ((i <= 380 ? 78 : 102) * Math.PI) / 180
+        : yaw;
+    const motion = sample(
+      t,
+      force * Math.cos(direction),
+      rate,
+      -force * Math.sin(direction),
+      (i <= 320 ? vibration : 0.15) * Math.sin(i * 2.4)
+    );
+    if (scenario === 'missing attitude' && i === 185)
+      motion.rotation = undefined;
+    else if (motion.rotation) motion.rotation.alpha = yaw;
+    const decision = trial.step(motion, true, undefined, pressure);
+    if (decision?.pressureReleaseConfirmed)
+      stops.push([t, decision.tunnelStop]);
+  }
+  run.verify();
+  if (scenario === 'quiet release') expect(stops).toEqual([[40000, undefined]]);
+  else if (scenario === 'scored release')
+    expect(stops).toEqual([[40000, 'scoredRebound']]);
+  else expect(stops).toEqual([]);
+});
+
+// Drive both horizontal components, angular speed and attitude from the
+// same turn. Only the attitude sensor can lag the motion sample.
+const spin = {
+  reversal: true,
+  turn: 45,
+  finalTurn: 300,
+  recent: 0.2,
+  current: 0.2,
+  delay: 0,
+};
+const turnBack = { ...spin, turn: -135, finalTurn: 135 };
+test.each([
+  { ...spin, stop: true },
+  { ...spin, current: 0.8, stop: false },
+  { ...spin, finalTurn: 45, current: 0.8, stop: false },
+  // Six quiet samples end both runs. The preceding 15 samples put the
+  // two-second mean just below or above 0.55 m/s².
+  { ...turnBack, recent: 0.68, stop: true },
+  { ...turnBack, recent: 0.7, stop: false },
+  { ...turnBack, reversal: false, stop: false },
+  { ...turnBack, reversal: false, delay: 4, stop: false },
+  { ...turnBack, delay: 1, stop: true },
+  { ...turnBack, turn: -149, finalTurn: 149, delay: 1, stop: true },
+  { ...turnBack, turn: -150, finalTurn: 150, delay: 1, stop: false },
+])(
+  'reversal=$reversal, turn=$turn to $finalTurn deg/s, force=$recent to $current, attitude delay=$delay ticks',
+  ({ reversal, turn, finalTurn, recent, current, delay, stop }) => {
+    const run = replay();
+    const trial = run.trial();
+    const pressure = new BarometerWindow();
+    trial.startFromMovingFix(0);
+    trial.guidanceLeg = { ...leg, getDepartureSensorMs: () => 0 };
+    const stops: number[] = [];
+    const angles: number[] = [];
+    for (let i = 0; i <= 400; i++) {
+      const t = i * 100;
+      trial.addField(t, 50 + (i % 2) * 10);
+      if (i % 10 === 0) {
+        pressure.add(t, i < 180 ? 1021 : i < 300 ? 1020 : 1019.6);
+      }
+      // Turn back throughout release, or spin only as acceleration resumes.
+      let rate = i > 240 && i <= 280 ? turn : 0;
+      if (turn < 0 && i > 280) rate = finalTurn;
+      if (turn > 0 && i > 360) rate = i > 395 ? finalTurn : turn;
+      const yaw = (angles[i - 1] ?? 0) + (rate * Math.PI) / 1800;
+      angles.push(yaw);
+      let force = i < 360 ? 0.5 : 0.2;
+      if (i < 280) force = reversal ? -0.6 : 0.6;
+      if (i >= 380) force = i < 395 ? recent : current;
+      const motion = sample(
+        t,
+        force * Math.cos(yaw),
+        Math.abs(rate),
+        -force * Math.sin(yaw)
+      );
+      const pose = Math.max(0, i - delay);
+      motion.rotation = {
+        alpha: angles[pose],
+        beta: 0,
+        gamma: 0,
+        timestamp: pose / 10,
+      };
+      if (
+        trial.step(motion, true, undefined, pressure)?.pressureReleaseConfirmed
+      )
+        stops.push(t);
+    }
+    run.verify();
+    expect(stops).toEqual(stop ? [40000] : []);
   }
 );

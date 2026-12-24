@@ -1,13 +1,19 @@
 import { setAudioModeAsync } from 'expo-audio';
-import { useAtomValue } from 'jotai';
+import { useAtomValue, useStore } from 'jotai';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { Platform } from 'react-native';
 import { TransportType } from '~/@types/graphql';
 import { isRemoteTTSEnabled } from '~/lib/remoteConfig';
+import { selectedLineAtom } from '~/store/atoms/line';
+import { autoModeEnabledAtom } from '~/store/atoms/navigation';
+import { telemetryEnabledAtom } from '~/store/atoms/telemetry';
+import { observeRide } from '~/utils/rideObservation';
+import { rideTrace } from '~/utils/rideTrace';
 import speechState, { resetFirstSpeechAtom } from '../store/atoms/speech';
 import {
   ambiguousImuStopAtom,
   displayArrivedAtom,
+  rideKeyAtom,
   selectedBoundAtom,
 } from '../store/atoms/station';
 import { computeSuppressionDecision } from '../utils/computeSuppressionDecision';
@@ -45,9 +51,11 @@ type Announcement = {
   textEn: string;
   remoteEn: string;
   nextKey?: string;
+  onStart?: () => void;
 };
 
 export const useTTS = (): void => {
+  const store = useStore();
   const { enabled, backgroundEnabled, ttsEnabledLanguages } =
     useAtomValue(speechState);
   const ambiguous = useAtomValue(ambiguousImuStopAtom);
@@ -226,7 +234,7 @@ export const useTTS = (): void => {
   );
 
   const speechWithText = useCallback(
-    ({ textJa: ja, textEn: en, remoteEn, nextKey }: Announcement) => {
+    ({ textJa: ja, textEn: en, remoteEn, nextKey, onStart }: Announcement) => {
       if (!ja.length || !en.length || !isLoadableRef.current) {
         return;
       }
@@ -256,6 +264,7 @@ export const useTTS = (): void => {
       let started = false;
       const onSpeechStarted = () => {
         if (isStaleRun()) return;
+        if (!started) onStart?.();
         started = true;
         if (firstSpeechRef.current) {
           firstSpeechRef.current = false;
@@ -420,7 +429,33 @@ export const useTTS = (): void => {
     }
     if (suppressed) return;
 
-    const announcement = { textJa, textEn, remoteEn, nextKey };
+    const announcement: Announcement = { textJa, textEn, remoteEn, nextKey };
+    if (!isBus && !store.get(autoModeEnabledAtom)) {
+      // Synthesis can outlive a visit or a change in consent. Keep the route
+      // guard independent of telemetry and never start a trace before opt-in.
+      const ride = store.get(rideKeyAtom);
+      const line = store.get(selectedLineAtom)?.id;
+      const requested = store.get(telemetryEnabledAtom)
+        ? rideTrace(store)
+        : null;
+      const requestedVisitOrder = requested?.context.visitOrder;
+      announcement.onStart = () => {
+        if (
+          !store.get(telemetryEnabledAtom) ||
+          store.get(autoModeEnabledAtom) ||
+          store.get(rideKeyAtom) !== ride ||
+          store.get(selectedLineAtom)?.id !== line
+        )
+          return;
+        void observeRide(store, 'speech', Date.now(), {
+          ...(requestedVisitOrder != null && rideTrace(store) === requested
+            ? { requestedVisitOrder }
+            : {}),
+          stationId: ttsResult.stationId ?? null,
+          state: stoppingState,
+        });
+      };
+    }
 
     // 再生中なら最新のテキストをpendingに記録して完了時にトリガー
     if (playingRef.current) {
@@ -433,6 +468,9 @@ export const useTTS = (): void => {
     speechWithTextRef.current?.(announcement);
   }, [
     ambiguous,
+    store,
+    isBus,
+    ttsResult.stationId,
     finishPlaying,
     arrived,
     enabled,

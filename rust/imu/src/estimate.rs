@@ -67,6 +67,9 @@ impl Estimator {
         }
         state
     }
+    pub fn calibrating(&self) -> bool {
+        self.phase == Phase::Waiting && self.calibration_seconds > 0.
+    }
     pub fn departure() -> Self {
         Self::new(
             Leg {

@@ -13,9 +13,10 @@ import {
   MAX_GAP_SECONDS,
   nextScheduledVisit,
 } from '~/lib/imuShadow';
-import type { StopTrialPhase } from '~/lib/imuStopTrial';
+import type { StopTrialObservation, StopTrialPhase } from '~/lib/imuStopTrial';
 import type { RideGuidance } from '~/lib/rideGuidance/engine';
 import { matchesStopFix } from '~/lib/rideGuidance/stopFix';
+import type { StopInput } from '~/lib/rideGuidance/types';
 import type {
   activeImuDepartureAtom,
   ImuEtaDeparture,
@@ -76,7 +77,14 @@ type OriginRun = {
   lastFix?: LocationObject;
 };
 
-export type RecoveryRun = HeldStopRun | OriginRun;
+type PressureRestart = {
+  kind: 'pressure-restart';
+  departure: Departure;
+  stopSeconds: number;
+  restartSeconds: number;
+};
+
+export type RecoveryRun = HeldStopRun | OriginRun | PressureRestart;
 export type ComparisonStop = {
   departure: Departure;
   elapsed: number;
@@ -106,6 +114,7 @@ export class ImuStopRecovery {
     sensorMs: number;
     observedAt: number;
     fixes: LocationObject[];
+    pressureOnly: boolean;
     attempt?: {
       fixTimestamp?: number;
       elapsed: number;
@@ -113,6 +122,7 @@ export class ImuStopRecovery {
     };
   };
   private run?: RecoveryRun;
+  private lastFixMs = Number.NEGATIVE_INFINITY;
   private motionStopped = false;
   private pressureGuard?: 'armed' | 'waiting';
 
@@ -145,15 +155,31 @@ export class ImuStopRecovery {
 
   observeStop(
     phase: StopTrialPhase | null,
-    motion: StopTrialPhase | undefined,
-    sensorMs: number
+    observation: StopTrialObservation | null,
+    sensorMs: number,
+    alreadyHeld: boolean
   ) {
     // Pressure may already have restarted while motion still reports the
     // previous stop. Only a new motion transition can precede the live stop.
     const wasStopped = this.motionStopped;
-    this.motionStopped = motion === 'stop';
+    this.motionStopped = observation?.guardedRestart === 'stop';
     if (phase === 'stop' || (this.motionStopped && !wasStopped)) {
-      this.stop ??= { sensorMs, observedAt: Date.now(), fixes: [] };
+      // Only the very next stop edge can corroborate a pressure-only hold.
+      // Neither a later score in this dwell nor another restart can retry it.
+      if (
+        this.run?.kind === 'pressure-restart' &&
+        (phase !== 'stop' || observation?.tunnelStop !== 'scoredRebound')
+      )
+        this.run = undefined;
+      this.stop ??= {
+        sensorMs,
+        observedAt: Date.now(),
+        fixes: [],
+        pressureOnly:
+          !alreadyHeld &&
+          observation?.guardedRestart === 'running' &&
+          observation.tunnelStop === 'pressureOnly',
+      };
     } else if (!this.motionStopped && this.stop) {
       // No pressure confirmation before motion resumed. Do not pair signals
       // from opposite sides of an intervening stop.
@@ -162,12 +188,25 @@ export class ImuStopRecovery {
     }
   }
 
+  observeDwell(motion?: StopTrialPhase) {
+    // Motion can confirm the stop after the pressure transition. Once it
+    // does, a later return to running does not make this a weak stop again.
+    if (this.stop && motion !== 'running') this.stop.pressureOnly = false;
+  }
+
   observeFix(
     fix: LocationObject | null,
     lookbackMs?: number,
     motionMs?: number | null
   ): ComparisonStop | undefined {
-    if (!fix || (!this.stop && !this.run)) return;
+    if (!fix) return;
+    this.lastFixMs = Math.max(this.lastFixMs, fix.timestamp);
+    if (
+      this.run?.kind === 'pressure-restart' &&
+      this.lastFixMs >= (this.run.departure.etaDeparture?.observedAtMs ?? 0)
+    )
+      this.run = undefined;
+    if (!this.stop && !this.run) return;
     const now = Date.now();
     const age = now - fix.timestamp;
     if (!(age >= 0 && age <= LOCATION_TIME_INTERVAL)) return;
@@ -199,7 +238,11 @@ export class ImuStopRecovery {
           elapsed: attempt.elapsed,
           sensorMs,
         };
-    } else if (this.run && fix.timestamp > this.run.restartAt) {
+    } else if (
+      this.run &&
+      this.run.kind !== 'pressure-restart' &&
+      fix.timestamp > this.run.restartAt
+    ) {
       this.run.restartFix ??= fix;
       if (this.run.kind === 'unresolved-restart') this.run.lastFix = fix;
     }
@@ -240,6 +283,23 @@ export class ImuStopRecovery {
         };
       return;
     }
+    if (
+      stop.pressureOnly &&
+      !departure.unresolvedRestart &&
+      departure.etaApproaching &&
+      this.lastFixMs < first.observedAtMs &&
+      (!fix || fix.timestamp < first.observedAtMs) &&
+      motion === 'running' &&
+      restartMs < sensorMs
+    ) {
+      this.run = {
+        kind: 'pressure-restart',
+        departure,
+        stopSeconds: (stop.sensorMs - first.sensorMs) / 1000,
+        restartSeconds,
+      };
+      return;
+    }
     const stopFix = stop.fixes.findLast((f) => f.timestamp <= restartAt);
     if (
       !stopFix ||
@@ -271,6 +331,11 @@ export class ImuStopRecovery {
   ) {
     const { stop, run } = this;
     if (!stop || (!run && !comparison)) return;
+    if (run?.kind === 'pressure-restart') {
+      // Use only the time at this stop edge. No retry during the dwell.
+      this.run = undefined;
+      return { run, elapsed };
+    }
     const previous = stop.attempt;
     const now = Date.now();
     const observedElapsed = previous?.elapsed ?? elapsed;
@@ -556,7 +621,8 @@ export const restartedFromOrigin = (
 const nearScheduledArrival = (
   departure: Departure,
   elapsed: number,
-  now: number
+  now: number,
+  observedDwell?: number
 ) => {
   const { etaRoute, etaDeparture, leg } = departure;
   const eta = leg.etaSeconds;
@@ -581,13 +647,44 @@ const nearScheduledArrival = (
     departureCumulativeMinutes === cumulativeMinutes
   )
     return (
+      observedDwell == null &&
       service.visits.at(-1)?.includes(targetIndex) === true &&
       Math.abs(Math.round((elapsed - eta) * 1000)) <
         Math.min(Math.round(eta * 1000) / 2, LOCATION_TIME_INTERVAL)
     );
+  const dwell = (departureCumulativeMinutes - cumulativeMinutes) * 60;
+  // Timetable minutes can represent a millisecond tie just above or below
+  // the boundary. Compare both intervals on the same clock for a restart.
+  if (observedDwell != null) {
+    const toleranceMs = Math.round(Math.min(eta, dwell) * 1000) / 2;
+    return (
+      Math.abs(Math.round((elapsed - eta) * 1000)) < toleranceMs &&
+      Math.abs(Math.round((observedDwell - dwell) * 1000)) < toleranceMs
+    );
+  }
+  return Math.abs(elapsed - eta) < Math.min(eta, dwell) / 2;
+};
+
+// A pressure-only stop may have preceded the actual platform. Only recheck
+// the original target if both the dwell and the new run fit its timetable.
+export const canRecheckPressureStop = (
+  run: PressureRestart,
+  fix: LocationObject | null,
+  missed: NonNullable<StopInput['missed']>,
+  now: number
+) => {
+  const { departure, stopSeconds, restartSeconds } = run;
   return (
-    Math.abs(elapsed - eta) <
-    Math.min(eta, (departureCumulativeMinutes - cumulativeMinutes) * 60) / 2
+    departure.ambiguousStopAt != null &&
+    departure.etaDeparture != null &&
+    (!fix || fix.timestamp < departure.etaDeparture.observedAtMs) &&
+    Math.round(stopSeconds * 1000) < Math.round(missed.following * 1000) &&
+    nearScheduledArrival(
+      departure,
+      missed.elapsed - restartSeconds,
+      now,
+      restartSeconds - stopSeconds
+    )
   );
 };
 

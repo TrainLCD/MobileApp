@@ -45,6 +45,7 @@ export function rideTrial(
       aboveThresholdMs: number | null;
       restartLookbackMs: number;
     }>({ kind: 'trialStatus' });
+  let calibrating = false;
   let last: number | null = null;
   let phase: StopTrialPhase = 'waiting';
   return {
@@ -84,16 +85,34 @@ export function rideTrial(
         return null;
       window?.observeClock(sensorMs);
       const previous = last;
-      const { decision, lastMotionTimeMs } = send<{
+      const {
+        decision,
+        lastMotionTimeMs,
+        calibrating: current,
+      } = send<{
+        calibrating?: boolean;
         decision: StopTrialObservation | null;
         lastMotionTimeMs: number | null;
       }>({
         kind: 'motion',
+        diagnostics: !!diagnose,
         sample: motionInput(sample),
         magnetic,
         leg: guidance(this.guidanceLeg),
         pressure: pressure(window, sensorMs),
       });
+      if (current != null && calibrating !== current) {
+        diagnose?.({
+          kind: 'calibration',
+          sensorMs,
+          state: current
+            ? 'started'
+            : decision?.accelerationStartMs != null
+              ? 'confirmed'
+              : 'interrupted',
+        });
+        calibrating = current;
+      }
       last = lastMotionTimeMs;
       if (last == null) {
         if (previous != null) {

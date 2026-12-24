@@ -276,6 +276,9 @@ impl Guided {
             self.vibration_start.unwrap_or(self.base.since)
         }
     }
+    pub fn calibrating(&self) -> bool {
+        self.base.detector.calibrating()
+    }
     pub fn acceleration_at(&self, t: f64) -> Option<f64> {
         self.base.detector.start.filter(|_| self.base.since == t)
     }
@@ -353,7 +356,9 @@ impl Guided {
         if let Some(start) = self.e.vibrating
             && t - start >= VIBRATION_MS
         {
-            if self.phase == Stop && s.check_dwell && (favors_stop || damping(s.frames, t / 1000.))
+            if self.phase == Stop
+                && s.check_dwell
+                && (favors_stop || dwell_vibration(s.frames, t / 1000.))
             {
                 self.e.vibrating = None;
                 self.e.stable_at = None;

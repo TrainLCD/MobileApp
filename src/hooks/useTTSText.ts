@@ -47,6 +47,7 @@ export interface TTSTextResult {
   text: [string, string] | [];
   remoteTextEn?: string;
   nextAnnouncementKey?: string;
+  stationId?: number | null;
 }
 
 const resolveTemplateTheme = (theme: AppTheme): AppTheme => {
@@ -627,6 +628,8 @@ export const useTTSText = (
   }
 
   return {
+    stationId:
+      (stoppingState === 'CURRENT' ? station : nextStation)?.id ?? null,
     nextAnnouncementKey:
       stoppingState === 'NEXT' && nextStation && selectedBound
         ? JSON.stringify([

@@ -27,6 +27,7 @@ import {
 import AndroidPictureInPictureView from '~/components/AndroidPictureInPictureView';
 import { EnabledImuArrival } from '~/components/DevImuArrival';
 import DevOverlay from '~/components/DevOverlay';
+import { FxRideTrace } from '~/components/FxRideTrace';
 import { FxRideWaveform } from '~/components/FxRideWaveform';
 import { FxTTS } from '~/components/FxTTS';
 import Header from '~/components/Header';
@@ -242,6 +243,7 @@ const MainScreenEffects: React.FC = () => {
       <FxSimulationMode />
       <FxFirstStop />
       <FxTelemetrySender />
+      <FxRideTrace />
       {supportsRideWaveforms() && <FxRideWaveform />}
       <FxConsoleTelemetry />
       <FxTransitionHeaderState />

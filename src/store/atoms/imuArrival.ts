@@ -26,6 +26,7 @@ import { matchesStopFix } from '~/lib/rideGuidance/stopFix';
 import type { HoldReason, StopInput } from '~/lib/rideGuidance/types';
 import { getAccuracyBonus } from '~/utils/accuracyBonus';
 import {
+  canRecheckPressureStop,
   fixCoversStation,
   matchesRecoveryRun,
   type RecoveryRun,
@@ -531,6 +532,21 @@ export const applyImuArrivalWithReasonAtom = atom(
       sameRun && run.kind === 'held-stop' && fix && elapsedSeconds != null
         ? recoverStopPair(run, fix, elapsedSeconds, arrivedAtMs)
         : undefined;
+    const missed =
+      matchingDeparture && elapsedSeconds != null
+        ? followingStopEvidence(
+            matchingDeparture,
+            elapsedSeconds,
+            fix,
+            arrivedAtMs
+          )
+        : null;
+    const recheckedTarget = !!(
+      sameRun &&
+      run.kind === 'pressure-restart' &&
+      missed &&
+      canRecheckPressureStop(run, fix, missed, arrivedAtMs)
+    );
     const fresh =
       !!fix && fixAgeMs != null && fixAgeMs <= LOCATION_TIME_INTERVAL;
     const engine = guidanceFor(get);
@@ -568,23 +584,18 @@ export const applyImuArrivalWithReasonAtom = atom(
           ),
         early: !!earlyFix && fix === earlyFix,
         coversTarget: !!fix && fixCoversStation(fix, ctx.target),
-        ambiguous: matchingDeparture?.ambiguousStopAt != null,
-        missed:
-          matchingDeparture && elapsedSeconds != null
-            ? followingStopEvidence(
-                matchingDeparture,
-                elapsedSeconds,
-                fix,
-                arrivedAtMs
-              )
-            : null,
-        restarted: !!(
-          sameRun &&
-          run.kind === 'unresolved-restart' &&
-          matchingDeparture.etaApproaching &&
-          elapsedSeconds != null &&
-          restartedFromOrigin(run, fix, elapsedSeconds, arrivedAtMs, engine)
-        ),
+        ambiguous:
+          matchingDeparture?.ambiguousStopAt != null && !recheckedTarget,
+        missed,
+        restarted:
+          recheckedTarget ||
+          !!(
+            sameRun &&
+            run.kind === 'unresolved-restart' &&
+            matchingDeparture.etaApproaching &&
+            elapsedSeconds != null &&
+            restartedFromOrigin(run, fix, elapsedSeconds, arrivedAtMs, engine)
+          ),
         recovered: candidate ? stopRef(ctx.stations, candidate.target) : null,
       },
       arrivedAtMs

@@ -32,7 +32,14 @@ export type RideSessionRecord = {
 // 駅の座標。利用者の位置ではなく、StationAPI が返す駅の位置
 export type RideCoordinate = { latitude: number; longitude: number };
 
-export type RideStopRecord = {
+// 駅番号の記録を始める前の乗車は、駅名だけで表示する。
+export type RideStationNumber = {
+  lineSymbol?: string | null;
+  stationNumber?: string | null;
+  lineSymbolShape?: string | null;
+};
+
+export type RideStopRecord = RideStationNumber & {
   seq: number;
   stationId: number;
   stationGroupId: number | null;
@@ -78,7 +85,20 @@ const getDb = (): SQLite.SQLiteDatabase => {
   return dbInstance;
 };
 
-const initDb = async (): Promise<void> => {
+// 同じ初期化を並行して実行せず、失敗した段階だけ次回やり直す。
+const initializeOnce = <T>(initialize: () => Promise<T>) => {
+  let pending: Promise<T> | undefined;
+  return () => {
+    pending ??= initialize().catch((error) => {
+      pending = undefined;
+      throw error;
+    });
+    return pending;
+  };
+};
+
+// 履歴の有無の確認と全件削除は、駅番号などの列の追加に失敗しても実行できるようにする。
+const ensureRideLogTables = initializeOnce(async () => {
   const db = getDb();
   // 外部キー制約は接続ごとの設定なので、開くたびに有効化する
   await db.execAsync('PRAGMA foreign_keys = ON;');
@@ -104,6 +124,9 @@ const initDb = async (): Promise<void> => {
     lineId INTEGER,
     lineName TEXT,
     lineColor TEXT,
+    lineSymbol TEXT,
+    stationNumber TEXT,
+    lineSymbolShape TEXT,
     kind TEXT NOT NULL CHECK (kind IN ('arrived', 'passed')),
     arrivedAt INTEGER,
     departedAt INTEGER,
@@ -117,6 +140,11 @@ const initDb = async (): Promise<void> => {
     PRIMARY KEY (sessionId, seq)
   );`
   );
+});
+
+const ensureRideLogBase = initializeOnce(async () => {
+  await ensureRideLogTables();
+  const db = getDb();
   // 移動経路の地図のために後から足した列。それより前に作ったテーブルに足す。
   // 既存の行は null のままにする(当時の駅リストが残っておらず埋められないため)
   const columns = await db.getAllAsync<{ name: string }>(
@@ -150,19 +178,30 @@ const initDb = async (): Promise<void> => {
   await db.execAsync(
     'CREATE INDEX IF NOT EXISTS idx_ride_sessions_startedAt ON ride_sessions(startedAt);'
   );
-};
+  return columnNames;
+});
 
-// モジュールスコープで初期化 Promise を保持し、並行実行を防ぐ
-let initPromise: Promise<void> | null = null;
-
-export const ensureRideLogDbInitialized = (): Promise<void> => {
-  if (!initPromise) {
-    initPromise = initDb().catch((err) => {
-      initPromise = null;
-      throw err;
-    });
+export const ensureRideLogDbInitialized = initializeOnce(async () => {
+  const columnNames = await ensureRideLogBase();
+  const db = getDb();
+  for (const column of ['lineSymbol', 'stationNumber', 'lineSymbolShape']) {
+    if (!columnNames.has(column)) {
+      await db.execAsync(`ALTER TABLE ride_stops ADD COLUMN ${column} TEXT;`);
+      // 途中で失敗しても、次回は追加できなかった列から再開する。
+      columnNames.add(column);
+    }
   }
-  return initPromise;
+});
+
+// 必須の初期化エラーは呼び出し元へ返す。駅番号の列がそろわない間だけ従来の列で読み書きする。
+const prepareRideLog = async (): Promise<boolean> => {
+  await ensureRideLogBase();
+  try {
+    await ensureRideLogDbInitialized();
+    return true;
+  } catch {
+    return false;
+  }
 };
 
 // 乗車ログへの書き込みと削除を1本の列に並べる。記録用のフックが Main 画面を
@@ -174,11 +213,14 @@ let mutationQueue: Promise<void> = Promise.resolve();
  * 乗車ログを変更する処理を、先に積まれた処理が終わってから実行する。
  * 返り値の Promise は task の結果をそのまま返す。失敗しても後続の処理は止めない。
  */
-export const enqueueRideLogMutation = (
-  task: () => Promise<void>
-): Promise<void> => {
+export const enqueueRideLogMutation = <T>(
+  task: () => Promise<T>
+): Promise<T> => {
   const result = mutationQueue.then(task);
-  mutationQueue = result.catch(() => undefined);
+  mutationQueue = result.then(
+    () => undefined,
+    () => undefined
+  );
   return result;
 };
 
@@ -213,10 +255,14 @@ const parsePath = (value: string | null): RideCoordinate[] | null => {
   }
 };
 
-const insertStop = (sessionId: string, stop: RideStopRecord) =>
+const insertStop = (
+  sessionId: string,
+  stop: RideStopRecord,
+  withNumbering: boolean
+) =>
   getDb().runAsync(
-    `INSERT INTO ride_stops (sessionId, seq, stationId, stationGroupId, stationName, lineId, lineName, lineColor, kind, arrivedAt, departedAt, distanceFromPrevious, distanceSource, latitude, longitude, pathFromPrevious, prefectureId, etaMinutesFromPrevious)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO ride_stops (sessionId, seq, stationId, stationGroupId, stationName, lineId, lineName, lineColor, ${withNumbering ? 'lineSymbol, stationNumber, lineSymbolShape, ' : ''}kind, arrivedAt, departedAt, distanceFromPrevious, distanceSource, latitude, longitude, pathFromPrevious, prefectureId, etaMinutesFromPrevious)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ${withNumbering ? '?, ?, ?, ' : ''}?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       sessionId,
       stop.seq,
@@ -226,6 +272,13 @@ const insertStop = (sessionId: string, stop: RideStopRecord) =>
       stop.lineId,
       stop.lineName,
       stop.lineColor,
+      ...(withNumbering
+        ? [
+            stop.lineSymbol ?? null,
+            stop.stationNumber ?? null,
+            stop.lineSymbolShape ?? null,
+          ]
+        : []),
       stop.kind,
       stop.arrivedAt,
       stop.departedAt,
@@ -247,7 +300,7 @@ export const insertRideSession = async (
   session: RideSessionRecord,
   stops: RideStopRecord[]
 ): Promise<void> => {
-  await ensureRideLogDbInitialized();
+  const withNumbering = await prepareRideLog();
   const db = getDb();
   await db.withTransactionAsync(async () => {
     await db.runAsync(
@@ -265,7 +318,7 @@ export const insertRideSession = async (
       ]
     );
     for (const stop of stops) {
-      await insertStop(session.id, stop);
+      await insertStop(session.id, stop, withNumbering);
     }
   });
 };
@@ -278,10 +331,10 @@ export const appendRideStop = async (
   sessionId: string,
   stop: RideStopRecord
 ): Promise<void> => {
-  await ensureRideLogDbInitialized();
+  const withNumbering = await prepareRideLog();
   const db = getDb();
   await db.withTransactionAsync(async () => {
-    await insertStop(sessionId, stop);
+    await insertStop(sessionId, stop, withNumbering);
     if (stop.kind === 'arrived' && stop.arrivedAt != null) {
       await db.runAsync('UPDATE ride_sessions SET endedAt = ? WHERE id = ?', [
         stop.arrivedAt,
@@ -300,7 +353,7 @@ export const updateRideStopDeparture = async (
   seq: number,
   departedAt: number
 ): Promise<void> => {
-  await ensureRideLogDbInitialized();
+  await ensureRideLogBase();
   const db = getDb();
   await db.runAsync(
     'UPDATE ride_stops SET departedAt = ? WHERE sessionId = ? AND seq = ?',
@@ -315,7 +368,7 @@ export const updateRideStopDeparture = async (
  */
 export const deleteAllRideLogs = (): Promise<void> =>
   enqueueRideLogMutation(async () => {
-    await ensureRideLogDbInitialized();
+    await ensureRideLogTables();
     const db = getDb();
     await db.execAsync('DELETE FROM ride_sessions;');
   });
@@ -328,7 +381,7 @@ export const deleteAllRideLogs = (): Promise<void> =>
 export const hasRideLogs = (): Promise<boolean> =>
   new Promise<boolean>((resolve, reject) => {
     enqueueRideLogMutation(async () => {
-      await ensureRideLogDbInitialized();
+      await ensureRideLogTables();
       const row = await getDb().getFirstAsync<{ found: number }>(
         'SELECT 1 AS found FROM ride_sessions LIMIT 1'
       );
@@ -364,7 +417,8 @@ export const getRideSessionsStartedBetween = async (
   start: number,
   end: number
 ): Promise<RideSessionWithStops[]> => {
-  await ensureRideLogDbInitialized();
+  // 読み込み時の列追加が保存中のトランザクションと一緒にロールバックされないようにする。
+  const withNumbering = await enqueueRideLogMutation(prepareRideLog);
   const db = getDb();
   const sessions = await db.getAllAsync<RideSessionRecord>(
     'SELECT id, startedAt, endedAt, lineId, lineName, lineColor, trainTypeId, direction FROM ride_sessions WHERE startedAt >= ? AND startedAt < ? ORDER BY startedAt',
@@ -373,8 +427,11 @@ export const getRideSessionsStartedBetween = async (
   if (sessions.length === 0) {
     return [];
   }
+  const numbering = withNumbering
+    ? 's.lineSymbol, s.stationNumber, s.lineSymbolShape'
+    : 'NULL AS lineSymbol, NULL AS stationNumber, NULL AS lineSymbolShape';
   const rows = await db.getAllAsync<RideStopRow>(
-    `SELECT s.sessionId, s.seq, s.stationId, s.stationGroupId, s.stationName, s.lineId, s.lineName, s.lineColor, s.kind, s.arrivedAt, s.departedAt, s.distanceFromPrevious, s.distanceSource, s.latitude, s.longitude, s.pathFromPrevious, s.prefectureId, s.etaMinutesFromPrevious
+    `SELECT s.sessionId, s.seq, s.stationId, s.stationGroupId, s.stationName, s.lineId, s.lineName, s.lineColor, ${numbering}, s.kind, s.arrivedAt, s.departedAt, s.distanceFromPrevious, s.distanceSource, s.latitude, s.longitude, s.pathFromPrevious, s.prefectureId, s.etaMinutesFromPrevious
     FROM ride_stops s JOIN ride_sessions r ON r.id = s.sessionId
     WHERE r.startedAt >= ? AND r.startedAt < ?
     ORDER BY s.sessionId, s.seq`,

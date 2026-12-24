@@ -49,6 +49,13 @@ impl Pressure {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+enum TunnelStop {
+    PressureOnly,
+    ScoredRebound,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Observation {
     time_ms: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -74,6 +81,8 @@ pub(super) struct Observation {
     pressure_assist_enabled: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pressure_release_confirmed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tunnel_stop: Option<TunnelStop>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     brake_release_confirmed: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -264,7 +273,7 @@ impl Tunnel {
         baro: Evidence,
         pressure: &Pressure,
         context: &TunnelContext,
-    ) -> bool {
+    ) -> (bool, Option<TunnelStop>) {
         let t = s.sample.time_ms;
         let now = t / 1000.;
         self.stable_stopped = false;
@@ -295,8 +304,12 @@ impl Tunnel {
             self.short = None
         }
         let mut confirmed = false;
+        let mut evidence = None;
         if (stable || corroborated) && sustained(s.frames, now) == Some(false) {
             if settled {
+                if !corroborated && !context.pressure_candidate {
+                    evidence = Some(TunnelStop::PressureOnly);
+                }
                 confirmed = true
             } else if let Some(d) = departure {
                 confirmed = previous.is_some_and(|(time, dep)| dep == d && t - time <= SCORE_GAP);
@@ -334,6 +347,29 @@ impl Tunnel {
             && let (Some(field), Some(stop)) = (context.field, s.p)
         {
             confirmed = self.handling_stop(s, baro, context, field, stop);
+            if !confirmed
+                && ((context.rotating && field > FIELD_CUTOFF && field <= ROTATION_FIELD_CUTOFF)
+                    || (s.quiet && stop >= 0.5 && pressure.below_wave()))
+                && context.complete_motion
+                && t - context.run_start >= BRAKE_MEMORY
+                && baro.range_hpa.is_some_and(|range| range < PRESSURE_WAVE)
+                && let Some(leg) = s.leg
+                // Test eligibility at the start of the three release windows.
+                && let Some(departure) = leg.eligible(t - BRAKE_MEMORY / 2.)
+                && t - departure >= BRAKE_MEMORY
+            {
+                // Only corroborate a late reversal with delivered pressure.
+                // The early path still needs the full 15-second window.
+                let overdue = leg
+                    .eta_seconds
+                    .is_some_and(|eta| (t - departure) / 1000. >= eta);
+                confirmed = ((!s.quiet && pressure.below_wave())
+                    || (overdue && pressure.delivered.is_some_and(|r| r <= SETTLED_RANGE)))
+                    && projected_rebound(s.frames, now, s.quiet);
+                if confirmed && stop >= STOP_PROBABILITY {
+                    evidence = Some(TunnelStop::ScoredRebound);
+                }
+            }
         } else if context.due || !context.magnetic {
             self.handling = None;
         }
@@ -341,7 +377,7 @@ impl Tunnel {
             self.peak = 0.;
             self.clear_candidates()
         }
-        confirmed
+        (confirmed, evidence)
     }
 }
 struct TunnelContext {
@@ -350,8 +386,10 @@ struct TunnelContext {
     horizontal: Option<f64>,
     due: bool,
     magnetic: bool,
+    pressure_candidate: bool,
     hold: bool,
     run_start: f64,
+    complete_motion: bool,
 }
 
 #[derive(Default)]
@@ -450,6 +488,9 @@ impl Trial {
         if self.assisted.as_ref().is_some_and(|a| a.phase == Stop) {
             self.committed = self.assisted.take()
         }
+    }
+    pub fn calibrating(&self) -> bool {
+        self.live().calibrating()
     }
     pub fn status(&self) -> (Phase, Option<f64>) {
         (self.guarded.phase, self.guarded.base.above_ms)
@@ -648,6 +689,7 @@ impl Trial {
         }
         let candidate = p.is_some() && self.live().pressure_eligible(&step);
         let mut confirmed = candidate && pressure.evidence.is_some_and(|e| e.status == Stable);
+        let mut tunnel_stop = None;
         let mut departure = None;
         let running = self.live().phase == Running;
         match pressure.evidence {
@@ -659,10 +701,14 @@ impl Trial {
                         horizontal: force,
                         due,
                         magnetic,
+                        pressure_candidate: candidate,
                         hold: magnetic && self.field.hold(t),
                         run_start: self.live().start(),
+                        complete_motion: t - start >= BRAKE_MEMORY,
                     };
-                    confirmed |= self.tunnel.stop(&step, e, &pressure, &context);
+                    let (stopped, evidence) = self.tunnel.stop(&step, e, &pressure, &context);
+                    tunnel_stop = evidence;
+                    confirmed |= stopped;
                 } else {
                     departure = self.tunnel.depart(e, t)
                 }
@@ -731,6 +777,7 @@ impl Trial {
                 && pressure.variable()
                 && pressure.delivered.is_some_and(|r| r <= SETTLED_RANGE),
             pressure_release_confirmed: confirmed,
+            tunnel_stop,
             stop_probability: p,
             magnetic_sd: deviation,
             veto_evidence: veto,

@@ -1,4 +1,9 @@
-import type { RideCoordinate, RideSessionWithStops } from '~/lib/rideLog';
+import type {
+  RideCoordinate,
+  RideSessionWithStops,
+  RideStationNumber,
+  RideStopRecord,
+} from '~/lib/rideLog';
 import { measureRide, type RidePeriodRange } from '~/utils/rideStats';
 
 /**
@@ -20,12 +25,14 @@ export type RideRouteLine = {
   level: number;
 };
 
-export type RideRouteStation = RideCoordinate & {
-  // 検出した駅だけが名前を持つ。検出できずに経路で埋めた駅は null
-  name: string | null;
-  // 描いた線の端にある駅(乗車の始まりや終わりになっている駅)
-  isTerminal: boolean;
-};
+export type RideRouteStation = RideCoordinate &
+  RideStationNumber & {
+    lineColor?: string | null;
+    // 検出した駅だけが名前を持つ。検出できずに経路で埋めた駅は null
+    name: string | null;
+    // 描いた線の端にある駅(乗車の始まりや終わりになっている駅)
+    isTerminal: boolean;
+  };
 
 export type RideRouteBounds = {
   minLatitude: number;
@@ -94,7 +101,8 @@ export const buildRideRoutes = (
   const sessionEdges: Edge[][] = [];
   // 区間ごとの、その区間を通った乗車の数
   const counts = new Map<string, number>();
-  const names = new Map<string, string>();
+  // 同じ座標では最後に駅名を記録した停車・通過の路線色と駅番号を一緒に使う。
+  const namedStops = new Map<string, RideStopRecord>();
   const lineIds = new Set<number>();
   let unmappedRideCount = 0;
 
@@ -147,9 +155,9 @@ export const buildRideRoutes = (
         stop.longitude != null &&
         stop.stationName != null
       ) {
-        names.set(
+        namedStops.set(
           coordinateKey({ latitude: stop.latitude, longitude: stop.longitude }),
-          stop.stationName
+          stop
         );
       }
     }
@@ -222,9 +230,14 @@ export const buildRideRoutes = (
   const stations: RideRouteStation[] = [];
   let bounds: RideRouteBounds | null = null;
   for (const [key, coordinate] of coordinates) {
+    const stop = namedStops.get(key);
     stations.push({
       ...coordinate,
-      name: names.get(key) ?? null,
+      name: stop?.stationName ?? null,
+      lineColor: stop?.lineColor,
+      lineSymbol: stop?.lineSymbol,
+      stationNumber: stop?.stationNumber,
+      lineSymbolShape: stop?.lineSymbolShape,
       isTerminal: (neighbors.get(key)?.size ?? 0) <= 1,
     });
     bounds = bounds

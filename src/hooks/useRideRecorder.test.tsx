@@ -20,7 +20,11 @@ import {
   stationsAtom,
 } from '~/store/atoms/station';
 import { getRideDistanceMeters } from '~/utils/rideDistance';
-import { createLine, createStation } from '~/utils/test/factories';
+import {
+  createLine,
+  createStation,
+  createStationNumber,
+} from '~/utils/test/factories';
 import { useRideRecorder } from './useRideRecorder';
 
 jest.mock('expo-crypto', () => ({
@@ -116,6 +120,49 @@ describe('useRideRecorder', () => {
   afterEach(() => {
     jest.restoreAllMocks();
     jest.clearAllMocks();
+  });
+
+  it('駅番号の並び順にかかわらず、検出した駅の路線に対応する番号を保存する', async () => {
+    const { store } = setup();
+    const station = createStation(3, {
+      ...c,
+      line: {
+        ...c.line,
+        lineSymbols: [
+          {
+            __typename: 'LineSymbol',
+            symbol: 'JC',
+            shape: 'SQUARE',
+            color: '#F15A22',
+          },
+        ],
+      },
+      stationNumbers: [
+        createStationNumber('M', 'M-08'),
+        createStationNumber('JC', 'JC-05', { lineSymbolShape: 'SQUARE' }),
+      ],
+    });
+    act(() => store.set(stationAtom, station));
+    await flush();
+    const [, stops] = jest.mocked(insertRideSession).mock.calls[0];
+    expect(stops[0].stationNumber).toBeNull();
+    expect(stops[1]).toMatchObject({
+      lineSymbol: 'JC',
+      stationNumber: 'JC-05',
+      lineSymbolShape: 'SQUARE',
+      lineColor: '#F15A22',
+    });
+
+    act(() =>
+      store.set(stationAtom, {
+        ...d,
+        line: station.line,
+        stationNumbers: [createStationNumber('M', 'M-09')],
+      })
+    );
+    await flush();
+    const [, next] = jest.mocked(appendRideStop).mock.calls[0];
+    expect(next.stationNumber).toBeNull();
   });
 
   it('出発駅にいるだけでは何も書かない', async () => {
