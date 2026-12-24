@@ -621,6 +621,49 @@ it('excludes observation receipts from the 360 independent retry slots after res
   view.unmount();
 });
 
+it.each(['restored', 'retry', 'interrupted', 'new', 'accepted'])(
+  'distinguishes expired observations from unsent pairs across restarts (%s)',
+  async (source) => {
+    const key = keepUnsplitBatch();
+    if (source === 'restored') restoreWaveformQueues();
+    if (source !== 'restored' && source !== 'interrupted')
+      observations.remove(key);
+    for (let i = 1; i <= 360; i++) {
+      const chunk = batch(i);
+      const pending = `${String(chunk.timestamp).padStart(15, '0')}-capture-${i}`;
+      if (source === 'interrupted' && i === 360) {
+        // The process stopped after writing the receipt but before trimming.
+        interruptAfterWaveformReceipt(i);
+        break;
+      }
+      saveWaveformChunk(chunk);
+      saveWaveformRetry(pending, chunk, 'waveform');
+      waves.remove(pending);
+    }
+    if (source === 'retry') saveWaveformRetry(key, batch(0), undefined);
+    if (source === 'accepted') saveWaveformRetry(key, batch(0), 'waveform');
+    restoreWaveformQueues();
+    expect(queueLength(observations)).toBe(360);
+    expect(waves.contains(key)).toBe(source !== 'accepted');
+    const view = await mount();
+    const sent = requests();
+    expect(sent.filter((r) => r.input).map((r) => r.input.sequence)).toEqual(
+      source === 'accepted' ? [] : [0]
+    );
+    const expected = Array.from({ length: 360 }, (_, i) => i + 1);
+    if (source === 'new') expected.unshift(0);
+    expect(
+      sent
+        .filter((r) => r.observation)
+        .map((r) => r.observation.properties.batch)
+    ).toEqual(expected);
+    expect([legacy.length, waves.length, observations.length]).toEqual([
+      0, 0, 0,
+    ]);
+    view.unmount();
+  }
+);
+
 it('keeps the companion when a write listener fails after the split was stored', async () => {
   const chunk = batch(0);
   saveWaveformChunk(chunk);

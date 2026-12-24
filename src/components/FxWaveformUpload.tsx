@@ -146,7 +146,7 @@ export function FxWaveformUpload({
       // a failed rewrite must not send the embedded copy again.
       const split = unsplitObservation(key);
       if (
-        split === 'confirmed' ||
+        split === 'waveform-only' ||
         (split === 'paired' && !companions.contains(key))
       )
         delete chunk.observation;

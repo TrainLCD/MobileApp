@@ -82,7 +82,8 @@ const temporaryIndexes = new Set<string>();
 // A failed rewrite can leave the observation in both stores. Keep its own
 // retention slot even though the waveform sender still owns delivery.
 const OBSERVATION_RECEIPT = 'observation-confirmed';
-const unsplit = new Map<string, 'paired' | 'confirmed'>();
+const OBSERVATION_EVICTED = 'observation-evicted';
+const unsplit = new Map<string, 'paired' | 'waveform-only'>();
 let receiptsRestored = false;
 
 export function unsplitObservation(key: string) {
@@ -93,7 +94,7 @@ export function queueKeys(db: Queue) {
   const keys = db.getAllKeys();
   if (db === waveformQueue()) keys.push(...temporaryIndexes);
   else if (unsplit.size)
-    return keys.filter((key) => unsplit.get(key) !== 'confirmed');
+    return keys.filter((key) => unsplit.get(key) !== 'waveform-only');
   return keys;
 }
 
@@ -117,7 +118,7 @@ export function removeQueueEntry(db: Queue, key: string) {
   }
   db.remove(key);
   if (db === waveformQueue()) {
-    if (unsplit.get(key) === 'confirmed')
+    if (unsplit.get(key) === 'waveform-only')
       waveformObservationQueue().remove(key);
     unsplit.delete(key);
   }
@@ -207,8 +208,8 @@ function restoreWaveformReceipts() {
   if (observations.length) {
     for (const key of observations.getAllKeys()) {
       const value = observations.getString(key) ?? '';
-      if (value === OBSERVATION_RECEIPT) {
-        if (db.contains(key)) unsplit.set(key, 'confirmed');
+      if (value === OBSERVATION_RECEIPT || value === OBSERVATION_EVICTED) {
+        if (db.contains(key)) unsplit.set(key, 'waveform-only');
         else observations.remove(key);
         continue;
       }
@@ -224,6 +225,8 @@ function restoreWaveformReceipts() {
     }
   }
   receiptsRestored = true;
+  // A crash may also have interrupted enforcement of the independent cap.
+  trimQueue(observations);
 }
 
 export function clearWaveformQueues() {
@@ -235,13 +238,34 @@ export function clearWaveformQueues() {
   waveformObservationQueue().clearAll();
 }
 
+function evictObservation(key: string) {
+  const waves = waveformQueue();
+  const observations = waveformObservationQueue();
+  if (waves.contains(key)) {
+    // A late acknowledgement may itself be the oldest entry. Remove its
+    // waveform before discarding the only evidence that it was accepted.
+    const pending = readWaveformObservation(observations.getString(key) ?? '');
+    if (pending?.waveformConfirmed) removeQueueEntry(waves, key);
+    else if (unsplit.get(key) === 'paired') {
+      const chunk = readWaveform(waves.getString(key) ?? '');
+      if (chunk?.observation) {
+        separateObservation(key, chunk, OBSERVATION_EVICTED);
+        return;
+      }
+    }
+  }
+  observations.remove(key);
+}
+
 function trimQueue(db: Queue) {
   if (queueLength(db) <= MAX_CHUNKS) return;
   // Once the uploader has restored the queue, trimming must not deserialize
   // up to 360 outstanding observations on every new recording.
   if (db === waveformQueue() && !receiptsRestored) restoreWaveformReceipts();
-  for (const key of queueKeys(db).sort().slice(0, -MAX_CHUNKS))
-    removeQueueEntry(db, key);
+  for (const key of queueKeys(db).sort().slice(0, -MAX_CHUNKS)) {
+    if (db === waveformObservationQueue()) evictObservation(key);
+    else removeQueueEntry(db, key);
+  }
 }
 
 export function saveWaveformChunk(chunk: WaveformChunk) {
@@ -258,7 +282,7 @@ export function saveWaveformChunk(chunk: WaveformChunk) {
 function separateObservation(
   key: string,
   chunk: WaveformChunk,
-  confirmed = false
+  marker?: typeof OBSERVATION_RECEIPT | typeof OBSERVATION_EVICTED
 ) {
   const db = waveformQueue();
   const observations = waveformObservationQueue();
@@ -269,14 +293,20 @@ function separateObservation(
   } catch {
     // A listener may have thrown after the write completed.
     if (readWaveform(db.getString(key) ?? '')?.observation) {
-      unsplit.set(key, confirmed ? 'confirmed' : 'paired');
-      // A small receipt can replace the backup even when rewriting a large
-      // waveform fails. It belongs to the waveform, not the observation cap.
-      if (confirmed) observations.set(key, OBSERVATION_RECEIPT);
+      unsplit.set(key, marker ? 'waveform-only' : 'paired');
+      // Without a marker, the embedded copy would look like a fresh pair
+      // after a restart. Neither marker occupies a pending observation slot.
+      if (marker) {
+        try {
+          observations.set(key, marker);
+        } catch {
+          // Both stores rejected the update. Keep the decision in memory.
+        }
+      }
       return;
     }
   }
-  if (confirmed && observations.contains(key)) observations.remove(key);
+  if (marker && observations.contains(key)) observations.remove(key);
 }
 
 export function saveWaveformRetry(
@@ -313,10 +343,12 @@ export function saveWaveformRetry(
         return true;
       throw error;
     }
+    // The new entry can itself be the oldest of 361 observations.
+    if (!pending.waveformConfirmed) separateObservation(key, chunk);
     trimQueue(observations);
-    if (pending.waveformConfirmed) return true;
+    return pending.waveformConfirmed;
   }
-  separateObservation(key, chunk, confirmed === 'observation');
+  separateObservation(key, chunk, OBSERVATION_RECEIPT);
   return false;
 }
 
