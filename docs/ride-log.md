@@ -46,7 +46,8 @@ Main 画面を抜けたときの最後の書き込みが終わってから消す
 - `ride_sessions.endedAt` は、最後に到着を検出した時刻です。通過では更新しません。
 - `ride_stops.departedAt` は、駅の到着圏を出た時刻です。出入りを繰り返した場合は、最後に出た時刻で上書きします。
 - `ride_stops.etaMinutesFromPrevious` は、ETA 上の所要時間（分）です。
-  StationAPI の `estimateArrivalTimes` が駅間距離と車両性能から求めた時刻を、`useEstimateArrivalTimesRoute` で取得して使います（`src/utils/rideEta.ts`）。
+  StationAPI の `estimateArrivalTimes` が駅間距離と車両性能から求めた時刻を、
+  `useEstimateArrivalTimesRoute` で取得して使います（`src/utils/rideEta.ts`）。
   この乗車で前に ETA を引けた駅から、その駅までを数えます。
   前の駅が出発駅なら発車の時刻から、それ以外なら到着（通過）の時刻から数えるので、途中の駅の停車時間も入ります。
   乗車の中で足すと、出発駅の発車から最後の駅までの所要時間になります。
@@ -64,7 +65,8 @@ ETA の所要時間は、この抜けを補うために記録します。
 乗車中の駅リスト上で2駅のあいだにある駅をたどり、隣り合う駅どうしの距離を合計します（`src/utils/rideDistance.ts`）。
 GPS が途切れて途中の駅を検出できなかった区間も、この方法で埋めます。環状線は、短い方の回り方をとります。
 
-隣り合う駅どうしの距離には、StationAPI が `lineStations` / `lineGroupStations` / `stations(ids)` で返す線路の長さ（`trackDistanceFromPrevious`）を使います。
+隣り合う駅どうしの距離には、StationAPI が `lineStations` / `lineGroupStations` /
+`stations(ids)` で返す線路の長さ（`trackDistanceFromPrevious`）を使います。
 StationAPI はこの値を「返す並びで直前にある駅からの長さ」として返します。
 `stations(ids)` は、指定した ID の順に駅を返します。`sids` のディープリンクで開いた経路は、この問い合わせで駅を取ります。
 一方アプリは、経路検索で並びを逆にしたり途中の駅を間引いたりしてから駅リストに入れます。
@@ -143,11 +145,35 @@ StationAPI の `Station.prefectureId`（1〜47）をそのまま入れます。
 Android のカードで吹き出しを画像に変換できなかった場合は、同じ吹き出しを地図に直接重ねます。
 同じ座標に複数の路線がある場合は、選んだ期間内で最後に駅名を記録したときの路線色と駅番号を使います。
 
-乗車時に取得した路線記号、駅番号、記号の形を `ride_stops` の `lineSymbol`、`stationNumber`、`lineSymbolShape` に保存します。
+乗車時に取得した路線記号、駅番号、記号の形を `ride_stops` の
+`lineSymbol`、`stationNumber`、`lineSymbolShape` に保存します。
 駅番号の3列を追加できない場合も、従来の項目で乗車を記録し、集計を続けます。次に乗車や駅を保存するときや履歴を読み込むときに、残りの列の追加を再試行します。
-駅番号がない駅や列を追加する前の記録では、駅名だけを表示します。振り返りのために乗車した駅の ID 一覧を外部に送ることはありません。
 
-地図の表示には iOS 17 以降と Android で `expo-maps`、iOS 16.4〜16.7 では `react-native-maps` を使います。最低対応版の iOS 16.4 は変更しません。地図の地は、Android では Google マップ、iOS では Apple マップです。
+駅番号を保存する前の乗車でも、カードと全画面の吹き出しに駅番号を表示します。
+3項目とも未記録の場合に限り、記録した駅の `lineId` と `stationId` をアプリ同梱の駅番号表と照合します。
+乗換駅で別の路線の番号を表示しないよう、駅名や駅グループでは照合しません。
+一致する番号がなければ駅名だけを表示します。
+補った番号は表示にだけ使います。乗車ログは書き換えず、乗車した駅の ID 一覧を外部に送りません。
+
+### 駅番号表の更新
+
+[StationAPI の鉄道データ][rail-data] にある `2!lines.csv` と `3!stations.csv` から
+`assets/ride-station-numbers.json` を生成します。
+乗車時の `useRideRecorder` と同様に、路線記号と一致する最初の駅番号を選びます。
+路線記号がない場合は先頭の駅番号を使います。
+表を更新するには、次のコマンドで StationAPI の `data` ディレクトリを指定します。
+
+```bash
+python3 scripts/generate-ride-station-numbers.py ../StationAPI/data
+```
+
+[rail-data]: https://github.com/TrainLCD/StationAPI/tree/e88c0cd2c0c1940df693119f88463b8e1472db8e/data
+
+### 地図の表示と設定
+
+地図の表示には iOS 17 以降と Android で `expo-maps`、
+iOS 16.4〜16.7 では `react-native-maps` を使います。
+最低対応版の iOS 16.4 は変更しません。地図の地は、Android では Google マップ、iOS では Apple マップです。
 Android の Google マップのキーは、ビルド時の環境変数 `GOOGLE_MAPS_API_KEY` から
 `AndroidManifest.xml` に入れます（`android/app/build.gradle` の `manifestPlaceholders`）。
 キーはリポジトリに置きません。手元では `.env.local` に書きます。

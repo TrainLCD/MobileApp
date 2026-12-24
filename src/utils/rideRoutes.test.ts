@@ -67,6 +67,103 @@ const ride = (
 };
 
 describe('buildRideRoutes', () => {
+  it('駅番号を保存する前の乗車は、最後に駅名を記録した駅と路線から番号を補う', () => {
+    const first = ride('first', 0, [
+      { at: A, name: '池袋', color: '#80C241' },
+      { at: B, name: '新宿' },
+    ]);
+    Object.assign(first.stops[0], { stationId: 1130212, lineId: 11302 });
+    const last = ride('last', MINUTE, [
+      { at: B, name: '新宿' },
+      { at: A, name: '池袋', color: '#E60012' },
+    ]);
+    Object.assign(last.stops[1], {
+      stationId: 2800201,
+      stationGroupId: 1130212,
+      lineId: 28002,
+      stationNumber: null,
+      lineSymbol: null,
+      lineSymbolShape: null,
+    });
+    const endpoint = (sessions: RideSessionWithStops[]) =>
+      buildRideRoutes(sessions, range).stations.find(
+        (s) => s.longitude === A.longitude
+      );
+    expect(endpoint([first])).toMatchObject({
+      lineColor: '#80C241',
+      lineSymbol: 'JY',
+      stationNumber: 'JY-13',
+      lineSymbolShape: 'SQUARE',
+    });
+    expect(endpoint([first, last])).toMatchObject({
+      name: '池袋',
+      lineColor: '#E60012',
+      lineSymbol: 'M',
+      stationNumber: 'M-25',
+      lineSymbolShape: 'ROUND',
+    });
+    expect(last.stops[1].stationNumber).toBeNull();
+  });
+
+  it.each([
+    ['新宿', 1131211, 11312, 'JC', 'JC-05', 'SQUARE'],
+    ['小樽', 1110301, 11103, 'S', 'S-15', 'ROUND'],
+    ['ロイズタウン', 1111231, 11112, 'G', 'G-11-1', 'ROUND'],
+    ['岡山', 1171301, 11713, '', '01', ''],
+  ] as const)(
+    '古い記録の%sに乗車時と同じ形式の駅番号を表示する',
+    (name, stationId, lineId, lineSymbol, stationNumber, lineSymbolShape) => {
+      const session = ride('old', 0, [
+        { at: A, name: '出発駅' },
+        { at: B, name },
+      ]);
+      Object.assign(session.stops[1], { stationId, lineId });
+      expect(buildRideRoutes([session], range).stations[1]).toMatchObject({
+        name,
+        lineSymbol,
+        stationNumber,
+        lineSymbolShape,
+      });
+    }
+  );
+
+  it('番号を保存していれば、同梱の駅番号で置き換えない', () => {
+    const session = ride('new', 0, [{ at: A, name: '新宿' }, { at: B }]);
+    const saved = {
+      lineSymbol: 'X',
+      stationNumber: 'X-99',
+      lineSymbolShape: 'ROUND',
+    };
+    Object.assign(session.stops[0], {
+      stationId: 1130208,
+      lineId: 11302,
+      ...saved,
+    });
+    expect(buildRideRoutes([session], range).stations[0]).toMatchObject(saved);
+  });
+
+  it.each([
+    ['高崎', 1131816, 11318],
+    ['水道橋', 1131204, 11312],
+    ['池袋', 1130212, 28002],
+    ['池袋', 1130212, null],
+    ['バス停', 100000001, 1000000],
+  ] as const)(
+    '駅と路線に合う番号がないときは駅名だけを残す (%s / %s / %s)',
+    (name, stationId, lineId) => {
+      const session = ride('old', 0, [{ at: A, name }, { at: B }]);
+      Object.assign(session.stops[0], {
+        stationId,
+        lineId,
+        stationNumber: null,
+      });
+      expect(buildRideRoutes([session], range).stations[0]).toMatchObject({
+        name,
+        stationNumber: null,
+      });
+    }
+  );
+
   it('同じ位置では最後の駅名と同じ記録から路線色と番号を採り、以前の番号は引き継がない', () => {
     const first = ride('first', 0, [
       { at: A, name: '旧駅名' },
