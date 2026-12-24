@@ -274,7 +274,7 @@ fn interval(rows: &[Frame], end: f64, duration: f64) -> &[Frame] {
     &rows[rows.partition_point(|f| f.seconds <= end - duration)
         ..rows.partition_point(|f| f.seconds <= end)]
 }
-pub(super) fn damping(frames: &[Frame], now: f64) -> bool {
+pub(super) fn dwell_vibration(frames: &[Frame], now: f64) -> bool {
     let span = VIBRATION_MS / 3000.;
     let mut forces = [0.; 3];
     for (i, force) in forces.iter_mut().enumerate() {
@@ -285,6 +285,10 @@ pub(super) fn damping(frames: &[Frame], now: f64) -> bool {
         *force = horizontal(rows).norm();
     }
     let [last, middle, first] = forces;
+    // Below the damping band, check magnitudes too: alternating forces cancel.
+    if first.max(middle).max(last) < DEPARTURE_ACCEL / 2. {
+        return mean_force(interval(frames, now, 3. * span)) < DEPARTURE_ACCEL / 2.;
+    }
     (DEPARTURE_ACCEL / 2. ..DEPARTURE_ACCEL).contains(&first)
         && first > middle
         && middle > last
@@ -362,9 +366,9 @@ pub(super) fn rebound(frames: &[Frame], now: f64) -> bool {
             > std::f64::consts::FRAC_PI_2 + (excursion(brake) + excursion(intervals[0]))
 }
 
-// See hasTurningRebound. Use a common horizontal plane even when the
+// See hasProjectedRebound. Use a common horizontal plane even when the
 // phone is turned between braking and release. The heading is relative.
-pub(super) fn turning_rebound(frames: &[Frame], now: f64) -> bool {
+pub(super) fn projected_rebound(frames: &[Frame], now: f64, quiet_field: bool) -> bool {
     if !settled(frames, now) {
         return false;
     }
@@ -417,18 +421,47 @@ pub(super) fn turning_rebound(frames: &[Frame], now: f64) -> bool {
         bin.energy += f.signals[0].powi(2);
     }
     if bins.iter().any(|b| b.count < 8)
-        || bins[0].rotation + bins[1].rotation
-            <= (bins[0].count + bins[1].count) as f64 * MAX_ROTATION
         || bins[0].energy > bins[0].count as f64 * MAX_ACCEL.powi(2)
         || !settled(&projected, now)
     {
         return false;
     }
+    let turning =
+        bins[0].rotation + bins[1].rotation > (bins[0].count + bins[1].count) as f64 * MAX_ROTATION;
     // Four-second averages every two seconds, newest first.
     let mut forces = [Vector::default(); N - 1];
     for (out, pair) in forces.iter_mut().zip(bins.windows(2)) {
         let count = (pair[0].count + pair[1].count) as f64;
         *out = (pair[0].sum + pair[1].sum) * (1. / count);
+    }
+    if quiet_field {
+        if turning {
+            return false;
+        }
+        // After handling under braking, require eight seconds of braking
+        // and two coherent, fading two-second windows in the opposite direction.
+        let (brake, continuation) = (forces[10], forces[8]);
+        let peak = bins[1].sum * (1. / bins[1].count as f64);
+        let tail = bins[0].sum * (1. / bins[0].count as f64);
+        let (a, b, force, end) = (brake.norm(), continuation.norm(), peak.norm(), tail.norm());
+        return bins[8..]
+            .iter()
+            .any(|bin| bin.rotation > bin.count as f64 * MAX_ROTATION)
+            && a.min(b) >= SUSTAINED
+            && brake.dot(continuation) >= COHERENCE * a * b
+            && brake.dot(peak) < 0.
+            && continuation.dot(peak) < 0.
+            && brake.dot(tail) < 0.
+            && continuation.dot(tail) < 0.
+            && force < SUSTAINED
+            && end >= DEPARTURE_ACCEL
+            && end <= force * 0.85
+            && peak.dot(tail) >= COHERENCE * force * end
+            && force >= COHERENCE * (bins[1].energy / bins[1].count as f64).sqrt()
+            && end >= COHERENCE * (bins[0].energy / bins[0].count as f64).sqrt();
+    }
+    if !turning {
+        return false;
     }
     let (first, second, tail) = (forces[4], forces[2], forces[0]);
     let (a, b, end) = (first.norm(), second.norm(), tail.norm());
