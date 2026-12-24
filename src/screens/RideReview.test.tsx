@@ -1,4 +1,9 @@
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import {
+  fireEvent,
+  render,
+  waitFor,
+  within,
+} from '@testing-library/react-native';
 import { AppleMaps } from 'expo-maps';
 import { createStore, Provider } from 'jotai';
 import { View } from 'react-native';
@@ -286,6 +291,41 @@ describe('RideReviewScreen', () => {
       getByLabelText('rideReviewRouteMapLabel:{"lines":"中央線快速"}')
     ).toBeTruthy();
     expect(queryByText('rideReviewRouteMapNone')).toBeNull();
+  });
+
+  it('駅番号の保存前に記録した経路でも、両端の駅の吹き出しに番号を表示する', async () => {
+    const ride = withCoordinates(sampleRide());
+    const stations = [
+      { stationId: 1131220, stationName: '三鷹' },
+      { stationId: 1131219, stationName: '吉祥寺' },
+      { stationId: 1131217, stationName: '荻窪' },
+    ];
+    ride.lineId = 11312;
+    ride.stops = ride.stops.map((stop, i) => ({
+      ...stop,
+      ...stations[i],
+      lineId: ride.lineId,
+      lineSymbol: null,
+      stationNumber: null,
+      lineSymbolShape: null,
+    }));
+    mockGetRides.mockResolvedValueOnce([ride]);
+    const { findByTestId, getAllByTestId } = renderScreen(true);
+    await findByTestId('ride-review-route-map-expand');
+
+    // 地図に渡す前の、画像化用の吹き出しを確認する。
+    const options = { includeHiddenElements: true };
+    const pills = getAllByTestId('ride-station-pill', options);
+    expect(pills).toHaveLength(2);
+    for (const [index, name, number] of [
+      [0, '三鷹', '12'],
+      [1, '荻窪', '09'],
+    ] as const) {
+      const pill = within(pills[index]);
+      expect(pill.getByText(name, options)).toBeTruthy();
+      expect(pill.getByText('JC', options)).toBeTruthy();
+      expect(pill.getByText(number, options)).toBeTruthy();
+    }
   });
 
   it('地図の全画面ボタンで、表示中の期間の地図を開く', async () => {
