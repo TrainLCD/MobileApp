@@ -765,19 +765,31 @@ test.each([
 
 // Drive both horizontal components, angular speed and attitude from the
 // same turn. Only the attitude sensor can lag the motion sample.
+const spin = {
+  reversal: true,
+  turn: 45,
+  finalTurn: 300,
+  recent: 0.2,
+  current: 0.2,
+  delay: 0,
+};
+const turnBack = { ...spin, turn: -135, finalTurn: 135 };
 test.each([
-  // Reversal, turn (deg/s), final turn (deg/s), final force, lag (ticks), stop.
-  [true, 45, 300, 0.2, 0, true],
-  [true, 45, 300, 0.8, 0, false],
-  [true, 45, 45, 0.8, 0, false],
-  [false, -135, 135, 0.2, 0, false],
-  [false, -135, 135, 0.2, 4, false],
-  [true, -135, 135, 0.2, 1, true],
-  [true, -149, 149, 0.2, 1, true],
-  [true, -150, 150, 0.2, 1, false],
-] as const)(
-  'reversal=%s, turn=%s to %s deg/s, last force=%s, attitude delay=%s ticks',
-  (reversal, turn, finalTurn, finalForce, delay, stop) => {
+  { ...spin, stop: true },
+  { ...spin, current: 0.8, stop: false },
+  { ...spin, finalTurn: 45, current: 0.8, stop: false },
+  // Six quiet samples end both runs. The preceding 15 samples put the
+  // two-second mean just below or above 0.55 m/s².
+  { ...turnBack, recent: 0.68, stop: true },
+  { ...turnBack, recent: 0.7, stop: false },
+  { ...turnBack, reversal: false, stop: false },
+  { ...turnBack, reversal: false, delay: 4, stop: false },
+  { ...turnBack, delay: 1, stop: true },
+  { ...turnBack, turn: -149, finalTurn: 149, delay: 1, stop: true },
+  { ...turnBack, turn: -150, finalTurn: 150, delay: 1, stop: false },
+])(
+  'reversal=$reversal, turn=$turn to $finalTurn deg/s, force=$recent to $current, attitude delay=$delay ticks',
+  ({ reversal, turn, finalTurn, recent, current, delay, stop }) => {
     const run = replay();
     const trial = run.trial();
     const pressure = new BarometerWindow();
@@ -797,8 +809,9 @@ test.each([
       if (turn > 0 && i > 360) rate = i > 395 ? finalTurn : turn;
       const yaw = (angles[i - 1] ?? 0) + (rate * Math.PI) / 1800;
       angles.push(yaw);
-      let force = i < 360 ? 0.5 : i < 395 ? 0.2 : finalForce;
+      let force = i < 360 ? 0.5 : 0.2;
       if (i < 280) force = reversal ? -0.6 : 0.6;
+      if (i >= 380) force = i < 395 ? recent : current;
       const motion = sample(
         t,
         force * Math.cos(yaw),
