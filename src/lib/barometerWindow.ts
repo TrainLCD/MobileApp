@@ -129,8 +129,8 @@ export class BarometerWindow {
     };
   }
 
-  // Historical corroboration of an already detected stop only. Keep the
-  // strict sensor-clock cutoff for early arrivals on the current leg.
+  // Corroborate a past stop or a brake release after the scheduled run.
+  // Keep the strict sensor-clock cutoff for early short-window arrivals.
   lastDeliveredRangeHpa(timeMs: number): number | null {
     const latest = this.samples.at(-1);
     if (!latest) return null;

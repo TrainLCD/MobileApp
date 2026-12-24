@@ -659,3 +659,106 @@ test('the native stream and normalized Android input agree on calibration and sh
     decision: { guardedRestart: 'running' },
   });
 });
+
+test.each([
+  'turn during braking',
+  'turn ended',
+  'brief final turn',
+  'turn without reversal',
+  'coasting',
+  'brake then coast',
+  'reaccelerating',
+  'missing attitude',
+  'stale attitude',
+  'invalid attitude',
+  'sparse motion',
+  'no fading',
+  'incomplete motion',
+  'new departure',
+  'early stop',
+  'strong field',
+  'no tunnel wave',
+  'pressure still varying',
+  'settled before ETA',
+  'late release',
+] as const)('turning phone in a tunnel: %s', (scenario) => {
+  const run = replay();
+  const trial = run.trial();
+  const pressure = new BarometerWindow();
+  trial.startFromMovingFix(0);
+  trial.guidanceLeg = {
+    ...leg,
+    etaSeconds:
+      scenario === 'early stop'
+        ? 50
+        : scenario === 'settled before ETA'
+          ? 45
+          : 40,
+    getDepartureSensorMs: () => (scenario === 'new departure' ? 20000 : 0),
+  };
+  const stops: number[] = [];
+  for (let i = 0; i <= 400; i++) {
+    const t = i * 100;
+    trial.addField(t, 50 + (i % 2) * (scenario === 'strong field' ? 60 : 10));
+    if (i % 10 === 0) {
+      const drop = scenario === 'no tunnel wave' ? 0 : 1;
+      const residual =
+        scenario === 'pressure still varying'
+          ? i % 20 === 0
+            ? 0.4
+            : 0.3
+          : scenario === 'settled before ETA' || scenario === 'late release'
+            ? 0.4
+            : 0.18;
+      pressure.add(t, i < 180 ? 1020 + drop : i < 300 ? 1020 : 1020 - residual);
+    }
+    if (scenario === 'sparse motion' && (i === 275 || i === 276)) continue;
+    if (scenario === 'incomplete motion' && i === 275) {
+      trial.noteIncompleteMotion(t);
+      continue;
+    }
+    // Half a turn would reverse the sign in phone coordinates even on
+    // a moving train. Only a real reversal should survive the projection.
+    const finalTurn =
+      scenario === 'turn ended'
+        ? Infinity
+        : scenario === 'brief final turn'
+          ? 390
+          : 360;
+    const yaw =
+      Math.PI *
+      (Math.max(0, Math.min(1, (i - 240) / 40)) +
+        Math.max(0, (i - finalTurn) / 40));
+    let force = i < 280 ? -0.6 : i < 360 ? 0.5 : 0.2;
+    if (scenario === 'turn without reversal') force = Math.abs(force);
+    if (
+      scenario === 'coasting' ||
+      (scenario === 'brake then coast' && i >= 280)
+    )
+      force = 0;
+    if (scenario === 'no fading' && i >= 360) force = 0.5;
+    if (scenario === 'reaccelerating' && i >= 360) force = 0.8;
+    const motion = sample(
+      t,
+      force * Math.cos(yaw),
+      (i >= 240 && i < 280) || i > finalTurn ? 45 : 0,
+      -force * Math.sin(yaw)
+    );
+    if (scenario === 'missing attitude' && i === 260)
+      motion.rotation = undefined;
+    else if (motion.rotation) {
+      motion.rotation.alpha =
+        scenario === 'invalid attitude' && i === 220 ? Number.NaN : yaw;
+      if (scenario === 'stale attitude' && i === 260)
+        motion.rotation.timestamp = 0;
+    }
+    const obs = trial.step(motion, true, undefined, pressure);
+    if (obs?.pressureReleaseConfirmed) stops.push(t);
+  }
+  run.verify();
+  if (scenario === 'turn during braking' || scenario === 'late release') {
+    expect(stops).toHaveLength(1);
+    expect(stops[0]).toBeGreaterThanOrEqual(36000);
+    if (scenario === 'late release') expect(stops[0]).toBe(40000);
+  } else expect(stops).toEqual([]);
+});

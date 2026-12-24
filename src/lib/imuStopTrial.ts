@@ -924,6 +924,91 @@ function hasSettledHorizontalAcceleration(frames: Frame[], seconds: number) {
   );
 }
 
+// #7770 and #7782 compare forces in phone coordinates when the field is
+// quiet. While the phone is turning, rotate each sample into a common
+// horizontal plane before averaging. No absolute compass heading is needed.
+function hasTurningRebound(frames: Frame[], now: number) {
+  if (!hasSettledHorizontalAcceleration(frames, now)) return false;
+  const width = BRAKE_WINDOW_MS / 1000;
+  const bins = Array.from(
+    { length: BRAKE_MEMORY_MS / BRAKE_WINDOW_MS },
+    () => ({
+      x: 0,
+      y: 0,
+      count: 0,
+      rotation: 0,
+      energy: 0,
+    })
+  );
+  let previous = now - BRAKE_MEMORY_MS / 1000;
+  for (const { seconds, attitude, horizontal, signals } of frames) {
+    if (
+      !attitude ||
+      seconds - previous > 0.25 ||
+      ![attitude.alpha, attitude.beta, attitude.gamma].every(Number.isFinite)
+    )
+      return false;
+    previous = seconds;
+    const bin = bins[Math.floor((now - seconds) / width)];
+    if (!bin) continue; // Exactly on the oldest (open) boundary.
+    const { alpha, beta, gamma } = attitude;
+    // DeviceMotion Z-X-Y angles. Clip individual impulses as in meanHorizontal.
+    const [x, y, z] = horizontal;
+    const scale = Math.min(1, MAX_HORIZONTAL_ACCEL / signals[0]);
+    const across = (Math.cos(gamma) * x + Math.sin(gamma) * z) * scale;
+    const along =
+      (Math.sin(beta) * (Math.sin(gamma) * x - Math.cos(gamma) * z) +
+        Math.cos(beta) * y) *
+      scale;
+    bin.x += Math.cos(alpha) * across - Math.sin(alpha) * along;
+    bin.y += Math.sin(alpha) * across + Math.cos(alpha) * along;
+    bin.count++;
+    bin.rotation += signals[2];
+    bin.energy += signals[0] ** 2;
+  }
+  if (
+    bins.some((b) => b.count < 8) ||
+    // A brief turn can exceed the two-second percentile even after the
+    // phone has settled. Require handling across the final release window.
+    bins[0].rotation + bins[1].rotation <=
+      (bins[0].count + bins[1].count) * MAX_ROTATION_DEG_PER_SECOND ||
+    bins[0].energy > bins[0].count * MAX_HORIZONTAL_ACCEL ** 2
+  )
+    return false;
+  // Adjacent pairs give four-second means at two-second offsets.
+  const forces = bins.slice(1).map((b, i) => {
+    const a = bins[i];
+    const count = a.count + b.count;
+    return [(a.x + b.x) / count, (a.y + b.y) / count];
+  });
+  const first = forces[4];
+  const second = forces[2];
+  const tail = forces[0];
+  const a = Math.hypot(...first);
+  const b = Math.hypot(...second);
+  const end = Math.hypot(...tail);
+  const peak = Math.max(a, b);
+  // Require two aligned intervals followed by a drop of more than 15%.
+  // The earlier brake may end anywhere in the first half of the history.
+  return (
+    peak >= DEPARTURE_ACCEL &&
+    Math.min(a, b) >= DEPARTURE_ACCEL / 2 &&
+    end > 0 &&
+    end < SUSTAINED_ACCEL_MPS2 &&
+    end < peak * 0.85 &&
+    dot(first, second) >= SUSTAINED_ACCEL_COHERENCE * a * b &&
+    dot(a > b ? first : second, tail) >= Math.SQRT1_2 * peak * end &&
+    forces
+      .slice(6)
+      .some(
+        (brake) =>
+          Math.hypot(...brake) >= DEPARTURE_ACCEL &&
+          dot(brake, first) < 0 &&
+          dot(brake, second) < 0
+      )
+  );
+}
+
 // A vibration-only departure has no calibrated train axis. Compare the
 // oldest four seconds of the model window with two independent two-second
 // windows of fading force in the opposite direction. A change of grip must
@@ -2250,6 +2335,41 @@ export class ImuStopTrial {
         );
       } else if (scoreDue || !useMagneticGuidance) {
         this.handlingStop = null;
+      }
+      // A field disturbed by handling is not quiet evidence. Require a
+      // separate, pose-corrected reversal wholly within this uninterrupted run.
+      if (
+        !tunnelStopConfirmed &&
+        observedTunnelWave &&
+        useMagneticGuidance &&
+        p != null &&
+        handlingMagneticSd != null &&
+        !stableRotation &&
+        handlingMagneticSd > FIELD_CUTOFF &&
+        handlingMagneticSd <= ROTATION_FIELD_CUTOFF &&
+        baroEvidence.rangeHpa != null &&
+        baroEvidence.rangeHpa < TUNNEL_PRESSURE_WAVE_HPA &&
+        t - this.handlingFieldStartMs >= BRAKE_MEMORY_MS &&
+        t - this.liveDetector.runStartMs >= BRAKE_MEMORY_MS
+      ) {
+        // A signal stop before the arrival window cannot become eligible
+        // simply by spending the next twelve seconds at rest.
+        const departure = eligibleDepartureSensorMs(
+          this.guidanceLeg,
+          t - BRAKE_MEMORY_MS / 2
+        );
+        if (departure != null && t - departure >= BRAKE_MEMORY_MS) {
+          // A short delivered pressure history can only corroborate the
+          // motion after the full ETA. Never use it to advance an early stop.
+          const pressureSettled =
+            belowDepartureWave ||
+            ((t - departure) / 1000 >=
+              (this.guidanceLeg?.etaSeconds ?? Number.POSITIVE_INFINITY) &&
+              (pressureWindow?.lastDeliveredRangeHpa(t) ??
+                Number.POSITIVE_INFINITY) <= TUNNEL_STOP_RANGE_HPA);
+          tunnelStopConfirmed =
+            pressureSettled && hasTurningRebound(this.frames, seconds);
+        }
       }
       if (tunnelStopConfirmed) {
         this.tunnelPeakRangeHpa = 0;
