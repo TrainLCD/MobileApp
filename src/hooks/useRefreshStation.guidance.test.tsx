@@ -8,7 +8,11 @@ import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import { configuredMode } from '~/lib/rideGuidance/session';
 import { selectedLineAtom } from '~/store/atoms/line';
 import { locationAtom } from '~/store/atoms/location';
-import { stationForHeaderAtom, trainTypeAtom } from '~/store/atoms/navigation';
+import {
+  autoModeEnabledAtom,
+  stationForHeaderAtom,
+  trainTypeAtom,
+} from '~/store/atoms/navigation';
 import notifyState from '~/store/atoms/notify';
 import speechState from '~/store/atoms/speech';
 import {
@@ -24,6 +28,7 @@ import { lastStationVisitFixAtom } from '~/store/atoms/stationVisitFix';
 import tuningState from '~/store/atoms/tuning';
 import wrongDirectionAtom from '~/store/atoms/wrongDirection';
 import { setI18nConfig, translate } from '~/translation';
+import * as interaction from '~/utils/interactionTelemetry';
 import sendNotificationAsync from '~/utils/native/ios/sensitiveNotificationMoudle';
 import * as observations from '~/utils/rideObservation';
 import * as telemetryConfig from '~/utils/telemetryConfig';
@@ -768,22 +773,35 @@ it('接近放送の合成待ち中に訪問が進んでも開始だけを一度�
 });
 
 it.each([
-  [false, [true]],
-  [true, [false]],
-  [true, [false, true]],
+  [false, [true], 'same', true],
+  [true, [false], 'same', false],
+  [true, [false, true], 'same', true],
+  [false, [true], 'direction', false],
+  [false, [true], 'line', false],
+  [false, [true], 'correction', false],
+  [false, [true], 'auto', false],
+  [false, [true], 'bus', false],
 ] as const)(
-  '合成待ちの前後で同意が続かない放送は開始を記録しない（%s → %j）',
-  async (initial, changes) => {
+  '開始時の同意で放送を記録し、同意前の依頼情報は送らない（%s → %j、%s）',
+  async (initial, changes, route, expected) => {
     const telemetry = jest.replaceProperty(
       telemetryConfig,
       'isTelemetryEnabledByBuild',
       true
     );
+    const send = jest
+      .spyOn(interaction, 'sendInteraction')
+      .mockResolvedValue(true);
+    const original = observations.observeRide;
     const observe = jest
       .spyOn(observations, 'observeRide')
-      .mockResolvedValue(true);
+      .mockImplementation((store, kind, at, properties) =>
+        original(store, kind, at, properties, 'https://test.invalid', 'test')
+      );
     try {
-      const { store, fix, tick } = setup();
+      const { store, fix, tick, stop, result, origin } = setup(
+        route === 'bus' ? TransportType.Bus : TransportType.Rail
+      );
       const consent = (telemetryEnabled: boolean) =>
         store.set(tuningState, (s) => ({ ...s, telemetryEnabled }));
       consent(initial);
@@ -806,17 +824,45 @@ it.each([
       expect(mockSpeechEngine.speak).toHaveBeenCalledTimes(before + 1);
       const callbacks = mockSpeechEngine.speak.mock.calls[before][1];
       const speech = () =>
-        observe.mock.calls.filter(([, kind]) => kind === 'speech');
+        send.mock.calls.filter(([, , , p]) => p?.kind === 'speech');
       const count = speech().length;
+      tick(500);
       for (const value of changes) act(() => consent(value));
       act(() => {
+        if (route === 'direction') store.set(selectedDirectionAtom, 'OUTBOUND');
+        if (route === 'line')
+          store.set(selectedLineAtom, (line) => line && { ...line, id: 200 });
+        if (route === 'correction') result.current.selectStation(origin);
+        if (route === 'auto') store.set(autoModeEnabledAtom, true);
+      });
+      tick(500);
+      const startedAt = Date.now();
+      act(() => {
         callbacks.onSpeechStarted?.();
-        callbacks.onSettled();
+        // A later callback for the same announcement must not start a
+        // second observation, even if consent has since been granted.
+        if (!changes.at(-1)) consent(true);
+        callbacks.onSpeechStarted?.();
       });
       expect(mockSpeechEngine.speak).toHaveBeenCalledTimes(before + 1);
-      expect(speech()).toHaveLength(count);
+      expect(speech()).toHaveLength(count + Number(expected));
+      if (expected) {
+        const [, , , properties, , timestamp] = speech()[count];
+        expect(timestamp).toBe(startedAt);
+        expect(properties).toMatchObject({
+          stationId: stop.id,
+          state: 'ARRIVING',
+          visitOrder: 0,
+        });
+        expect(properties).not.toHaveProperty('requestedVisitOrder');
+        expect(properties).not.toHaveProperty('requestedAt');
+      }
+      act(() => callbacks.onSettled());
+      if (route === 'same')
+        expect(mockSpeechEngine.speak).toHaveBeenCalledTimes(before + 1);
     } finally {
       observe.mockRestore();
+      send.mockRestore();
       telemetry.restore();
     }
   }

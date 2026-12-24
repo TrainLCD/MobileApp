@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { Platform } from 'react-native';
 import { TransportType } from '~/@types/graphql';
 import { isRemoteTTSEnabled } from '~/lib/remoteConfig';
+import { selectedLineAtom } from '~/store/atoms/line';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import { telemetryEnabledAtom } from '~/store/atoms/telemetry';
 import { observeRide } from '~/utils/rideObservation';
@@ -12,6 +13,7 @@ import speechState, { resetFirstSpeechAtom } from '../store/atoms/speech';
 import {
   ambiguousImuStopAtom,
   displayArrivedAtom,
+  rideKeyAtom,
   selectedBoundAtom,
 } from '../store/atoms/station';
 import { computeSuppressionDecision } from '../utils/computeSuppressionDecision';
@@ -428,20 +430,30 @@ export const useTTS = (): void => {
     if (suppressed) return;
 
     const announcement: Announcement = { textJa, textEn, remoteEn, nextKey };
-    if (
-      !isBus &&
-      store.get(telemetryEnabledAtom) &&
-      !store.get(autoModeEnabledAtom)
-    ) {
-      const trace = rideTrace(store);
-      const requestedVisitOrder = trace.context.visitOrder;
+    if (!isBus && !store.get(autoModeEnabledAtom)) {
+      // Synthesis can outlive a visit or a change in consent. Keep the route
+      // guard independent of telemetry and never start a trace before opt-in.
+      const ride = store.get(rideKeyAtom);
+      const line = store.get(selectedLineAtom)?.id;
+      const requested = store.get(telemetryEnabledAtom)
+        ? rideTrace(store)
+        : null;
+      const requestedVisitOrder = requested?.context.visitOrder;
       announcement.onStart = () => {
-        if (store.get(telemetryEnabledAtom) && rideTrace(store) === trace)
-          void observeRide(store, 'speech', Date.now(), {
-            requestedVisitOrder,
-            stationId: ttsResult.stationId ?? null,
-            state: stoppingState,
-          });
+        if (
+          !store.get(telemetryEnabledAtom) ||
+          store.get(autoModeEnabledAtom) ||
+          store.get(rideKeyAtom) !== ride ||
+          store.get(selectedLineAtom)?.id !== line
+        )
+          return;
+        void observeRide(store, 'speech', Date.now(), {
+          ...(requestedVisitOrder != null && rideTrace(store) === requested
+            ? { requestedVisitOrder }
+            : {}),
+          stationId: ttsResult.stationId ?? null,
+          state: stoppingState,
+        });
       };
     }
 
