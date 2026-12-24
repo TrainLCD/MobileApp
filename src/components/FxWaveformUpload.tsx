@@ -5,10 +5,114 @@ import {
   EXPERIMENTAL_TELEMETRY_TOKEN,
 } from 'react-native-dotenv';
 import { STORAGE_KEYS } from '~/constants/storage';
-import { type WaveformChunk, waveformQueue } from '~/lib/rideWaveform';
+import {
+  clearWaveformQueues,
+  readQueueEntry,
+  readWaveform,
+  readWaveformObservation,
+  releaseWaveformReference,
+  removeQueueEntry,
+  restoreWaveformQueues,
+  saveWaveformRetry,
+  waveformObservationQueue,
+  waveformQueue,
+} from '~/lib/rideWaveform';
 import { storage } from '~/lib/storage';
 import { waveformEnabledAtom } from '~/store/atoms/telemetry';
-import { sendRideWaveform } from '~/utils/sendRideWaveform';
+import {
+  sendRideWaveform,
+  sendWaveformObservation,
+} from '~/utils/sendRideWaveform';
+
+const RETRY_MS = 10_000;
+
+// Each queue has its own timer, abort controller and retry cursor. A missing
+// observation acknowledgement must not delay the next waveform.
+function uploader(
+  db: ReturnType<typeof waveformQueue>,
+  enabled: () => boolean,
+  upload: (
+    key: string,
+    value: string,
+    signal: AbortSignal,
+    current: () => boolean
+  ) => Promise<boolean>,
+  delayOnWrite = 0
+) {
+  let disposed = false;
+  let retryMs = RETRY_MS;
+  let failedKey: string | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let sending: AbortController | undefined;
+  const stop = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    sending?.abort();
+    sending = undefined;
+    failedKey = undefined;
+    retryMs = RETRY_MS;
+  };
+  const schedule = (delay: number) => {
+    if (disposed || timer || sending || !enabled() || !db.length) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      void drain();
+    }, delay);
+  };
+  const drain = async () => {
+    if (disposed || sending || !enabled()) return;
+    const controller = new AbortController();
+    sending = controller;
+    // A timeout aborts the request but still belongs to this consent
+    // interval. Stopping or replacing the uploader invalidates the attempt.
+    const current = () => sending === controller && enabled();
+    let delay = 0;
+    try {
+      const keys = db.getAllKeys().sort();
+      // Let later batches through even when a particular sequence is rejected.
+      if (failedKey) keys.push(...keys.splice(0, keys.indexOf(failedKey) + 1));
+      for (const key of keys) {
+        if (controller.signal.aborted || !current()) return;
+        const value = readQueueEntry(db, key);
+        if (!value) {
+          removeQueueEntry(db, key);
+          continue;
+        }
+        const timeout = setTimeout(() => controller.abort(), 30_000);
+        try {
+          const ok = await upload(key, value, controller.signal, current);
+          if (!current()) return;
+          if (!ok || controller.signal.aborted) {
+            failedKey = key;
+            delay = retryMs;
+            retryMs = Math.min(120_000, retryMs * 2);
+            return;
+          }
+          retryMs = RETRY_MS;
+          removeQueueEntry(db, key);
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
+    } finally {
+      if (sending === controller) {
+        sending = undefined;
+        releaseWaveformReference();
+        schedule(delay);
+      }
+    }
+  };
+  const updates = db.addOnValueChangedListener(() => schedule(delayOnWrite));
+  return {
+    drain,
+    stop,
+    dispose() {
+      disposed = true;
+      updates.remove();
+      stop();
+    },
+  };
+}
 
 export function FxWaveformUpload({
   baseUrl = EXPERIMENTAL_TELEMETRY_ENDPOINT_URL,
@@ -19,106 +123,73 @@ export function FxWaveformUpload({
 } = {}) {
   const store = useStore();
   useEffect(() => {
+    let restored = false;
+    let retryRestore: ReturnType<typeof setTimeout> | undefined;
     const db = waveformQueue();
-    let disposed = false;
-    let retryMs = 10_000;
-    let failedKey: string | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let sending: AbortController | undefined;
-    const stop = () => {
-      clearTimeout(timer);
-      timer = undefined;
-      sending?.abort();
-      retryMs = 10_000;
-    };
-    const schedule = (delay: number) => {
-      if (
-        disposed ||
-        !baseUrl ||
-        !token ||
-        timer ||
-        sending ||
-        !store.get(waveformEnabledAtom) ||
-        !db.length
-      )
-        return;
-      timer = setTimeout(() => {
-        timer = undefined;
-        void drain();
-      }, delay);
-    };
-    const drain = async () => {
-      if (!baseUrl || !token || sending || !store.get(waveformEnabledAtom))
-        return;
-      const controller = new AbortController();
-      sending = controller;
-      let delay = 0;
-      try {
-        const keys = db.getAllKeys().sort();
-        // An unacknowledged chunk stays on disk. On retry, let later chunks
-        // through even if the server keeps rejecting that particular sequence.
-        if (failedKey)
-          keys.push(...keys.splice(0, keys.indexOf(failedKey) + 1));
-        for (const key of keys) {
-          if (controller.signal.aborted || !store.get(waveformEnabledAtom))
-            return;
-          const value = db.getString(key);
-          if (!value) continue;
-          let chunk: WaveformChunk;
-          try {
-            chunk = JSON.parse(value);
-            if (
-              !chunk.context?.sessionId ||
-              typeof chunk.properties?.samples !== 'string'
-            )
-              throw new Error('Invalid chunk');
-          } catch {
-            db.remove(key);
-            continue;
-          }
-          const timeout = setTimeout(() => controller.abort(), 30_000);
-          try {
-            const ok = await sendRideWaveform(
-              baseUrl,
-              token,
-              chunk,
-              controller.signal
-            );
-            if (!ok || controller.signal.aborted) {
-              failedKey = key;
-              delay = retryMs;
-              retryMs = Math.min(120_000, retryMs * 2);
-              return;
-            }
-            retryMs = 10_000;
-            db.remove(key);
-          } finally {
-            clearTimeout(timeout);
-          }
+    const enabled = () =>
+      Boolean(restored && baseUrl && token && store.get(waveformEnabledAtom));
+    const waves = uploader(db, enabled, async (key, value, signal, current) => {
+      const chunk = readWaveform(value);
+      if (!chunk) return true;
+      let confirmed: 'waveform' | 'observation' | undefined;
+      const ok = await sendRideWaveform(
+        baseUrl,
+        token,
+        chunk,
+        signal,
+        (field) => {
+          confirmed = field;
         }
-      } finally {
-        sending = undefined;
-        schedule(delay);
+      );
+      if (ok || !chunk.observation || !current()) return ok;
+      try {
+        return saveWaveformRetry(key, chunk, confirmed);
+      } catch {
+        // Keep the original batch for the next retry if storage is full.
+        return false;
       }
-    };
+    });
+    const observations = uploader(
+      waveformObservationQueue(),
+      enabled,
+      async (_, value, signal) => {
+        const entry = readWaveformObservation(value);
+        if (!entry) return true;
+        return sendWaveformObservation(baseUrl, token, entry, signal);
+      },
+      RETRY_MS
+    );
+
     const sync = () => {
+      clearTimeout(retryRestore);
+      restored = false;
       if (!store.get(waveformEnabledAtom)) {
-        stop();
+        waves.stop();
+        observations.stop();
         // The in-memory setting starts off until Permitted restores telemetry.
         if (storage.getString(STORAGE_KEYS.TELEMETRY_ENABLED) !== 'true')
-          db.clearAll();
+          clearWaveformQueues();
       } else {
-        void drain();
+        try {
+          restoreWaveformQueues();
+        } catch {
+          // Don't drain a partially migrated queue or interrupt guidance when
+          // storage is full. V1 still owns every row we couldn't copy.
+          retryRestore = setTimeout(sync, RETRY_MS);
+          return;
+        }
+        restored = true;
+        void waves.drain();
+        void observations.drain();
       }
     };
-    const updates = db.addOnValueChangedListener(() => schedule(0));
     const unsubscribe = store.sub(waveformEnabledAtom, sync);
     sync();
     return () => {
-      disposed = true;
-      updates.remove();
+      clearTimeout(retryRestore);
       unsubscribe();
-      stop();
+      waves.dispose();
+      observations.dispose();
     };
   }, [store, baseUrl, token]);
   return null;

@@ -276,6 +276,9 @@ impl Guided {
             self.vibration_start.unwrap_or(self.base.since)
         }
     }
+    pub fn calibrating(&self) -> bool {
+        self.base.detector.calibrating()
+    }
     pub fn acceleration_at(&self, t: f64) -> Option<f64> {
         self.base.detector.start.filter(|_| self.base.since == t)
     }

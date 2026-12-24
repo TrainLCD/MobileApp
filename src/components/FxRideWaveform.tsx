@@ -12,12 +12,12 @@ import {
   getAndroidRideMagnetometer,
   getAndroidRideMotion,
 } from '~/lib/androidRideMotion';
-import { recordWaveform } from '~/lib/rideWaveform';
 import { backgroundLocationTrackingAtom } from '~/store/atoms/location';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import { stationAtom } from '~/store/atoms/station';
 import { waveformEnabledAtom } from '~/store/atoms/telemetry';
 import { getTelemetryEventContext } from '~/utils/telemetryEvents';
+import { observeWaveform } from '~/utils/waveformObservation';
 
 const recordRailRideAtom = atom(
   (get) =>
@@ -58,7 +58,11 @@ export function FxRideWaveform() {
       if (!store.get(waveformEnabledAtom)) closed = true;
     });
     const current = () => !closed && store.get(recordRailRideAtom);
-    const record = recordWaveform(randomUUID(), getTelemetryEventContext());
+    const record = observeWaveform(
+      store,
+      randomUUID(),
+      getTelemetryEventContext()
+    );
     const subscriptions: { remove(): void }[] = [];
     const { DeviceMotion, Magnetometer, Barometer } =
       require('expo-sensors') as typeof import('expo-sensors');
@@ -85,15 +89,16 @@ export function FxRideWaveform() {
           if (!granted || !current()) return;
         }
         DeviceMotion.setUpdateInterval(100);
-        motionSubscription = DeviceMotion.addListener(
-          ({
+        motionSubscription = DeviceMotion.addListener((data) => {
+          const {
             acceleration,
             accelerationIncludingGravity,
             rotation,
             rotationRate,
-          }) => {
-            if (current())
-              record.add([
+          } = data;
+          if (current())
+            record.add(
+              [
                 'motion',
                 Date.now(),
                 {
@@ -102,9 +107,10 @@ export function FxRideWaveform() {
                   rotation,
                   rotationRate,
                 },
-              ]);
-          }
-        );
+              ],
+              data
+            );
+        });
       } catch {
         // A native motion failure must not interrupt the other streams.
       } finally {

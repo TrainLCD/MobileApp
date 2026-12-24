@@ -334,6 +334,27 @@ impl Tunnel {
             && let (Some(field), Some(stop)) = (context.field, s.p)
         {
             confirmed = self.handling_stop(s, baro, context, field, stop);
+            if !confirmed
+                && field > FIELD_CUTOFF
+                && field <= ROTATION_FIELD_CUTOFF
+                && context.rotating
+                && context.complete_motion
+                && t - context.run_start >= BRAKE_MEMORY
+                && baro.range_hpa.is_some_and(|range| range < PRESSURE_WAVE)
+                && let Some(leg) = s.leg
+                // Test eligibility at the start of the three release windows.
+                && let Some(departure) = leg.eligible(t - BRAKE_MEMORY / 2.)
+                && t - departure >= BRAKE_MEMORY
+            {
+                // Only corroborate a late reversal with delivered pressure.
+                // The early path still needs the full 15-second window.
+                let overdue = leg
+                    .eta_seconds
+                    .is_some_and(|eta| (t - departure) / 1000. >= eta);
+                confirmed = (pressure.below_wave()
+                    || (overdue && pressure.delivered.is_some_and(|r| r <= SETTLED_RANGE)))
+                    && turning_rebound(s.frames, now);
+            }
         } else if context.due || !context.magnetic {
             self.handling = None;
         }
@@ -352,6 +373,7 @@ struct TunnelContext {
     magnetic: bool,
     hold: bool,
     run_start: f64,
+    complete_motion: bool,
 }
 
 #[derive(Default)]
@@ -450,6 +472,9 @@ impl Trial {
         if self.assisted.as_ref().is_some_and(|a| a.phase == Stop) {
             self.committed = self.assisted.take()
         }
+    }
+    pub fn calibrating(&self) -> bool {
+        self.live().calibrating()
     }
     pub fn status(&self) -> (Phase, Option<f64>) {
         (self.guarded.phase, self.guarded.base.above_ms)
@@ -661,6 +686,7 @@ impl Trial {
                         magnetic,
                         hold: magnetic && self.field.hold(t),
                         run_start: self.live().start(),
+                        complete_motion: t - start >= BRAKE_MEMORY,
                     };
                     confirmed |= self.tunnel.stop(&step, e, &pressure, &context);
                 } else {

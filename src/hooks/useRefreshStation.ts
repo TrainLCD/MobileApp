@@ -15,7 +15,6 @@ import {
   holdingImuProgressAtom,
 } from '~/store/atoms/imuArrival';
 import { locationAtom, supersededLocationAtom } from '~/store/atoms/location';
-
 import {
   activeImuDepartureAtom,
   confirmedGpsRecoveryAtom,
@@ -30,6 +29,9 @@ import {
   rideIdentityAtom,
   rideScopeAtom,
 } from '~/store/atoms/station';
+import { telemetryEnabledAtom } from '~/store/atoms/telemetry';
+import { observeRide } from '~/utils/rideObservation';
+import { rideTrace } from '~/utils/rideTrace';
 import navigationState, {
   autoModeEnabledAtom,
 } from '../store/atoms/navigation';
@@ -119,6 +121,10 @@ export const useRefreshStation = (): void => {
     fix: typeof location;
     stale: boolean;
   } | null>(null);
+  const gpsApproach = useRef<{
+    trace: ReturnType<typeof rideTrace>;
+    stationId: number;
+  } | null>(null);
   const receiptMs = useMemo(() => location && Date.now(), [location]);
   const [expiry, setExpiry] = useState<{
     fix: typeof location;
@@ -140,6 +146,20 @@ export const useRefreshStation = (): void => {
         stationNumber ? `(${stationNumber})` : ''
       }`;
       const station = `${isJapanese ? s.name : s.nameRoman}${stationNumberMaybeEmpty}`;
+      const requested = () => {
+        if (
+          s.line?.transportType === TransportType.Rail &&
+          !store.get(autoModeEnabledAtom)
+        )
+          void observeRide(store, 'notification', Date.now(), {
+            stationId: s.id ?? null,
+            state: notifyType,
+            event: 'requested',
+          });
+      };
+      // A queued arrival can lose its reservation during presentation of
+      // the first notice. Observe it only after the existing guard accepts it.
+      if (!beforeSend) requested();
       await sendNotificationAsync(
         {
           title: translate('announcementTitle'),
@@ -151,10 +171,15 @@ export const useRefreshStation = (): void => {
           ),
         },
         batch,
-        beforeSend
+        beforeSend &&
+          ((current) => {
+            const accepted = beforeSend(current);
+            if (accepted && current) requested();
+            return accepted;
+          })
       );
     },
-    [getStationNumberIndex]
+    [getStationNumberIndex, store]
   );
 
   useEffect(() => {
@@ -318,6 +343,32 @@ export const useRefreshStation = (): void => {
       }
     }
     if (!result.acceptFix || !nearestStation) return;
+    if (
+      !autoModeEnabled &&
+      result.state.approach &&
+      approachingStation?.id != null &&
+      approachingStation.line?.transportType === TransportType.Rail &&
+      store.get(telemetryEnabledAtom)
+    ) {
+      const trace = rideTrace(store);
+      if (
+        gpsApproach.current?.trace !== trace ||
+        gpsApproach.current.stationId !== approachingStation.id
+      ) {
+        gpsApproach.current = {
+          trace,
+          stationId: approachingStation.id,
+        };
+        void observeRide(store, 'approach', Date.now(), {
+          source: 'gps',
+          stationId: approachingStation.id,
+          fixAt: location?.timestamp ?? null,
+          accuracy: location?.coords.accuracy ?? null,
+          speed: location?.coords.speed ?? null,
+          afterEta: !!departure?.etaApproaching,
+        });
+      }
+    } else gpsApproach.current = null;
     if (result.markEta && departure)
       store.set(markImuEtaApproachAtom, departure);
     const observedStation = isArrived

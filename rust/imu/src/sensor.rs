@@ -14,6 +14,7 @@ struct TimedVector {
 pub(super) struct Measurement {
     acceleration: Option<TimedVector>,
     acceleration_including_gravity: Option<TimedVector>,
+    raw_gravity: Option<TimedVector>,
     rotation_rate: Option<Rotation>,
     rotation: Option<Rotation>,
 }
@@ -41,13 +42,34 @@ impl Measurement {
             }
             .norm()
         });
-        Some(Sample {
+        let sample = Sample {
             time_ms,
             acceleration: Some(acceleration.value),
             acceleration_including_gravity: total.value,
             rotation_deg_per_second: rate,
             rotation: self.rotation,
-        })
+        };
+        // See readMotionSample. The Expo total carries the accelerometer's
+        // timestamp, not the clock of the gravity used to construct it.
+        if let Some(g) = self.raw_gravity {
+            if !within(g.timestamp) {
+                return None;
+            }
+            if acceleration.timestamp == g.timestamp
+                && total.timestamp != g.timestamp
+                && rate.is_some()
+                && sample.horizontal().is_none()
+            {
+                let aligned = Sample {
+                    acceleration_including_gravity: acceleration.value - g.value,
+                    ..sample
+                };
+                if aligned.horizontal().is_some() {
+                    return Some(aligned);
+                }
+            }
+        }
+        Some(sample)
     }
 }
 

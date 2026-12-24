@@ -94,6 +94,8 @@ function groupObservations(rows) {
 }
 
 const routeKeys = [
+  'rideId',
+  'routeRevision',
   'selectedLineId',
   'boundId',
   'direction',
@@ -303,7 +305,9 @@ export async function diagnose(
   ]);
   const observations = rides[0]?.observations ?? [];
   const timeline = [
-    ...observations.map(({ timestamp, properties }) => ({
+    ...observations.map(({ timestamp, properties, platform, appVersion }) => ({
+      platform,
+      appVersion,
       ...properties,
       timestamp,
       stream: 'ride',
