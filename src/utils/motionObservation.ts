@@ -1,4 +1,4 @@
-import type { createStore } from 'jotai';
+import { atom, type createStore } from 'jotai';
 import { AppState } from 'react-native';
 import {
   type Estimate,
@@ -14,6 +14,14 @@ import { rideTrace } from './rideTrace';
 type Store = ReturnType<typeof createStore>;
 type Source = 'sensor' | 'recording';
 let serial = 0;
+
+// A recording can outlive the active route. Keep one cache per consent
+// interval in this store, even if consent changes between estimator ticks.
+const motionSessionAtom = atom((get) =>
+  get(telemetryEnabledAtom)
+    ? { distanceReports: new WeakMap<object, Estimate>() }
+    : null
+);
 
 // Summarise at the callback boundary, including callbacks the detector rejects.
 // A subscription without any complete input must remain distinguishable from rest.
@@ -70,7 +78,7 @@ export function observeMotion(store: Store, source: Source) {
     flush('subscribed');
   }
   start();
-  const unsubscribe = store.sub(telemetryEnabledAtom, start);
+  const unsubscribe = store.sub(motionSessionAtom, start);
   const change = AppState.addEventListener('change', (state) =>
     flush('state', state)
   );
@@ -129,10 +137,6 @@ export function observeMotion(store: Store, source: Source) {
 }
 
 // A retained estimator must not report the same failure after a route refetch.
-const reported = new WeakMap<
-  object,
-  { trace: ReturnType<typeof rideTrace>; estimate: Estimate }
->();
 export function observeDistance(
   store: Store,
   source: Source,
@@ -140,16 +144,15 @@ export function observeDistance(
   sensorMs: number | null,
   estimate: Estimate
 ) {
-  if (!store.get(telemetryEnabledAtom)) return;
-  const trace = rideTrace(store);
-  const last = reported.get(estimator);
-  const previous = last?.trace === trace ? last.estimate : undefined;
+  const reported = store.get(motionSessionAtom)?.distanceReports;
+  if (!reported) return;
+  const previous = reported.get(estimator);
   if (
     previous?.phase === estimate.phase &&
     previous.arrivalCandidate === estimate.arrivalCandidate
   )
     return;
-  reported.set(estimator, { trace, estimate });
+  reported.set(estimator, estimate);
   if (
     estimate.phase === 'invalid' ||
     estimate.phase === 'stopped' ||

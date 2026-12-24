@@ -37,8 +37,11 @@ import {
   stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
+import tuningState from '~/store/atoms/tuning';
 import { setI18nConfig } from '~/translation';
 import { exportImuShadow } from '~/utils/exportImuShadow';
+import { observeRide } from '~/utils/rideObservation';
+import * as telemetryConfig from '~/utils/telemetryConfig';
 import { feedHandlingStop, handlingStopCases } from '~/utils/test/handlingStop';
 import { ImuShadowPanel } from './ImuShadowPanel';
 
@@ -189,6 +192,62 @@ test('records Android motion without requesting physical activity permission', a
   } finally {
     AppState.currentState = previousState;
     os.restore();
+  }
+});
+
+test('reports the retained recording failure once per consent even without a selected route', async () => {
+  jest.useFakeTimers();
+  const originalState = AppState.currentState;
+  AppState.currentState = 'active';
+  const config = jest.replaceProperty(
+    telemetryConfig,
+    'isTelemetryEnabledByBuild',
+    true
+  );
+  const store = createStore();
+  const consent = (telemetryEnabled: boolean) =>
+    act(() => store.set(tuningState, (s) => ({ ...s, telemetryEnabled })));
+  const distances = () =>
+    jest
+      .mocked(observeRide)
+      .mock.calls.filter(([, kind]) => kind === 'distance')
+      .map(([, , , properties]) => properties);
+  jest.mocked(observeRide).mockClear();
+  const screen = render(
+    <Provider store={store}>
+      <ImuShadowPanel />
+    </Provider>
+  );
+  try {
+    await act(async () => fireEvent.press(screen.getByText('Record IMU')));
+    act(() =>
+      mockReceive?.({
+        acceleration: null,
+        accelerationIncludingGravity: { x: 0, y: 0, z: 9.81, timestamp: 1 },
+        rotation: { alpha: 0, beta: 0, gamma: 0, timestamp: 1 },
+        rotationRate: null,
+        interval: 100,
+        orientation: 0,
+      })
+    );
+    expect(distances()).toHaveLength(0);
+    consent(true);
+    act(() => jest.advanceTimersByTime(3000));
+    expect(distances()).toMatchObject([
+      { source: 'recording', phase: 'invalid', reason: 'missing-motion' },
+    ]);
+    consent(false);
+    // Consent can return before the next periodic sample.
+    consent(true);
+    act(() => jest.advanceTimersByTime(3000));
+    expect(distances()).toHaveLength(2);
+    expect(distances()[1]).toEqual(distances()[0]);
+  } finally {
+    screen.unmount();
+    config.restore();
+    AppState.currentState = originalState;
+    jest.clearAllMocks();
+    jest.useRealTimers();
   }
 });
 
