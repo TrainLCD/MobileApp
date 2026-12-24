@@ -7,6 +7,8 @@ import {
 import { STORAGE_KEYS } from '~/constants/storage';
 import {
   clearWaveformQueues,
+  queueKeys,
+  queueLength,
   readQueueEntry,
   readWaveform,
   readWaveformObservation,
@@ -53,7 +55,7 @@ function uploader(
     retryMs = RETRY_MS;
   };
   const schedule = (delay: number) => {
-    if (disposed || timer || sending || !enabled() || !db.length) return;
+    if (disposed || timer || sending || !enabled() || !queueLength(db)) return;
     timer = setTimeout(() => {
       timer = undefined;
       void drain();
@@ -68,7 +70,7 @@ function uploader(
     const current = () => sending === controller && enabled();
     let delay = 0;
     try {
-      const keys = db.getAllKeys().sort();
+      const keys = queueKeys(db).sort();
       // Let later batches through even when a particular sequence is rejected.
       if (failedKey) keys.push(...keys.splice(0, keys.indexOf(failedKey) + 1));
       for (const key of keys) {
@@ -105,6 +107,7 @@ function uploader(
   const updates = db.addOnValueChangedListener(() => schedule(delayOnWrite));
   return {
     drain,
+    schedule,
     stop,
     dispose() {
       disposed = true;
@@ -170,8 +173,9 @@ export function FxWaveformUpload({
         if (storage.getString(STORAGE_KEYS.TELEMETRY_ENABLED) !== 'true')
           clearWaveformQueues();
       } else {
+        let deferWaves: boolean;
         try {
-          restoreWaveformQueues();
+          ({ deferWaves } = restoreWaveformQueues());
         } catch {
           // Don't drain a partially migrated queue or interrupt guidance when
           // storage is full. V1 still owns every row we couldn't copy.
@@ -179,7 +183,10 @@ export function FxWaveformUpload({
           return;
         }
         restored = true;
-        void waves.drain();
+        // Keep the initial retry delay on an index write failure. The next
+        // attempt can read V1 directly, even if storage is still full.
+        if (deferWaves) waves.schedule(RETRY_MS);
+        else void waves.drain();
         void observations.drain();
       }
     };
