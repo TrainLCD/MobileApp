@@ -7,6 +7,8 @@ import {
 import { STORAGE_KEYS } from '~/constants/storage';
 import {
   clearWaveformQueues,
+  queueKeys,
+  queueLength,
   readQueueEntry,
   readWaveform,
   readWaveformObservation,
@@ -14,6 +16,7 @@ import {
   removeQueueEntry,
   restoreWaveformQueues,
   saveWaveformRetry,
+  unsplitObservation,
   waveformObservationQueue,
   waveformQueue,
 } from '~/lib/rideWaveform';
@@ -37,7 +40,8 @@ function uploader(
     signal: AbortSignal,
     current: () => boolean
   ) => Promise<boolean>,
-  delayOnWrite = 0
+  delayOnWrite = 0,
+  deferred?: (key: string) => boolean
 ) {
   let disposed = false;
   let retryMs = RETRY_MS;
@@ -53,7 +57,7 @@ function uploader(
     retryMs = RETRY_MS;
   };
   const schedule = (delay: number) => {
-    if (disposed || timer || sending || !enabled() || !db.length) return;
+    if (disposed || timer || sending || !enabled() || !queueLength(db)) return;
     timer = setTimeout(() => {
       timer = undefined;
       void drain();
@@ -68,11 +72,15 @@ function uploader(
     const current = () => sending === controller && enabled();
     let delay = 0;
     try {
-      const keys = db.getAllKeys().sort();
+      const keys = queueKeys(db).sort();
       // Let later batches through even when a particular sequence is rejected.
       if (failedKey) keys.push(...keys.splice(0, keys.indexOf(failedKey) + 1));
       for (const key of keys) {
         if (controller.signal.aborted || !current()) return;
+        if (deferred?.(key)) {
+          delay = RETRY_MS;
+          continue;
+        }
         const value = readQueueEntry(db, key);
         if (!value) {
           removeQueueEntry(db, key);
@@ -105,6 +113,7 @@ function uploader(
   const updates = db.addOnValueChangedListener(() => schedule(delayOnWrite));
   return {
     drain,
+    schedule,
     stop,
     dispose() {
       disposed = true;
@@ -126,11 +135,22 @@ export function FxWaveformUpload({
     let restored = false;
     let retryRestore: ReturnType<typeof setTimeout> | undefined;
     const db = waveformQueue();
+    const companions = waveformObservationQueue();
+    let sendingPair: string | undefined;
     const enabled = () =>
       Boolean(restored && baseUrl && token && store.get(waveformEnabledAtom));
     const waves = uploader(db, enabled, async (key, value, signal, current) => {
       const chunk = readWaveform(value);
       if (!chunk) return true;
+      // If the companion was already acknowledged or aged out separately,
+      // a failed rewrite must not send the embedded copy again.
+      const split = unsplitObservation(key);
+      if (
+        split === 'waveform-only' ||
+        (split === 'paired' && !companions.contains(key))
+      )
+        delete chunk.observation;
+      if (chunk.observation) sendingPair = key;
       let confirmed: 'waveform' | 'observation' | undefined;
       const ok = await sendRideWaveform(
         baseUrl,
@@ -141,7 +161,13 @@ export function FxWaveformUpload({
           confirmed = field;
         }
       );
-      if (ok || !chunk.observation || !current()) return ok;
+      if (!current()) return false;
+      sendingPair = undefined;
+      if (!chunk.observation) return ok;
+      if (ok) {
+        if (companions.contains(key)) companions.remove(key);
+        return true;
+      }
       try {
         return saveWaveformRetry(key, chunk, confirmed);
       } catch {
@@ -150,28 +176,32 @@ export function FxWaveformUpload({
       }
     });
     const observations = uploader(
-      waveformObservationQueue(),
+      companions,
       enabled,
       async (_, value, signal) => {
         const entry = readWaveformObservation(value);
         if (!entry) return true;
         return sendWaveformObservation(baseUrl, token, entry, signal);
       },
-      RETRY_MS
+      RETRY_MS,
+      // Eviction can detach the backup before the combined response arrives.
+      (key) => sendingPair === key || unsplitObservation(key) != null
     );
 
     const sync = () => {
       clearTimeout(retryRestore);
       restored = false;
       if (!store.get(waveformEnabledAtom)) {
+        sendingPair = undefined;
         waves.stop();
         observations.stop();
         // The in-memory setting starts off until Permitted restores telemetry.
         if (storage.getString(STORAGE_KEYS.TELEMETRY_ENABLED) !== 'true')
           clearWaveformQueues();
       } else {
+        let deferWaves: boolean;
         try {
-          restoreWaveformQueues();
+          ({ deferWaves } = restoreWaveformQueues());
         } catch {
           // Don't drain a partially migrated queue or interrupt guidance when
           // storage is full. V1 still owns every row we couldn't copy.
@@ -179,7 +209,10 @@ export function FxWaveformUpload({
           return;
         }
         restored = true;
-        void waves.drain();
+        // Keep the initial retry delay on an index write failure. The next
+        // attempt can read V1 directly, even if storage is still full.
+        if (deferWaves) waves.schedule(RETRY_MS);
+        else void waves.drain();
         void observations.drain();
       }
     };

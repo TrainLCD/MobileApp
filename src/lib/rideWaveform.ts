@@ -76,6 +76,33 @@ const LEGACY_SUFFIX = '-v1';
 const isLegacyIndex = (key: string) => key.endsWith(LEGACY_SUFFIX);
 const legacyKey = (key: string) => key.slice(0, -LEGACY_SUFFIX.length);
 
+// Keep just the keys if the disk is full. The payload stays in V1, so the
+// next process can rebuild this index and retry any outstanding batches.
+const temporaryIndexes = new Set<string>();
+// A failed rewrite can leave the observation in both stores. Keep its own
+// retention slot even though the waveform sender still owns delivery.
+const OBSERVATION_RECEIPT = 'observation-confirmed';
+const OBSERVATION_EVICTED = 'observation-evicted';
+const unsplit = new Map<string, 'paired' | 'waveform-only'>();
+let receiptsRestored = false;
+
+export function unsplitObservation(key: string) {
+  return unsplit.get(key);
+}
+
+export function queueKeys(db: Queue) {
+  const keys = db.getAllKeys();
+  if (db === waveformQueue()) keys.push(...temporaryIndexes);
+  else if (unsplit.size)
+    return keys.filter((key) => unsplit.get(key) !== 'waveform-only');
+  return keys;
+}
+
+export function queueLength(db: Queue) {
+  if (db === waveformQueue()) return db.length + temporaryIndexes.size;
+  return unsplit.size ? queueKeys(db).length : db.length;
+}
+
 export function readQueueEntry(db: Queue, key: string) {
   return isLegacyIndex(key)
     ? legacyWaveformQueue().getString(legacyKey(key))
@@ -85,8 +112,16 @@ export function readQueueEntry(db: Queue, key: string) {
 export function removeQueueEntry(db: Queue, key: string) {
   // If interrupted, a dangling index is harmless. Never leave an acknowledged
   // source row that the next restore would import again.
-  if (isLegacyIndex(key)) legacyWaveformQueue().remove(legacyKey(key));
+  if (isLegacyIndex(key)) {
+    legacyWaveformQueue().remove(legacyKey(key));
+    if (temporaryIndexes.delete(key)) return;
+  }
   db.remove(key);
+  if (db === waveformQueue()) {
+    if (unsplit.get(key) === 'waveform-only')
+      waveformObservationQueue().remove(key);
+    unsplit.delete(key);
+  }
 }
 
 // A rollback can revoke and re-enable consent before this version runs again.
@@ -134,6 +169,9 @@ export function restoreWaveformQueues() {
   const db = waveformQueue();
   const observations = waveformObservationQueue();
   const keys = legacy.getAllKeys().filter((key) => key !== WAVEFORMS);
+  temporaryIndexes.clear();
+  unsplit.clear();
+  receiptsRestored = false;
   reconcileReferences();
   // Only paired rows require an ownership transfer. Copy those before
   // removing them, preserving more recent receipts after an interruption.
@@ -143,7 +181,11 @@ export function restoreWaveformQueues() {
     const value = legacy.getString(key);
     if (value && !db.contains(key) && !observations.contains(key)) {
       if (!readWaveform(value)?.observation) {
-        db.set(index, true);
+        try {
+          db.set(index, true);
+        } catch {
+          if (!db.contains(index)) temporaryIndexes.add(index);
+        }
         continue;
       }
       ensureReference();
@@ -151,40 +193,79 @@ export function restoreWaveformQueues() {
     }
     legacy.remove(key);
   }
+  restoreWaveformReceipts();
   trimQueue(db);
+  releaseWaveformReference();
+  return { deferWaves: temporaryIndexes.size > 0 };
+}
+
+function restoreWaveformReceipts() {
+  const db = waveformQueue();
+  const observations = waveformObservationQueue();
   // A crash between writing the companion and updating its source row can
-  // leave two copies. Reconcile them before either uploader starts.
-  if (db.length && observations.length) {
+  // leave two copies. Apply receipts before counting pending waveforms, even
+  // when a new recording reaches the limit before the uploader mounts.
+  if (observations.length) {
     for (const key of observations.getAllKeys()) {
+      const value = observations.getString(key) ?? '';
+      if (value === OBSERVATION_RECEIPT || value === OBSERVATION_EVICTED) {
+        if (db.contains(key)) unsplit.set(key, 'waveform-only');
+        else observations.remove(key);
+        continue;
+      }
       if (!db.contains(key)) continue;
-      const pending = readWaveformObservation(
-        observations.getString(key) ?? ''
-      );
+      const pending = readWaveformObservation(value);
       if (!pending) continue;
       if (pending.waveformConfirmed) {
         db.remove(key);
         continue;
       }
       const chunk = readWaveform(db.getString(key) ?? '');
-      if (chunk?.observation) {
-        delete chunk.observation;
-        db.set(key, JSON.stringify(chunk));
-      }
+      if (chunk?.observation) separateObservation(key, chunk);
     }
   }
-  releaseWaveformReference();
+  receiptsRestored = true;
+  // A crash may also have interrupted enforcement of the independent cap.
+  trimQueue(observations);
 }
 
 export function clearWaveformQueues() {
+  temporaryIndexes.clear();
+  unsplit.clear();
+  receiptsRestored = false;
   legacyWaveformQueue().clearAll();
   waveformQueue().clearAll();
   waveformObservationQueue().clearAll();
 }
 
+function evictObservation(key: string) {
+  const waves = waveformQueue();
+  const observations = waveformObservationQueue();
+  if (waves.contains(key)) {
+    // A late acknowledgement may itself be the oldest entry. Remove its
+    // waveform before discarding the only evidence that it was accepted.
+    const pending = readWaveformObservation(observations.getString(key) ?? '');
+    if (pending?.waveformConfirmed) removeQueueEntry(waves, key);
+    else if (unsplit.get(key) === 'paired') {
+      const chunk = readWaveform(waves.getString(key) ?? '');
+      if (chunk?.observation) {
+        separateObservation(key, chunk, OBSERVATION_EVICTED);
+        return;
+      }
+    }
+  }
+  observations.remove(key);
+}
+
 function trimQueue(db: Queue) {
-  if (db.length <= MAX_CHUNKS) return;
-  for (const key of db.getAllKeys().sort().slice(0, -MAX_CHUNKS))
-    removeQueueEntry(db, key);
+  if (queueLength(db) <= MAX_CHUNKS) return;
+  // Once the uploader has restored the queue, trimming must not deserialize
+  // up to 360 outstanding observations on every new recording.
+  if (db === waveformQueue() && !receiptsRestored) restoreWaveformReceipts();
+  for (const key of queueKeys(db).sort().slice(0, -MAX_CHUNKS)) {
+    if (db === waveformObservationQueue()) evictObservation(key);
+    else removeQueueEntry(db, key);
+  }
 }
 
 export function saveWaveformChunk(chunk: WaveformChunk) {
@@ -198,15 +279,49 @@ export function saveWaveformChunk(chunk: WaveformChunk) {
   trimQueue(db);
 }
 
+function separateObservation(
+  key: string,
+  chunk: WaveformChunk,
+  marker?: typeof OBSERVATION_RECEIPT | typeof OBSERVATION_EVICTED
+) {
+  const db = waveformQueue();
+  const observations = waveformObservationQueue();
+  const { observation: _observation, ...waveform } = chunk;
+  unsplit.delete(key);
+  try {
+    db.set(key, JSON.stringify(waveform));
+  } catch {
+    // A listener may have thrown after the write completed.
+    if (readWaveform(db.getString(key) ?? '')?.observation) {
+      unsplit.set(key, marker ? 'waveform-only' : 'paired');
+      // Without a marker, the embedded copy would look like a fresh pair
+      // after a restart. Neither marker occupies a pending observation slot.
+      if (marker) {
+        try {
+          observations.set(key, marker);
+        } catch {
+          // Both stores rejected the update. Keep the decision in memory.
+        }
+      }
+      return;
+    }
+  }
+  if (marker && observations.contains(key)) observations.remove(key);
+}
+
 export function saveWaveformRetry(
   key: string,
   chunk: WaveformChunk,
   confirmed: 'waveform' | 'observation' | undefined
 ) {
-  const { context, observation, ...waveform } = chunk;
+  const { context, observation } = chunk;
   const db = waveformQueue();
-  if (!observation || !db.contains(key)) return false;
+  if (!observation) return false;
   const observations = waveformObservationQueue();
+  if (!db.contains(key)) {
+    if (confirmed === 'observation') observations.remove(key);
+    return false;
+  }
   // Save the companion before releasing the original row. The receipt also
   // lets us finish the transfer if the process dies between the two writes.
   if (confirmed !== 'observation') {
@@ -215,16 +330,25 @@ export function saveWaveformRetry(
       observation,
       waveformConfirmed: confirmed === 'waveform',
     };
-    observations.set(key, JSON.stringify(pending));
+    try {
+      observations.set(key, JSON.stringify(pending));
+    } catch (error) {
+      // An existing backup is sufficient to release an accepted waveform
+      // when even the receipt cannot be written.
+      if (
+        pending.waveformConfirmed &&
+        unsplit.get(key) === 'paired' &&
+        readWaveformObservation(observations.getString(key) ?? '')
+      )
+        return true;
+      throw error;
+    }
+    // The new entry can itself be the oldest of 361 observations.
+    if (!pending.waveformConfirmed) separateObservation(key, chunk);
     trimQueue(observations);
-    if (pending.waveformConfirmed) return true;
+    return pending.waveformConfirmed;
   }
-  try {
-    db.set(key, JSON.stringify({ context, ...waveform }));
-  } catch {
-    // The original paired row is still the owner if the split failed.
-    observations.remove(key);
-  }
+  separateObservation(key, chunk, OBSERVATION_RECEIPT);
   return false;
 }
 
