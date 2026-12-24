@@ -94,6 +94,13 @@ const toStopRecord = (
     return null;
   }
   const coordinate = toCoordinate(station);
+  // 直通先などで記号が一致しないときに、別路線の番号を路線色と組み合わせて残さない。
+  const symbols = station.line?.lineSymbols;
+  const numbering = symbols?.length
+    ? station.stationNumbers?.find((n) =>
+        symbols.some((s) => s.symbol === n.lineSymbol)
+      )
+    : station.stationNumbers?.[0];
   return {
     seq,
     stationId: station.id,
@@ -102,6 +109,9 @@ const toStopRecord = (
     lineId: station.line?.id ?? null,
     lineName: station.line?.nameShort ?? null,
     lineColor: station.line?.color ?? null,
+    lineSymbol: numbering?.lineSymbol ?? null,
+    stationNumber: numbering?.stationNumber ?? null,
+    lineSymbolShape: numbering?.lineSymbolShape ?? null,
     kind,
     arrivedAt,
     departedAt: null,
