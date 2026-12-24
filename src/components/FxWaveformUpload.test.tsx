@@ -205,6 +205,67 @@ it('keeps paired data out of reach of the v1 sender but imports older raw rows',
   view.unmount();
 });
 
+it.each([false, true])(
+  'keeps raw v1 batches readable offline and reconciles a v1 acknowledgement (%s)',
+  async (ackedInV1) => {
+    const { context, timestamp, properties } = batch(0);
+    const key = '000000000010000-capture-0';
+    const raw = JSON.stringify({ context, timestamp, properties });
+    legacy.set(key, raw);
+    jest.mocked(fetch).mockResolvedValueOnce(response(false));
+    const first = await mount();
+    first.unmount();
+    expect(legacy.getAllKeys()).toEqual([key]);
+    expect(legacy.getString(key)).toBe(raw);
+    expect(requests().map((r) => r.input.sequence)).toEqual([0]);
+
+    if (ackedInV1) legacy.remove(key);
+    const next = await mount();
+    expect(requests().map((r) => r.input.sequence)).toEqual(
+      ackedInV1 ? [0] : [0, 0]
+    );
+    expect([legacy.length, waves.length]).toEqual([0, 0]);
+    next.unmount();
+  }
+);
+
+it('retains the raw v1 batch and protects a paired batch across a rollback', async () => {
+  const { context, timestamp, properties } = batch(0);
+  const key = '000000000010000-capture-0';
+  const raw = JSON.stringify({ context, timestamp, properties });
+  legacy.set(key, raw);
+  const paired = '000000000010001-capture-1';
+  legacy.set(paired, JSON.stringify(batch(1)));
+  jest.mocked(fetch).mockResolvedValueOnce(response(false));
+  const first = await mount();
+  first.unmount();
+  expect(legacy.getString(key)).toBe(raw);
+  expect(legacy.contains(paired)).toBe(false);
+  expect(legacy.length).toBe(2);
+  expect(waves.getString(paired)).toBe(JSON.stringify(batch(1)));
+
+  legacy.remove(key);
+  const next = await mount();
+  expect(requests().map((r) => r.input.sequence)).toEqual([0, 1]);
+  expect(requests()[1].observation.properties.batch).toBe(1);
+  expect([legacy.length, waves.length, observations.length]).toEqual([0, 0, 0]);
+  next.unmount();
+});
+
+it('evicts the oldest raw batch across both versions at the shared limit', async () => {
+  const { context, timestamp, properties } = batch(0);
+  const key = '000000000010000-capture-0';
+  legacy.set(key, JSON.stringify({ context, timestamp, properties }));
+  jest.mocked(fetch).mockResolvedValueOnce(response(false));
+  const first = await mount();
+  first.unmount();
+  for (let i = 1; i < 360; i++) saveWaveformChunk(batch(i));
+  expect(legacy.contains(key)).toBe(true);
+  saveWaveformChunk(batch(360));
+  expect(legacy.contains(key)).toBe(false);
+  expect(waves.length).toBe(360);
+});
+
 it('respects withdrawal in v1 even if v1 re-enabled telemetry and recorded new rows', async () => {
   saveWaveformChunk(batch(0));
   jest.mocked(fetch).mockResolvedValueOnce(response(true, 'other'));

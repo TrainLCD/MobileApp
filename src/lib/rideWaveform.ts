@@ -69,6 +69,26 @@ export const waveformObservationQueue = openQueue(
 );
 const MAX_CHUNKS = 360;
 
+// The old uploader can still drain raw batches on rollback. Index them in
+// chronological order alongside V2 batches without copying their payload.
+// A real batch key always ends in its numeric sequence.
+const LEGACY_SUFFIX = '-v1';
+const isLegacyIndex = (key: string) => key.endsWith(LEGACY_SUFFIX);
+const legacyKey = (key: string) => key.slice(0, -LEGACY_SUFFIX.length);
+
+export function readQueueEntry(db: Queue, key: string) {
+  return isLegacyIndex(key)
+    ? legacyWaveformQueue().getString(legacyKey(key))
+    : db.getString(key);
+}
+
+export function removeQueueEntry(db: Queue, key: string) {
+  // If interrupted, a dangling index is harmless. Never leave an acknowledged
+  // source row that the next restore would import again.
+  if (isLegacyIndex(key)) legacyWaveformQueue().remove(legacyKey(key));
+  db.remove(key);
+}
+
 // A rollback can revoke and re-enable consent before this version runs again.
 // V1 clears this reference on revocation. It sorts after real batches, and V1
 // cannot parse an MMKV reference as sample JSON, so it never posts or acks it.
@@ -77,18 +97,35 @@ const reference = JSON.stringify({
   properties: { samples: `mmkv:${WAVEFORMS}` },
 });
 
+function reconcileReferences() {
+  const legacy = legacyWaveformQueue();
+  const referenced = legacy.getString(WAVEFORMS) === reference;
+  const waves = waveformQueue();
+  const observations = waveformObservationQueue();
+  // V1 can acknowledge or evict individual batches, or clear everything
+  // on revocation. Only the latter invalidates V2's own data.
+  for (const key of waves.getAllKeys()) {
+    const valid = isLegacyIndex(key)
+      ? legacy.contains(legacyKey(key))
+      : referenced;
+    if (!valid) waves.remove(key);
+  }
+  if (!referenced && observations.length) observations.clearAll();
+}
+
 function ensureReference() {
   const legacy = legacyWaveformQueue();
   if (legacy.getString(WAVEFORMS) === reference) return;
-  const waves = waveformQueue();
-  const observations = waveformObservationQueue();
-  if (waves.length) waves.clearAll();
-  if (observations.length) observations.clearAll();
+  // Capturing a new batch can precede the uploader's first mount.
+  reconcileReferences();
   legacy.set(WAVEFORMS, reference);
 }
 
 export function releaseWaveformReference() {
-  if (!waveformQueue().length && !waveformObservationQueue().length)
+  if (
+    !waveformObservationQueue().length &&
+    waveformQueue().getAllKeys().every(isLegacyIndex)
+  )
     legacyWaveformQueue().remove(WAVEFORMS);
 }
 
@@ -97,17 +134,21 @@ export function restoreWaveformQueues() {
   const db = waveformQueue();
   const observations = waveformObservationQueue();
   const keys = legacy.getAllKeys().filter((key) => key !== WAVEFORMS);
-  if (!keys.length && !db.length && !observations.length) {
-    releaseWaveformReference();
-    return;
-  }
-  ensureReference();
-  // Copy before removing. A restart during migration must not overwrite a
-  // more recent acknowledgement in the destination.
+  reconcileReferences();
+  // Only paired rows require an ownership transfer. Copy those before
+  // removing them, preserving more recent receipts after an interruption.
   for (const key of keys) {
+    const index = key + LEGACY_SUFFIX;
+    if (db.contains(index)) continue;
     const value = legacy.getString(key);
-    if (value && !db.contains(key) && !observations.contains(key))
+    if (value && !db.contains(key) && !observations.contains(key)) {
+      if (!readWaveform(value)?.observation) {
+        db.set(index, true);
+        continue;
+      }
+      ensureReference();
       db.set(key, value);
+    }
     legacy.remove(key);
   }
   trimQueue(db);
@@ -143,7 +184,7 @@ export function clearWaveformQueues() {
 function trimQueue(db: Queue) {
   if (db.length <= MAX_CHUNKS) return;
   for (const key of db.getAllKeys().sort().slice(0, -MAX_CHUNKS))
-    db.remove(key);
+    removeQueueEntry(db, key);
 }
 
 export function saveWaveformChunk(chunk: WaveformChunk) {

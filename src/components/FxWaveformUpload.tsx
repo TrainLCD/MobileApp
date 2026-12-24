@@ -7,9 +7,11 @@ import {
 import { STORAGE_KEYS } from '~/constants/storage';
 import {
   clearWaveformQueues,
+  readQueueEntry,
   readWaveform,
   readWaveformObservation,
   releaseWaveformReference,
+  removeQueueEntry,
   restoreWaveformQueues,
   saveWaveformRetry,
   waveformObservationQueue,
@@ -71,9 +73,9 @@ function uploader(
       if (failedKey) keys.push(...keys.splice(0, keys.indexOf(failedKey) + 1));
       for (const key of keys) {
         if (controller.signal.aborted || !current()) return;
-        const value = db.getString(key);
+        const value = readQueueEntry(db, key);
         if (!value) {
-          db.remove(key);
+          removeQueueEntry(db, key);
           continue;
         }
         const timeout = setTimeout(() => controller.abort(), 30_000);
@@ -87,7 +89,7 @@ function uploader(
             return;
           }
           retryMs = RETRY_MS;
-          db.remove(key);
+          removeQueueEntry(db, key);
         } finally {
           clearTimeout(timeout);
         }

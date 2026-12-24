@@ -3,6 +3,7 @@ import { scheduleNotificationAsync } from 'expo-notifications';
 import { createStore, Provider } from 'jotai';
 import { AppState, Platform } from 'react-native';
 import { type TrainType, TransportType } from '~/@types/graphql';
+import { FxRideTrace } from '~/components/FxRideTrace';
 import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import { configuredMode } from '~/lib/rideGuidance/session';
 import { selectedLineAtom } from '~/store/atoms/line';
@@ -39,6 +40,7 @@ import { useStoppingState } from './useStoppingState';
 import { useTTS } from './useTTS';
 import { useWrongDirectionDetectorEffect } from './useWrongDirectionDetector';
 
+jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
 jest.mock('~/utils/native/ios/sensitiveNotificationMoudle', () => ({
   __esModule: true,
   default: jest.fn(async () => {}),
@@ -764,3 +766,58 @@ it('接近放送の合成待ち中に訪問が進んでも開始だけを一度�
     telemetry.restore();
   }
 });
+
+it.each([
+  [false, [true]],
+  [true, [false]],
+  [true, [false, true]],
+] as const)(
+  '合成待ちの前後で同意が続かない放送は開始を記録しない（%s → %j）',
+  async (initial, changes) => {
+    const telemetry = jest.replaceProperty(
+      telemetryConfig,
+      'isTelemetryEnabledByBuild',
+      true
+    );
+    const observe = jest
+      .spyOn(observations, 'observeRide')
+      .mockResolvedValue(true);
+    try {
+      const { store, fix, tick } = setup();
+      const consent = (telemetryEnabled: boolean) =>
+        store.set(tuningState, (s) => ({ ...s, telemetryEnabled }));
+      consent(initial);
+      store.set(speechState, (s) => ({ ...s, enabled: true }));
+      renderHook(useTTS, {
+        wrapper: ({ children }) => (
+          <Provider store={store}>
+            <FxRideTrace />
+            {children}
+          </Provider>
+        ),
+      });
+      fix(0.027, 10);
+      await act(async () => {});
+      tick(1000);
+      mockSpeechEngine.speak.mockImplementationOnce(() => {});
+      const before = mockSpeechEngine.speak.mock.calls.length;
+      fix(0.037, 10);
+      await act(async () => {});
+      expect(mockSpeechEngine.speak).toHaveBeenCalledTimes(before + 1);
+      const callbacks = mockSpeechEngine.speak.mock.calls[before][1];
+      const speech = () =>
+        observe.mock.calls.filter(([, kind]) => kind === 'speech');
+      const count = speech().length;
+      for (const value of changes) act(() => consent(value));
+      act(() => {
+        callbacks.onSpeechStarted?.();
+        callbacks.onSettled();
+      });
+      expect(mockSpeechEngine.speak).toHaveBeenCalledTimes(before + 1);
+      expect(speech()).toHaveLength(count);
+    } finally {
+      observe.mockRestore();
+      telemetry.restore();
+    }
+  }
+);
