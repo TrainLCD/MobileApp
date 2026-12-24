@@ -181,6 +181,8 @@ enum Event {
         comparison: Option<Comparison>,
     },
     Motion {
+        #[serde(default)]
+        diagnostics: bool,
         sample: Sample,
         magnetic: bool,
         leg: Option<Leg>,
@@ -262,6 +264,7 @@ impl Session {
             Stopped { time_ms } => self.trial.stop(time_ms),
             Applied { comparison } => self.trial.applied(comparison),
             Motion {
+                diagnostics,
                 sample,
                 magnetic,
                 leg,
@@ -270,6 +273,8 @@ impl Session {
                 #[derive(Serialize)]
                 #[serde(rename_all = "camelCase")]
                 struct ResultFrame {
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    calibrating: Option<bool>,
                     decision: Option<trial::Observation>,
                     last_motion_time_ms: Option<f64>,
                     restart_lookback_ms: f64,
@@ -285,6 +290,7 @@ impl Session {
                     self.trial.step(sample, magnetic, leg, pressure)
                 };
                 return serde_json::to_string(&ResultFrame {
+                    calibrating: diagnostics.then(|| self.trial.calibrating()),
                     decision,
                     last_motion_time_ms: self.trial.last(),
                     restart_lookback_ms: self.trial.lookback(),

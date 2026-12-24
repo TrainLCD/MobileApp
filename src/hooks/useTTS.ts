@@ -1,9 +1,13 @@
 import { setAudioModeAsync } from 'expo-audio';
-import { useAtomValue } from 'jotai';
+import { useAtomValue, useStore } from 'jotai';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { Platform } from 'react-native';
 import { TransportType } from '~/@types/graphql';
 import { isRemoteTTSEnabled } from '~/lib/remoteConfig';
+import { autoModeEnabledAtom } from '~/store/atoms/navigation';
+import { telemetryEnabledAtom } from '~/store/atoms/telemetry';
+import { observeRide } from '~/utils/rideObservation';
+import { rideTrace } from '~/utils/rideTrace';
 import speechState, { resetFirstSpeechAtom } from '../store/atoms/speech';
 import {
   ambiguousImuStopAtom,
@@ -45,9 +49,11 @@ type Announcement = {
   textEn: string;
   remoteEn: string;
   nextKey?: string;
+  onStart?: () => void;
 };
 
 export const useTTS = (): void => {
+  const store = useStore();
   const { enabled, backgroundEnabled, ttsEnabledLanguages } =
     useAtomValue(speechState);
   const ambiguous = useAtomValue(ambiguousImuStopAtom);
@@ -226,7 +232,7 @@ export const useTTS = (): void => {
   );
 
   const speechWithText = useCallback(
-    ({ textJa: ja, textEn: en, remoteEn, nextKey }: Announcement) => {
+    ({ textJa: ja, textEn: en, remoteEn, nextKey, onStart }: Announcement) => {
       if (!ja.length || !en.length || !isLoadableRef.current) {
         return;
       }
@@ -256,6 +262,7 @@ export const useTTS = (): void => {
       let started = false;
       const onSpeechStarted = () => {
         if (isStaleRun()) return;
+        if (!started) onStart?.();
         started = true;
         if (firstSpeechRef.current) {
           firstSpeechRef.current = false;
@@ -420,7 +427,24 @@ export const useTTS = (): void => {
     }
     if (suppressed) return;
 
-    const announcement = { textJa, textEn, remoteEn, nextKey };
+    const announcement: Announcement = { textJa, textEn, remoteEn, nextKey };
+    if (
+      !isBus &&
+      store.get(telemetryEnabledAtom) &&
+      !store.get(autoModeEnabledAtom)
+    ) {
+      const context = rideTrace(store).context;
+      announcement.onStart = () => {
+        if (
+          store.get(telemetryEnabledAtom) &&
+          rideTrace(store).context === context
+        )
+          void observeRide(store, 'speech', Date.now(), {
+            stationId: ttsResult.stationId ?? null,
+            state: stoppingState,
+          });
+      };
+    }
 
     // 再生中なら最新のテキストをpendingに記録して完了時にトリガー
     if (playingRef.current) {
@@ -433,6 +457,9 @@ export const useTTS = (): void => {
     speechWithTextRef.current?.(announcement);
   }, [
     ambiguous,
+    store,
+    isBus,
+    ttsResult.stationId,
     finishPlaying,
     arrived,
     enabled,

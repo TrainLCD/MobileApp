@@ -74,6 +74,11 @@ export type StopTrialObservation = {
 };
 
 export type StopScoreDiagnostic =
+  | {
+      kind: 'calibration';
+      sensorMs: number;
+      state: 'started' | 'interrupted' | 'confirmed';
+    }
   | { kind: 'window'; sensorMs: number; reason: 'start' | 'gap' | 'invalid' }
   | {
       kind: 'score' | 'transition';

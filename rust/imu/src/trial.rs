@@ -451,6 +451,9 @@ impl Trial {
             self.committed = self.assisted.take()
         }
     }
+    pub fn calibrating(&self) -> bool {
+        self.live().calibrating()
+    }
     pub fn status(&self) -> (Phase, Option<f64>) {
         (self.guarded.phase, self.guarded.base.above_ms)
     }

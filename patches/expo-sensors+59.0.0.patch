@@ -170,17 +170,35 @@ index 1ba7b9e..b2a75c0 100644
    @JS
    fun setUpdateInterval(updateInterval: Int): Promise<Unit> {
      sensorProxy.setUpdateInterval(updateInterval)
+diff --git a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorEvents.kt b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorEvents.kt
+index dc9e5ba69..6af33830b 100644
+--- a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorEvents.kt
++++ b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/SensorEvents.kt
+@@ -35,6 +35,12 @@ internal data class RotationSensorEvent(
+
+ @Record
+ internal data class DeviceMotionEvent(
++  val rawAccelerometer: ThreeAxisSensorEvent?,
++  val rawGravity: ThreeAxisSensorEvent?,
++  val linearReceivedMs: Double?,
++  val accelerometerReceivedMs: Double?,
++  val gravityReceivedMs: Double?,
++  val gyroReceivedMs: Double?,
+   val acceleration: ThreeAxisSensorEvent?,
+   val accelerationIncludingGravity: ThreeAxisSensorEvent?,
+   val rotation: RotationSensorEvent?,
 diff --git a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt
-index 60d59e0..eafb175 100644
+index 60d59e07e..20e841b80 100644
 --- a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt
 +++ b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt
-@@ -6,10 +6,14 @@ import android.hardware.SensorEvent
+@@ -6,10 +6,15 @@ import android.hardware.SensorEvent
  import android.hardware.SensorEventListener2
  import android.hardware.SensorManager
  import android.os.Build
 +import android.os.Handler
 +import android.os.Looper
 +import android.os.PowerManager
++import android.os.SystemClock
  import android.util.Log
  import android.view.Surface
  import android.view.WindowManager
@@ -189,7 +207,38 @@ index 60d59e0..eafb175 100644
  import expo.modules.sensors.DefaultUpdateInterval
  import expo.modules.sensors.DeviceMotionEvent
  import expo.modules.sensors.PermissionResponse
-@@ -77,6 +81,80 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+@@ -56,27 +61,107 @@ private val sensorTypes = arrayListOf(
+ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListener {
+   @Volatile
+   private var updateInterval: Duration = DefaultUpdateInterval.milliseconds
++  // Publish a reading and its receipt clock together across the sensor
++  // callback and foreground dispatcher threads.
++  private class Reading<T>(val value: T) {
++    val receivedMs = SystemClock.elapsedRealtimeNanos() / 1_000_000.0
++  }
++
+   private val rotationMatrix = FloatArray(9)
+   private val rotationResult = FloatArray(3)
+
+   @Volatile
+-  private var acceleration: ThreeAxisSensorEvent? = null
++  private var acceleration: Reading<ThreeAxisSensorEvent>? = null
+
+   @Volatile
+-  private var accelerometer: ThreeAxisSensorEvent? = null
++  private var accelerometer: Reading<ThreeAxisSensorEvent>? = null
+
+   @Volatile
+   private var rotation: RotationSensorEvent? = null
+
+   @Volatile
+-  private var rotationRate: RotationSensorEvent? = null
++  private var rotationRate: Reading<RotationSensorEvent>? = null
+
+   @Volatile
+-  private var gravityVector: ThreeAxisSensorEvent? = null
++  private var gravityVector: Reading<ThreeAxisSensorEvent>? = null
+
    private val dataChanged = Channel<Unit>(Channel.CONFLATED)
  
    private var isObserving = false
@@ -270,7 +319,7 @@ index 60d59e0..eafb175 100644
  
    private val dispatchScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
    private var dispatchJob: Job? = null
-@@ -125,28 +203,29 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+@@ -125,28 +210,29 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
      return Promise.resolve(result)
    }
  
@@ -312,7 +361,7 @@ index 60d59e0..eafb175 100644
      acceleration = null
      accelerometer = null
      rotation = null
-@@ -154,25 +233,20 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+@@ -154,25 +240,20 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
      gravityVector = null
    }
  
@@ -348,15 +397,23 @@ index 60d59e0..eafb175 100644
    }
  
    @Synchronized
-@@ -201,6 +275,7 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+@@ -201,18 +282,26 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
    }
  
    override fun onSensorChanged(sensorEvent: SensorEvent) {
 +    if (!registered) return
      when (sensorEvent.sensor.type) {
-       Sensor.TYPE_GYROSCOPE -> rotationRate = sensorEvent.toRotationRateEvent()
-       Sensor.TYPE_ACCELEROMETER -> accelerometer = sensorEvent.toThreeAxisSensorEvent()
-@@ -212,7 +287,14 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+-      Sensor.TYPE_GYROSCOPE -> rotationRate = sensorEvent.toRotationRateEvent()
+-      Sensor.TYPE_ACCELEROMETER -> accelerometer = sensorEvent.toThreeAxisSensorEvent()
+-      Sensor.TYPE_LINEAR_ACCELERATION -> acceleration = sensorEvent.toThreeAxisSensorEvent()
++      Sensor.TYPE_GYROSCOPE -> rotationRate = Reading(sensorEvent.toRotationRateEvent())
++      Sensor.TYPE_ACCELEROMETER -> accelerometer = Reading(sensorEvent.toThreeAxisSensorEvent())
++      Sensor.TYPE_LINEAR_ACCELERATION -> acceleration = Reading(sensorEvent.toThreeAxisSensorEvent())
+       Sensor.TYPE_ROTATION_VECTOR -> rotation = sensorEvent.toRotationEvent(rotationMatrix, rotationResult)
+       Sensor.TYPE_GRAVITY -> {
+-        gravityVector = sensorEvent.toThreeAxisSensorEvent()
++        gravityVector = Reading(sensorEvent.toThreeAxisSensorEvent())
+         // Gravity only corrects `accelerationIncludingGravity` - the next accelerometer sample sends it.
          return
        }
      }
@@ -372,6 +429,40 @@ index 60d59e0..eafb175 100644
    }
  
    override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) = Unit
+@@ -220,8 +309,12 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+   override fun onFlushCompleted(sensor: Sensor) = Unit
+
+   private fun createEvent(): DeviceMotionEvent {
+-    val accelerometer = accelerometer
+-    val gravity = gravityVector
++    val linear = acceleration
++    val gyro = rotationRate
++    val raw = accelerometer
++    val field = gravityVector
++    val accelerometer = raw?.value
++    val gravity = field?.value
+     val accelerationIncludingGravity = if (accelerometer != null && gravity != null) {
+       ThreeAxisSensorEvent(
+         x = accelerometer.x - 2 * gravity.x,
+@@ -234,10 +327,16 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+     }
+
+     return DeviceMotionEvent(
+-      acceleration = acceleration,
++      rawAccelerometer = accelerometer,
++      rawGravity = gravity,
++      linearReceivedMs = linear?.receivedMs,
++      accelerometerReceivedMs = raw?.receivedMs,
++      gravityReceivedMs = field?.receivedMs,
++      gyroReceivedMs = gyro?.receivedMs,
++      acceleration = linear?.value,
+       accelerationIncludingGravity = accelerationIncludingGravity,
+       rotation = rotation,
+-      rotationRate = rotationRate,
++      rotationRate = gyro?.value,
+       interval = updateInterval.toDouble(DurationUnit.MILLISECONDS),
+       orientation = getOrientation()
+     )
 diff --git a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/MagnetometerModule.kt b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/MagnetometerModule.kt
 index de80bbc..db4621b 100644
 --- a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/MagnetometerModule.kt

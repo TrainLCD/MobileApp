@@ -1,0 +1,163 @@
+import type { createStore } from 'jotai';
+import { AppState } from 'react-native';
+import {
+  type Estimate,
+  MAX_GAP_SECONDS,
+  MAX_ROTATION_DEG_PER_SECOND,
+  type MotionSample,
+} from '~/lib/imuShadow';
+import type { StopScoreDiagnostic } from '~/lib/imuStopTrial';
+import { telemetryEnabledAtom } from '~/store/atoms/telemetry';
+import { observeRide } from './rideObservation';
+import { rideTrace } from './rideTrace';
+
+type Store = ReturnType<typeof createStore>;
+type Source = 'sensor' | 'recording';
+let serial = 0;
+
+// Summarise at the callback boundary, including callbacks the detector rejects.
+// A subscription without any complete input must remain distinguishable from rest.
+export function observeMotion(store: Store, source: Source) {
+  let id = 0;
+  let context: ReturnType<typeof rideTrace>['context'] | undefined;
+  let last: number | null = null;
+  let first: number | null = null;
+  let complete = 0;
+  let duplicate = 0;
+  let past = 0;
+  let incomplete = 0;
+  let invalidGravity = 0;
+  let invalidWhileTurning = 0;
+  let realigned = 0;
+  let received: number | null = null;
+  let scores: StopScoreDiagnostic[] = [];
+  function flush(event: string, state = AppState.currentState) {
+    if (context && store.get(telemetryEnabledAtom))
+      void observeRide(store, 'motion', Date.now(), {
+        ...context,
+        source,
+        subscription: id,
+        event,
+        state: state ?? null,
+        first,
+        last,
+        complete,
+        duplicate,
+        past,
+        incomplete,
+        invalidGravity,
+        invalidWhileTurning,
+        realigned,
+        lastReceiptAgeMs:
+          received == null ? null : performance.now() - received,
+        scores: JSON.stringify(scores),
+      });
+    complete = duplicate = past = incomplete = 0;
+    invalidGravity = invalidWhileTurning = realigned = 0;
+    scores = [];
+  }
+  function start() {
+    context = undefined;
+    first = last = received = null;
+    complete = duplicate = past = incomplete = 0;
+    invalidGravity = invalidWhileTurning = realigned = 0;
+    scores = [];
+    if (!store.get(telemetryEnabledAtom)) return;
+    context = rideTrace(store).context;
+    id = ++serial;
+    flush('subscribed');
+  }
+  start();
+  const unsubscribe = store.sub(telemetryEnabledAtom, start);
+  const change = AppState.addEventListener('change', (state) =>
+    flush('state', state)
+  );
+  return {
+    score(entry: StopScoreDiagnostic) {
+      if (context) scores.push(entry);
+    },
+    input(
+      sample: MotionSample | null,
+      rawTotal = sample?.accelerationIncludingGravity
+    ) {
+      if (!context) return;
+      const next = rideTrace(store).context;
+      if (next !== context) {
+        flush('visit-end');
+        context = next;
+        first = last = received = null;
+      }
+      if (!sample || sample.rotationDegPerSecond == null) incomplete++;
+      else if (last === sample.timeMs) duplicate++;
+      else if (last != null && sample.timeMs < last) past++;
+      else {
+        if (last != null && sample.timeMs - last > MAX_GAP_SECONDS * 1000)
+          flush('gap');
+        const linear = sample.acceleration;
+        if (linear && rawTotal) {
+          const norm = Math.hypot(
+            rawTotal.x - linear.x,
+            rawTotal.y - linear.y,
+            rawTotal.z - linear.z
+          );
+          if (norm < 7 || norm > 12) {
+            invalidGravity++;
+            if (sample.rotationDegPerSecond > MAX_ROTATION_DEG_PER_SECOND)
+              invalidWhileTurning++;
+            if (rawTotal !== sample.accelerationIncludingGravity) realigned++;
+          }
+        }
+        received = performance.now();
+        last = sample.timeMs;
+        complete++;
+        if (first == null) {
+          first = last;
+          flush('first');
+        }
+      }
+      if (complete + duplicate + past + incomplete >= 100) flush('summary');
+    },
+    end() {
+      flush('end');
+      context = undefined;
+      unsubscribe();
+      change.remove();
+    },
+  };
+}
+
+// A retained estimator must not report the same failure after a route refetch.
+const reported = new WeakMap<object, Estimate>();
+export function observeDistance(
+  store: Store,
+  source: Source,
+  estimator: object,
+  sensorMs: number | null,
+  estimate: Estimate
+) {
+  const previous = reported.get(estimator);
+  if (
+    previous?.phase === estimate.phase &&
+    previous.arrivalCandidate === estimate.arrivalCandidate
+  )
+    return;
+  reported.set(estimator, estimate);
+  if (
+    estimate.phase === 'invalid' ||
+    estimate.phase === 'stopped' ||
+    estimate.arrivalCandidate ||
+    (estimate.phase === 'accelerating' &&
+      (!previous || previous.phase === 'waiting'))
+  )
+    void observeRide(store, 'distance', Date.now(), {
+      source,
+      sensorMs,
+      phase: estimate.phase,
+      reason: estimate.reason,
+      arrivalCandidate: estimate.arrivalCandidate,
+      elapsedSeconds: estimate.elapsedSeconds,
+      distanceM: estimate.distanceM,
+      imuDistanceM: estimate.imuDistanceM,
+      sigmaM: estimate.sigmaM,
+    });
+}

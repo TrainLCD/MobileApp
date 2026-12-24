@@ -1,5 +1,6 @@
 import type { DeviceMotionMeasurement } from 'expo-sensors';
 import { createMMKV } from 'react-native-mmkv';
+import type { InteractionEventProperties } from '~/utils/interactionTelemetry';
 import type { getTelemetryEventContext } from '~/utils/telemetryEvents';
 
 type Motion = Pick<
@@ -14,6 +15,7 @@ type WaveformSample =
 export type WaveformChunk = {
   context: ReturnType<typeof getTelemetryEventContext>;
   timestamp: number;
+  observation?: { timestamp: number; properties: InteractionEventProperties };
   properties: {
     captureId: string;
     sequence: number;

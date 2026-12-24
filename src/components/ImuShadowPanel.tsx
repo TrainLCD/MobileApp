@@ -66,6 +66,7 @@ import { getEtaPhaseNow } from '~/utils/etaPhaseNow';
 import { exportImuShadow } from '~/utils/exportImuShadow';
 import { recordStopScore } from '~/utils/imuDecisionDiagnostics';
 import { getTimetableService } from '~/utils/isPass';
+import { observeDistance, observeMotion } from '~/utils/motionObservation';
 import { observeRide } from '~/utils/rideObservation';
 import { getTelemetryEventContext } from '~/utils/telemetryEvents';
 import { ImuMarkUndo } from './ImuMarkUndo';
@@ -174,6 +175,7 @@ export const ImuShadowPanel = () => {
   const recordingRef = useRef<Recording | null>(null);
   const trialRef = useRef<RideTrial | null>(null);
   const estimatorRef = useRef<RideEstimator | null>(null);
+  const monitor = useRef<ReturnType<typeof observeMotion> | null>(null);
   const subscriptionRef = useRef<Subscription | null>(null);
   const fieldSubscription = useRef<Subscription | null>(null);
   const [trialOutput, setTrialOutput] = useState<StopTrialObservation | null>(
@@ -240,6 +242,8 @@ export const ImuShadowPanel = () => {
   // The subscription, timer and AppState callback always use the current stop implementation.
   const stop = (reason: string, updateUi = true) => {
     generationRef.current += 1;
+    monitor.current?.end();
+    monitor.current = null;
     subscriptionRef.current?.remove();
     subscriptionRef.current = null;
     fieldSubscription.current?.remove();
@@ -447,7 +451,15 @@ export const ImuShadowPanel = () => {
       ? estimator.snapshotForPeriodicObservation(receiptTime)
       : estimator.snapshotAtReceiptTime(receiptTime);
     // A provisional stale snapshot is not a new estimator candidate transition.
-    recordCandidateChange(recording, atMs, estimator.snapshot());
+    const confirmed = estimator.snapshot();
+    observeDistance(
+      store,
+      'recording',
+      estimator,
+      trialRef.current?.lastMotionTimeMs ?? null,
+      confirmed
+    );
+    recordCandidateChange(recording, atMs, confirmed);
     return value;
   };
 
@@ -592,7 +604,10 @@ export const ImuShadowPanel = () => {
         throw new Error('foreground-required');
       }
       const trialModule: typeof import('~/lib/imuStopTrial') = require('~/lib/imuStopTrial');
-      const trial = rideTrial((entry) => recordStopScore('recording', entry));
+      const trial = rideTrial((entry) => {
+        recordStopScore('recording', entry);
+        monitor.current?.score(entry);
+      });
       setTrialOutput(null);
       setTrialMotionFresh(false);
       let latestTrialMotion = Number.NEGATIVE_INFINITY;
@@ -716,7 +731,15 @@ export const ImuShadowPanel = () => {
         // Android exposes per-sensor timestamps and may reuse the same acceleration event.
         // Use the gravity-free acceleration timestamp on both platforms, never JS receipt time.
         const sample = readMotionSample(data);
-        if (!sample) {
+        monitor.current?.input(sample, data.accelerationIncludingGravity);
+        if (sample) {
+          recording.motion.push({
+            observedAtMs: atMs,
+            legIndex: recording.legs.length - 1,
+            sample,
+          });
+        }
+        if (!sample || sample.rotationDegPerSecond == null) {
           trial.noteIncompleteMotion(
             getMotionSampleTimeMs(data.acceleration?.timestamp)
           );
@@ -724,18 +747,22 @@ export const ImuShadowPanel = () => {
           const leg = recording.legs.at(-1);
           if (leg) leg.missingMotionSample = true;
           const value = estimator.invalidate(
-            !data.acceleration || !data.accelerationIncludingGravity
+            !data.acceleration ||
+              !data.accelerationIncludingGravity ||
+              !data.rotationRate
               ? 'missing-motion'
               : 'invalid-time'
+          );
+          observeDistance(
+            store,
+            'recording',
+            estimator,
+            sample?.timeMs ?? null,
+            value
           );
           recordCandidateChange(recording, atMs, value);
           return;
         }
-        recording.motion.push({
-          observedAtMs: atMs,
-          legIndex: recording.legs.length - 1,
-          sample,
-        });
         const advances =
           lastAcceptedTimeMs == null || sample.timeMs > lastAcceptedTimeMs;
         // Use the current guidance route even while collecting manual observations.
@@ -802,9 +829,11 @@ export const ImuShadowPanel = () => {
           setTrialOutput(decision);
         }
         const value = estimator.step(sample, receivedAtMs);
+        observeDistance(store, 'recording', estimator, sample.timeMs, value);
         recordDeparture(recording, atMs, value);
         recordCandidateChange(recording, atMs, value);
       });
+      monitor.current = observeMotion(store, 'recording');
       setRunning(true);
       setStarting(false);
       setMessage('');

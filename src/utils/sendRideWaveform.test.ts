@@ -54,3 +54,37 @@ it('sends native JSON with the original session and accepts only a confirmed wri
     ).toBe(false);
   }
 });
+
+it('keeps the original clock, session and sequence on partial acknowledgement', async () => {
+  const observation = {
+    timestamp: 12345,
+    properties: { kind: 'waveform', sequence: 44, batch: 7 },
+  };
+  const fetchMock = jest.spyOn(global, 'fetch');
+  const signal = new AbortController().signal;
+  for (const sessionId of [undefined, 'other', 'ride']) {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        data: { sendRideWaveform: true, sendInteractionEvent: { sessionId } },
+      }),
+    } as Response);
+    expect(
+      await sendRideWaveform(
+        'https://test.invalid',
+        'test',
+        { ...chunk, observation },
+        signal
+      )
+    ).toBe(sessionId === 'ride');
+    const { variables } = JSON.parse(
+      String(fetchMock.mock.calls.at(-1)?.[1]?.body)
+    );
+    expect(variables.observation).toEqual({
+      ...chunk.context,
+      ...observation,
+      eventName: 'ride_observation',
+    });
+    expect(variables.input).not.toHaveProperty('observation');
+  }
+});

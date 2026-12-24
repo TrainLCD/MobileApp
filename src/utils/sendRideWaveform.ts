@@ -4,6 +4,13 @@ const mutation = `mutation SendRideWaveform($input: RideWaveformInput!) {
   sendRideWaveform(input: $input)
 }`;
 
+// Preserve the v1 waveform schema. Both writes must be acknowledged before
+// removing the batch, and retries use the original session and sequence.
+const withObservation = `mutation SendRideWaveform($input: RideWaveformInput!, $observation: InteractionEventInput!) {
+  sendRideWaveform(input: $input)
+  sendInteractionEvent(input: $observation) { sessionId }
+}`;
+
 export async function sendRideWaveform(
   baseUrl: string,
   token: string,
@@ -19,8 +26,13 @@ export async function sendRideWaveform(
       },
       signal,
       body: JSON.stringify({
-        query: mutation,
+        query: chunk.observation ? withObservation : mutation,
         variables: {
+          observation: chunk.observation && {
+            ...chunk.context,
+            ...chunk.observation,
+            eventName: 'ride_observation',
+          },
           input: {
             ...chunk.context,
             ...chunk.properties,
@@ -33,7 +45,13 @@ export async function sendRideWaveform(
     });
     if (!response.ok) return false;
     const result = await response.json();
-    return result?.data?.sendRideWaveform === true && !result.errors?.length;
+    return (
+      result?.data?.sendRideWaveform === true &&
+      (!chunk.observation ||
+        result.data.sendInteractionEvent?.sessionId ===
+          chunk.context.sessionId) &&
+      !result.errors?.length
+    );
   } catch {
     return false;
   }

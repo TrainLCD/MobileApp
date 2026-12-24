@@ -21,6 +21,7 @@ import {
   type InteractionEventProperties,
   sendInteraction,
 } from './interactionTelemetry';
+import { rideTrace } from './rideTrace';
 
 type ActualStopMark = 'actual_arrival' | 'actual_departure';
 type Kind =
@@ -28,7 +29,17 @@ type Kind =
   | 'cancel_actual'
   | 'manual_correction'
   | 'display'
-  | 'display_end';
+  | 'display_end'
+  | 'route'
+  | 'leg'
+  | 'visit'
+  | 'waveform'
+  | 'motion'
+  | 'distance'
+  | 'decision'
+  | 'approach'
+  | 'notification'
+  | 'speech';
 let sequence = 0;
 
 // A clock reading belongs to the tap or the UI commit, even if delivery is later.
@@ -43,7 +54,6 @@ export async function observeRide(
   const linked = Boolean(store.get(telemetryEnabledAtom) && baseUrl && token);
   if (!linked && properties.source !== 'recorder_tap') return false;
   let visitProperties = {};
-  const train = store.get(trainTypeAtom);
   const seq = ++sequence;
   if (kind === 'actual_arrival' || kind === 'actual_departure') {
     const previous = store.get(lastActualLabelAtom);
@@ -71,23 +81,10 @@ export async function observeRide(
     });
   }
   if (!linked) return false;
-  const payload = {
-    kind,
-    sequence: seq,
-    selectedLineId: store.get(selectedLineAtom)?.id ?? null,
-    boundId: store.get(selectedBoundAtom)?.id ?? null,
-    direction: store.get(selectedDirectionAtom),
-    selectedTrainTypeId: train?.typeId ?? null,
-    selectedTrainGroupId: train?.groupId ?? null,
-    physicalDevice: Device.isDevice ?? null,
-    mockedLocation: store.get(rawLocationAtom)?.mocked ?? null,
-    autoMode: store.get(autoModeEnabledAtom),
-    recording: store.get(shadowRecordingActiveAtom),
-    imuEnabled: store.get(imuShadowEnabledAtom),
-    magneticPreference: true,
+  const payload = observationProperties(store, kind, seq, {
     ...properties,
     ...visitProperties,
-  };
+  });
   const controller = new AbortController();
   const unsubscribe = store.sub(telemetryEnabledAtom, () => {
     if (!store.get(telemetryEnabledAtom)) controller.abort();
@@ -110,4 +107,39 @@ export async function observeRide(
   } finally {
     unsubscribe();
   }
+}
+
+function observationProperties(
+  store: ReturnType<typeof createStore>,
+  kind: Kind,
+  seq: number,
+  properties: InteractionEventProperties
+): InteractionEventProperties {
+  const train = store.get(trainTypeAtom);
+  return {
+    kind,
+    sequence: seq,
+    ...rideTrace(store).context,
+    selectedLineId: store.get(selectedLineAtom)?.id ?? null,
+    boundId: store.get(selectedBoundAtom)?.id ?? null,
+    direction: store.get(selectedDirectionAtom),
+    selectedTrainTypeId: train?.typeId ?? null,
+    selectedTrainGroupId: train?.groupId ?? null,
+    osVersion: Device.osVersion ?? null,
+    physicalDevice: Device.isDevice ?? null,
+    mockedLocation: store.get(rawLocationAtom)?.mocked ?? null,
+    autoMode: store.get(autoModeEnabledAtom),
+    recording: store.get(shadowRecordingActiveAtom),
+    imuEnabled: store.get(imuShadowEnabledAtom),
+    magneticPreference: true,
+    ...properties,
+  };
+}
+
+// Freeze session-relative ordering at capture time, even for offline uploads.
+export function waveformProperties(
+  store: ReturnType<typeof createStore>,
+  properties: InteractionEventProperties
+) {
+  return observationProperties(store, 'waveform', ++sequence, properties);
 }

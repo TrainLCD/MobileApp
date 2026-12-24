@@ -29,7 +29,7 @@ export type ImuEvent =
   | { kind: 'applied'; comparison?: { observedMs: number; acceptedMs: number } }
   | { kind: 'field'; timeMs: number; magnitude: number }
   | ((
-      | { kind: 'motion'; sample: MotionSample }
+      | { kind: 'motion'; sample: MotionSample; diagnostics?: boolean }
       | {
           kind: 'deviceMotion';
           data: DeviceMotionMeasurement;

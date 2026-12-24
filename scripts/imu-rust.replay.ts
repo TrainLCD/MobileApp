@@ -596,3 +596,66 @@ test.each([
     expect(stops).toEqual(expected ? [35000] : []);
   }
 );
+
+test('distance candidates recheck the ETA gate while stopped with both tracks near the station', () => {
+  const run = replay();
+  const estimator = run.estimator({ ...leg, etaSeconds: 80 });
+  for (let i = 0; i <= 480; i++) {
+    const x = i <= 100 ? 1 : i <= 300 ? 0 : i <= 400 ? -1 : 0;
+    const value = estimator.step(sample(i * 100, x));
+    if (i >= 440) expect(value.phase).toBe('stopped');
+    expect(value.arrivalCandidate).toBe(i === 480);
+  }
+  run.verify();
+});
+
+test('the native stream and normalized Android input agree on calibration and short departures', () => {
+  const { readMotionSample } = jest.requireActual<
+    typeof import('../src/lib/imuShadowSensor')
+  >('../src/lib/imuShadowSensor');
+  const events: ImuEvent[] = [];
+  const run = replay();
+  const trial = run.trial();
+  for (let i = 0; i <= 15; i++) {
+    const timestamp = i / 10;
+    const data = {
+      interval: 100,
+      orientation: 0 as const,
+      acceleration: { x: 0.55, y: 0, z: 0, timestamp },
+      accelerationIncludingGravity: {
+        x: 0.55,
+        y: 0,
+        z: i === 7 ? -13 : -9.81,
+        timestamp: i === 7 ? 0.6 : timestamp,
+      },
+      rawGravity: { x: 0, y: 0, z: 9.81, timestamp },
+      rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp },
+      rotation: { alpha: 0, beta: 0, gamma: 0, timestamp },
+    };
+    const input = readMotionSample(data);
+    if (!input) throw new Error('expected a complete frame');
+    trial.step(input, false, undefined, undefined, data);
+    events.push({
+      kind: 'motion',
+      sample: input,
+      magnetic: false,
+      diagnostics: true,
+    });
+  }
+  expect(run.verify().deviceMotion).toBe(16);
+  const { stdout, status } = spawnSync(binary, [], {
+    input: `${events.map((e) => JSON.stringify(e)).join('\n')}\n`,
+    encoding: 'utf8',
+  });
+  expect(status).toBe(0);
+  const frames = stdout
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  expect(frames[1].calibrating).toBe(true);
+  expect(frames[7].calibrating).toBe(true);
+  expect(frames[11]).toMatchObject({
+    calibrating: false,
+    decision: { guardedRestart: 'running' },
+  });
+});

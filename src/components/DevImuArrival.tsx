@@ -34,7 +34,11 @@ import {
   readMotionSample,
   subscribeImuTrialField,
 } from '~/lib/imuShadowSensor';
-import type { StopTrialObservation, StopTrialPhase } from '~/lib/imuStopTrial';
+import type {
+  StopScoreDiagnostic,
+  StopTrialObservation,
+  StopTrialPhase,
+} from '~/lib/imuStopTrial';
 import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import { getTrackDistance } from '~/lib/trackDistances';
 import type { LineDirection } from '~/models/Bound';
@@ -95,11 +99,11 @@ import {
 } from '~/utils/imuStopRecovery';
 import { getTimetableService } from '~/utils/isPass';
 import { monotonicNow } from '~/utils/monotonicNow';
+import { observeDistance, observeMotion } from '~/utils/motionObservation';
 import { freshRailSpeed, MAX_STOP_SPEED_MPS } from '~/utils/railStopSpeed';
+import { observeRide } from '~/utils/rideObservation';
+import { rideTrace } from '~/utils/rideTrace';
 import { FxRideBarometer } from './FxRideBarometer';
-
-const recordSensorScore = (entry: Parameters<typeof recordStopScore>[1]) =>
-  recordStopScore('sensor', entry);
 
 const observeDeparture = (
   sensorMs: number,
@@ -117,6 +121,30 @@ const observeDeparture = (
     clockMs: monotonicNow() - leadMs,
   };
 };
+
+function checkEta(
+  store: ReturnType<typeof useStore>,
+  departure: NonNullable<ExtractAtomValue<typeof activeImuDepartureAtom>>,
+  now: number
+) {
+  const wasCurrent = store.get(activeImuDepartureAtom) === departure;
+  const at = store.set(markImuEtaApproachAtom, departure, now);
+  const current = store.get(activeImuDepartureAtom);
+  if (
+    wasCurrent &&
+    !departure.etaApproaching &&
+    current?.etaApproaching &&
+    current.etaDeparture === departure.etaDeparture &&
+    current.etaDeparture
+  )
+    void observeRide(store, 'approach', Date.now(), {
+      source: 'eta',
+      stationId: departure.target.id ?? null,
+      departureAt: current.etaDeparture.observedAtMs,
+      etaSeconds: departure.leg.etaSeconds,
+    });
+  return at;
+}
 
 export const EnabledImuArrival = () => {
   const enabled = useAtomValue(imuShadowEnabledAtom);
@@ -167,7 +195,7 @@ export const DevImuArrival = () => {
     let timer: ReturnType<typeof setTimeout>;
     const check = () => {
       const now = monotonicNow();
-      const at = store.set(markImuEtaApproachAtom, departure, now);
+      const at = checkEta(store, departure, now);
       etaDeadline.current = { departure, at };
       if (at != null) timer = setTimeout(check, Math.ceil(at - now));
     };
@@ -245,6 +273,7 @@ export const DevImuArrival = () => {
   // changes and route refreshes to avoid iOS CMMotionManager / Android sensor
   // restart gaps (>500 ms) during a continuous ride.
   const nativeSensor = useRef<{
+    monitor?: ReturnType<typeof observeMotion>;
     motionModule: Awaited<ReturnType<typeof loadImuShadowSensor>> | null;
     motionSub: { remove(): void } | null;
     fieldSub: { remove(): void } | null;
@@ -271,6 +300,8 @@ export const DevImuArrival = () => {
 
   const stopNativeSensors = useCallback(() => {
     const s = nativeSensor.current;
+    s.monitor?.end();
+    s.monitor = undefined;
     s.motionModule = null;
     s.motionSub?.remove();
     s.motionSub = null;
@@ -362,6 +393,28 @@ export const DevImuArrival = () => {
       etaRoute,
       rideKey,
     };
+    if (
+      store.get(telemetryEnabledAtom) &&
+      store.get(rideIdentityAtom).key === rideKey
+    ) {
+      const trace = rideTrace(store);
+      const signature = JSON.stringify(leg);
+      if (trace.leg !== signature) {
+        trace.leg = signature;
+        void observeRide(store, 'leg', Date.now(), {
+          targetId: target.id ?? null,
+          fromId: leg.fromId,
+          toId: leg.toId,
+          targetAliases: JSON.stringify(leg.toAliases ?? []),
+          servedIds: JSON.stringify(
+            leg.gpsTargetIds ?? [leg.toId, ...(leg.toAliases ?? [])]
+          ),
+          distanceM: leg.distanceM,
+          etaSeconds: leg.etaSeconds,
+          missingPairs: JSON.stringify(leg.missingPairs),
+        });
+      }
+    }
     const saved = session.current;
     const sameRide =
       !!saved &&
@@ -516,7 +569,8 @@ export const DevImuArrival = () => {
     const record = (
       outcome: Parameters<typeof recordImuDecision>[0]['outcome'],
       sensorMs: number,
-      decision?: ExtractAtomResult<typeof applyImuArrivalWithReasonAtom>
+      decision?: ExtractAtomResult<typeof applyImuArrivalWithReasonAtom>,
+      visit?: ReturnType<typeof rideTrace>['context']
     ) => {
       if (!shadowEnabled) return;
       const fix = store.get(locationAtom);
@@ -568,12 +622,35 @@ export const DevImuArrival = () => {
         },
         ride.handoffHistory
       );
-      if (added)
+      if (added) {
+        void observeRide(store, 'decision', added.atMs, {
+          ...visit,
+          source: added.source,
+          originId: added.originId,
+          targetId: added.targetId,
+          sensorMs,
+          outcome,
+          phase: added.phase,
+          departureStartMs:
+            observation?.accelerationStartMs ??
+            observation?.vibrationStartMs ??
+            departureMs ??
+            null,
+          elapsedSeconds: added.elapsedSeconds,
+          etaSeconds: added.etaSeconds,
+          distanceM: leg.distanceM,
+          holdReason: added.holdReason ?? null,
+          fixAgeMs: added.fixAgeMs,
+          fixAccuracy: added.fixAccuracy,
+          fixSpeedMps: fix?.coords?.speed ?? null,
+          probability: added.observation?.stopProbability ?? null,
+        });
         scheduleImuDecision(
           added,
           comparison?.telemetryStop ?? ride.telemetryStop,
           () => store.get(telemetryEnabledAtom)
         );
+      }
     };
     const applyArrival = (
       timeMs: number,
@@ -601,6 +678,9 @@ export const DevImuArrival = () => {
             )
           : undefined;
       if (comparison && !recovery) return false;
+      const visit = store.get(telemetryEnabledAtom)
+        ? rideTrace(store).context
+        : undefined;
       const decision = store.set(
         applyImuArrivalWithReasonAtom,
         context,
@@ -616,7 +696,7 @@ export const DevImuArrival = () => {
         );
         if (comparison) {
           ride.phase = 'stop';
-          record('phase', timeMs, decision);
+          record('phase', timeMs, decision, visit);
         }
       }
       record(
@@ -628,7 +708,8 @@ export const DevImuArrival = () => {
             ? 'arrival-applied'
             : 'arrival-held',
         timeMs,
-        decision
+        decision,
+        visit
       );
       return applied;
     };
@@ -989,6 +1070,10 @@ export const DevImuArrival = () => {
       // Add the replacement listener before removing the previous one so Expo's
       // native EventEmitter never drops to 0 listeners (avoiding stopObserving /
       // startObserving hardware restarts between stations or route refreshes).
+      const diagnostic = (entry: StopScoreDiagnostic) => {
+        recordStopScore('sensor', entry);
+        nativeSensor.current.monitor?.score(entry);
+      };
       const nextSub = sensor.addListener((data) => {
         if (
           disposed ||
@@ -998,6 +1083,10 @@ export const DevImuArrival = () => {
         )
           return;
         const sample = readMotionSample(data);
+        nativeSensor.current.monitor?.input(
+          sample,
+          data.accelerationIncludingGravity
+        );
         // Android may deliver individual sensors before the first complete sample.
         // The estimator checks the elapsed native time between complete samples.
         if (!sample || sample.rotationDegPerSecond == null) {
@@ -1033,6 +1122,14 @@ export const DevImuArrival = () => {
           sample.timeMs - ride.timeMs > MAX_GAP_SECONDS * 1000
         ) {
           ride.recovery = new ImuStopRecovery();
+          if (ride.distanceEstimator)
+            observeDistance(
+              store,
+              'sensor',
+              ride.distanceEstimator,
+              sample.timeMs,
+              ride.distanceEstimator.invalidate('sample-gap')
+            );
           // Distance integration needs uninterrupted motion.
           ride.distanceEstimator = null;
           ride.distanceInterrupted = true;
@@ -1057,7 +1154,7 @@ export const DevImuArrival = () => {
         const decision = ride.trial?.step(
           sample,
           magneticGuidance,
-          recordSensorScore,
+          diagnostic,
           store.get(ridePressureAssistAtom),
           data
         );
@@ -1067,13 +1164,24 @@ export const DevImuArrival = () => {
             decision.assistedPhase ?? decision.guardedRestart,
             decision.timeMs
           );
-        if (
-          session.current === ride &&
-          ride.distanceEstimator?.step(sample, performance.now())
-            .arrivalCandidate &&
-          applyArrival(sample.timeMs, { distance: true })
-        )
-          session.current = null;
+        if (session.current === ride && ride.distanceEstimator) {
+          const estimate = ride.distanceEstimator.step(
+            sample,
+            performance.now()
+          );
+          observeDistance(
+            store,
+            'sensor',
+            ride.distanceEstimator,
+            sample.timeMs,
+            estimate
+          );
+          if (
+            estimate.arrivalCandidate &&
+            applyArrival(sample.timeMs, { distance: true })
+          )
+            session.current = null;
+        }
         // React Native Android pauses Choreographer-driven JS timers while backgrounded.
         // Drive the ETA approach deadline from incoming sensor samples as well.
         if (shadowEnabled && session.current === ride) {
@@ -1085,15 +1193,12 @@ export const DevImuArrival = () => {
             (cached?.departure !== activeDeparture ||
               (cached.at != null && monotonicNow() >= cached.at))
           ) {
-            const at = store.set(
-              markImuEtaApproachAtom,
-              activeDeparture,
-              monotonicNow()
-            );
+            const at = checkEta(store, activeDeparture, monotonicNow());
             etaDeadline.current = { departure: activeDeparture, at };
           }
         }
       });
+      nativeSensor.current.monitor ??= observeMotion(store, 'sensor');
       nativeSensor.current.motionModule = sensor;
       nativeSensor.current.motionSub = nextSub;
       previousSub?.remove();
@@ -1136,7 +1241,15 @@ export const DevImuArrival = () => {
         const sensor = await loadImuShadowSensor();
         if (disposed) return;
         const available = await sensor.isAvailableAsync();
-        if (disposed || !available) return;
+        if (disposed) return;
+        if (!available) {
+          started = false;
+          void observeRide(store, 'motion', Date.now(), {
+            source: 'sensor',
+            event: 'unavailable',
+          });
+          return;
+        }
         if (Platform.OS !== 'android') {
           // A new leg can start while locked. Only ask for a new grant in the foreground.
           let { granted } = await sensor.getPermissionsAsync();
@@ -1160,6 +1273,11 @@ export const DevImuArrival = () => {
             }
             granted = (await ride.pendingMotionPermission) ?? false;
           }
+          if (!disposed && !granted)
+            void observeRide(store, 'motion', Date.now(), {
+              source: 'sensor',
+              event: 'permission',
+            });
           if (disposed || !granted) {
             started = false;
             return;
@@ -1170,7 +1288,12 @@ export const DevImuArrival = () => {
           return;
         }
       } catch {
-        // Native motion can be unavailable on an existing JS-only build.
+        started = false;
+        if (!disposed)
+          void observeRide(store, 'motion', Date.now(), {
+            source: 'sensor',
+            event: 'error',
+          });
       }
     };
     void start();
