@@ -79,16 +79,27 @@ const legacyKey = (key: string) => key.slice(0, -LEGACY_SUFFIX.length);
 // Keep just the keys if the disk is full. The payload stays in V1, so the
 // next process can rebuild this index and retry any outstanding batches.
 const temporaryIndexes = new Set<string>();
+// A failed rewrite can leave the observation in both stores. Keep its own
+// retention slot even though the waveform sender still owns delivery.
+const OBSERVATION_RECEIPT = 'observation-confirmed';
+const unsplit = new Map<string, 'paired' | 'confirmed'>();
 let receiptsRestored = false;
+
+export function unsplitObservation(key: string) {
+  return unsplit.get(key);
+}
 
 export function queueKeys(db: Queue) {
   const keys = db.getAllKeys();
   if (db === waveformQueue()) keys.push(...temporaryIndexes);
+  else if (unsplit.size)
+    return keys.filter((key) => unsplit.get(key) !== 'confirmed');
   return keys;
 }
 
 export function queueLength(db: Queue) {
-  return db.length + (db === waveformQueue() ? temporaryIndexes.size : 0);
+  if (db === waveformQueue()) return db.length + temporaryIndexes.size;
+  return unsplit.size ? queueKeys(db).length : db.length;
 }
 
 export function readQueueEntry(db: Queue, key: string) {
@@ -105,6 +116,11 @@ export function removeQueueEntry(db: Queue, key: string) {
     if (temporaryIndexes.delete(key)) return;
   }
   db.remove(key);
+  if (db === waveformQueue()) {
+    if (unsplit.get(key) === 'confirmed')
+      waveformObservationQueue().remove(key);
+    unsplit.delete(key);
+  }
 }
 
 // A rollback can revoke and re-enable consent before this version runs again.
@@ -153,6 +169,7 @@ export function restoreWaveformQueues() {
   const observations = waveformObservationQueue();
   const keys = legacy.getAllKeys().filter((key) => key !== WAVEFORMS);
   temporaryIndexes.clear();
+  unsplit.clear();
   receiptsRestored = false;
   reconcileReferences();
   // Only paired rows require an ownership transfer. Copy those before
@@ -187,12 +204,16 @@ function restoreWaveformReceipts() {
   // A crash between writing the companion and updating its source row can
   // leave two copies. Apply receipts before counting pending waveforms, even
   // when a new recording reaches the limit before the uploader mounts.
-  if (db.length && observations.length) {
+  if (observations.length) {
     for (const key of observations.getAllKeys()) {
+      const value = observations.getString(key) ?? '';
+      if (value === OBSERVATION_RECEIPT) {
+        if (db.contains(key)) unsplit.set(key, 'confirmed');
+        else observations.remove(key);
+        continue;
+      }
       if (!db.contains(key)) continue;
-      const pending = readWaveformObservation(
-        observations.getString(key) ?? ''
-      );
+      const pending = readWaveformObservation(value);
       if (!pending) continue;
       if (pending.waveformConfirmed) {
         db.remove(key);
@@ -207,6 +228,7 @@ function restoreWaveformReceipts() {
 
 export function clearWaveformQueues() {
   temporaryIndexes.clear();
+  unsplit.clear();
   receiptsRestored = false;
   legacyWaveformQueue().clearAll();
   waveformQueue().clearAll();
@@ -233,17 +255,28 @@ export function saveWaveformChunk(chunk: WaveformChunk) {
   trimQueue(db);
 }
 
-function separateObservation(key: string, chunk: WaveformChunk) {
+function separateObservation(
+  key: string,
+  chunk: WaveformChunk,
+  confirmed = false
+) {
   const db = waveformQueue();
+  const observations = waveformObservationQueue();
   const { observation: _observation, ...waveform } = chunk;
+  unsplit.delete(key);
   try {
     db.set(key, JSON.stringify(waveform));
   } catch {
-    // A failed split must not stall unrelated uploads. Only discard the
-    // redundant copy if the original still holds the complete pair.
-    if (readWaveform(db.getString(key) ?? '')?.observation)
-      waveformObservationQueue().remove(key);
+    // A listener may have thrown after the write completed.
+    if (readWaveform(db.getString(key) ?? '')?.observation) {
+      unsplit.set(key, confirmed ? 'confirmed' : 'paired');
+      // A small receipt can replace the backup even when rewriting a large
+      // waveform fails. It belongs to the waveform, not the observation cap.
+      if (confirmed) observations.set(key, OBSERVATION_RECEIPT);
+      return;
+    }
   }
+  if (confirmed && observations.contains(key)) observations.remove(key);
 }
 
 export function saveWaveformRetry(
@@ -253,8 +286,12 @@ export function saveWaveformRetry(
 ) {
   const { context, observation } = chunk;
   const db = waveformQueue();
-  if (!observation || !db.contains(key)) return false;
+  if (!observation) return false;
   const observations = waveformObservationQueue();
+  if (!db.contains(key)) {
+    if (confirmed === 'observation') observations.remove(key);
+    return false;
+  }
   // Save the companion before releasing the original row. The receipt also
   // lets us finish the transfer if the process dies between the two writes.
   if (confirmed !== 'observation') {
@@ -263,11 +300,23 @@ export function saveWaveformRetry(
       observation,
       waveformConfirmed: confirmed === 'waveform',
     };
-    observations.set(key, JSON.stringify(pending));
+    try {
+      observations.set(key, JSON.stringify(pending));
+    } catch (error) {
+      // An existing backup is sufficient to release an accepted waveform
+      // when even the receipt cannot be written.
+      if (
+        pending.waveformConfirmed &&
+        unsplit.get(key) === 'paired' &&
+        readWaveformObservation(observations.getString(key) ?? '')
+      )
+        return true;
+      throw error;
+    }
     trimQueue(observations);
     if (pending.waveformConfirmed) return true;
   }
-  separateObservation(key, chunk);
+  separateObservation(key, chunk, confirmed === 'observation');
   return false;
 }
 

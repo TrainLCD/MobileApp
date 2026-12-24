@@ -4,6 +4,7 @@ import { STORAGE_KEYS } from '~/constants/storage';
 import {
   clearWaveformQueues,
   legacyWaveformQueue,
+  queueLength,
   restoreWaveformQueues,
   saveWaveformChunk,
   saveWaveformRetry,
@@ -72,6 +73,26 @@ function interruptAfterWaveformReceipt(sequence: number) {
       waveformConfirmed: true,
     })
   );
+}
+
+function keepUnsplitBatch() {
+  const chunk = batch(0);
+  saveWaveformChunk(chunk);
+  const key = waves.getAllKeys()[0];
+  observations.set(
+    key,
+    JSON.stringify({
+      context,
+      observation: chunk.observation,
+      waveformConfirmed: false,
+    })
+  );
+  const original = waves.set.bind(waves);
+  jest.spyOn(waves, 'set').mockImplementation((k, value) => {
+    if (k === key) throw new Error('full');
+    original(k, value);
+  });
+  return key;
 }
 
 const response = (sendRideWaveform: boolean, sessionId = 'recording') =>
@@ -442,6 +463,162 @@ it('rebuilds a temporary v1 index without duplicating it when storage recovers',
   expect(requests().map((r) => r.input.sequence)).toEqual([0, 0, 1, 2]);
   expect([legacy.length, waves.length, observations.length]).toEqual([0, 0, 0]);
   next.unmount();
+});
+
+it.each(['rollback', 'capture'])(
+  'preserves the separate observation when a failed split loses its waveform to the cap (%s)',
+  async (source) => {
+    const key = keepUnsplitBatch();
+    for (let i = 1; i < 360; i++) saveWaveformChunk(batch(i));
+    if (source === 'rollback') saveLegacyBatch(360);
+    else saveWaveformChunk(batch(360));
+    restoreWaveformQueues();
+    expect(waves.length).toBe(360);
+    expect(waves.contains(key)).toBe(false);
+    expect(observations.contains(key)).toBe(true);
+
+    const view = await mount();
+    const sent = requests().filter(
+      (r) => r.observation?.properties.batch === 0
+    );
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).not.toHaveProperty('input');
+    expect(requests().filter((r) => r.input)).toHaveLength(360);
+    expect([legacy.length, waves.length, observations.length]).toEqual([
+      0, 0, 0,
+    ]);
+    view.unmount();
+  }
+);
+
+it.each([false, true])(
+  'waits for the paired request if its waveform is evicted in flight (acknowledged: %s)',
+  async (acknowledged) => {
+    const key = keepUnsplitBatch();
+    let finish: ((res: Response) => void) | undefined;
+    jest.mocked(fetch).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        })
+    );
+    const view = await mount();
+    for (let i = 1; i <= 360; i++) saveWaveformChunk(batch(i));
+    expect(waves.contains(key)).toBe(false);
+    expect(observations.contains(key)).toBe(true);
+    await act(async () => jest.advanceTimersByTime(10_000));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await act(async () =>
+      finish?.(acknowledged ? response(true) : response(false, 'other'))
+    );
+    await act(async () => jest.advanceTimersByTime(10_000));
+    const sent = requests().filter(
+      (r) => r.observation?.properties.batch === 0
+    );
+    expect(sent).toHaveLength(acknowledged ? 1 : 2);
+    expect(sent[0].input.sequence).toBe(0);
+    if (!acknowledged)
+      expect(sent[1]).toEqual({ observation: sent[0].observation });
+    expect([legacy.length, waves.length, observations.length]).toEqual([
+      0, 0, 0,
+    ]);
+    view.unmount();
+  }
+);
+
+it.each(['waveform', 'observation'])(
+  'persists a partial %s receipt even when the original pair cannot be rewritten',
+  async (field) => {
+    keepUnsplitBatch();
+    jest
+      .mocked(fetch)
+      .mockResolvedValueOnce(
+        field === 'waveform' ? response(true, 'other') : response(false)
+      );
+    const first = await mount();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(queueLength(observations)).toBe(field === 'waveform' ? 1 : 0);
+    first.unmount();
+    const next = await mount();
+    await act(async () => jest.advanceTimersByTime(10_000));
+    const remaining = field === 'waveform' ? 'observation' : 'input';
+    const [pair, retry] = requests();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(retry).toEqual({ [remaining]: pair[remaining] });
+    expect([legacy.length, waves.length, observations.length]).toEqual([
+      0, 0, 0,
+    ]);
+    next.unmount();
+  }
+);
+
+it('sends other observations while a stored pair is waiting for a reply', async () => {
+  keepUnsplitBatch();
+  interruptAfterWaveformReceipt(1);
+  let finish: ((res: Response) => void) | undefined;
+  jest.mocked(fetch).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      })
+  );
+  const view = await mount();
+  expect(requests().map((r) => r.observation.properties.batch)).toEqual([0, 1]);
+  expect(requests()[1]).not.toHaveProperty('input');
+  await act(async () => finish?.(response(true)));
+  expect([legacy.length, waves.length, observations.length]).toEqual([0, 0, 0]);
+  view.unmount();
+});
+
+it.each(['waveform', 'observation'])(
+  'retries only the unconfirmed field if both stores reject writes after %s acceptance',
+  async (field) => {
+    keepUnsplitBatch();
+    jest.spyOn(observations, 'set').mockImplementation(() => {
+      throw new Error('full');
+    });
+    jest
+      .mocked(fetch)
+      .mockResolvedValueOnce(
+        field === 'waveform' ? response(true, 'other') : response(false)
+      );
+    const view = await mount();
+    await act(async () => jest.advanceTimersByTime(10_000));
+    const [pair, retry] = requests();
+    const remaining = field === 'waveform' ? 'observation' : 'input';
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(retry).toEqual({ [remaining]: pair[remaining] });
+    expect([legacy.length, waves.length, observations.length]).toEqual([
+      0, 0, 0,
+    ]);
+    view.unmount();
+  }
+);
+
+it('excludes observation receipts from the 360 independent retry slots after restart', async () => {
+  const key = keepUnsplitBatch();
+  saveWaveformRetry(key, batch(0), 'observation');
+  restoreWaveformQueues();
+  for (let i = 1; i <= 360; i++) {
+    const chunk = batch(i);
+    const pending = `${String(chunk.timestamp).padStart(15, '0')}-capture-${i}`;
+    saveWaveformChunk(chunk);
+    expect(saveWaveformRetry(pending, chunk, 'waveform')).toBe(true);
+    waves.remove(pending);
+  }
+  expect(queueLength(observations)).toBe(360);
+  const view = await mount();
+  const sent = requests()
+    .filter((r) => r.observation)
+    .map((r) => r.observation.properties.batch);
+  expect(sent).toEqual(Array.from({ length: 360 }, (_, i) => i + 1));
+  expect(
+    requests()
+      .filter((r) => r.input)
+      .map((r) => r.input.sequence)
+  ).toEqual([0]);
+  expect([legacy.length, waves.length, observations.length]).toEqual([0, 0, 0]);
+  view.unmount();
 });
 
 it('keeps the companion when a write listener fails after the split was stored', async () => {

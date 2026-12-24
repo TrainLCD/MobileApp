@@ -16,6 +16,7 @@ import {
   removeQueueEntry,
   restoreWaveformQueues,
   saveWaveformRetry,
+  unsplitObservation,
   waveformObservationQueue,
   waveformQueue,
 } from '~/lib/rideWaveform';
@@ -39,7 +40,8 @@ function uploader(
     signal: AbortSignal,
     current: () => boolean
   ) => Promise<boolean>,
-  delayOnWrite = 0
+  delayOnWrite = 0,
+  deferred?: (key: string) => boolean
 ) {
   let disposed = false;
   let retryMs = RETRY_MS;
@@ -75,6 +77,10 @@ function uploader(
       if (failedKey) keys.push(...keys.splice(0, keys.indexOf(failedKey) + 1));
       for (const key of keys) {
         if (controller.signal.aborted || !current()) return;
+        if (deferred?.(key)) {
+          delay = RETRY_MS;
+          continue;
+        }
         const value = readQueueEntry(db, key);
         if (!value) {
           removeQueueEntry(db, key);
@@ -129,11 +135,22 @@ export function FxWaveformUpload({
     let restored = false;
     let retryRestore: ReturnType<typeof setTimeout> | undefined;
     const db = waveformQueue();
+    const companions = waveformObservationQueue();
+    let sendingPair: string | undefined;
     const enabled = () =>
       Boolean(restored && baseUrl && token && store.get(waveformEnabledAtom));
     const waves = uploader(db, enabled, async (key, value, signal, current) => {
       const chunk = readWaveform(value);
       if (!chunk) return true;
+      // If the companion was already acknowledged or aged out separately,
+      // a failed rewrite must not send the embedded copy again.
+      const split = unsplitObservation(key);
+      if (
+        split === 'confirmed' ||
+        (split === 'paired' && !companions.contains(key))
+      )
+        delete chunk.observation;
+      if (chunk.observation) sendingPair = key;
       let confirmed: 'waveform' | 'observation' | undefined;
       const ok = await sendRideWaveform(
         baseUrl,
@@ -144,7 +161,13 @@ export function FxWaveformUpload({
           confirmed = field;
         }
       );
-      if (ok || !chunk.observation || !current()) return ok;
+      if (!current()) return false;
+      sendingPair = undefined;
+      if (!chunk.observation) return ok;
+      if (ok) {
+        if (companions.contains(key)) companions.remove(key);
+        return true;
+      }
       try {
         return saveWaveformRetry(key, chunk, confirmed);
       } catch {
@@ -153,20 +176,23 @@ export function FxWaveformUpload({
       }
     });
     const observations = uploader(
-      waveformObservationQueue(),
+      companions,
       enabled,
       async (_, value, signal) => {
         const entry = readWaveformObservation(value);
         if (!entry) return true;
         return sendWaveformObservation(baseUrl, token, entry, signal);
       },
-      RETRY_MS
+      RETRY_MS,
+      // Eviction can detach the backup before the combined response arrives.
+      (key) => sendingPair === key || unsplitObservation(key) != null
     );
 
     const sync = () => {
       clearTimeout(retryRestore);
       restored = false;
       if (!store.get(waveformEnabledAtom)) {
+        sendingPair = undefined;
         waves.stop();
         observations.stop();
         // The in-memory setting starts off until Permitted restores telemetry.
