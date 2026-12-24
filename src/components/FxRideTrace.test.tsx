@@ -14,7 +14,7 @@ import {
   stationsAtom,
 } from '~/store/atoms/station';
 import tuningState from '~/store/atoms/tuning';
-import { observeMotion } from '~/utils/motionObservation';
+import { observeDistance, observeMotion } from '~/utils/motionObservation';
 import { observeRide } from '~/utils/rideObservation';
 import { describeRoute, rideTrace } from '~/utils/rideTrace';
 import { createStation } from '~/utils/test/factories';
@@ -214,4 +214,62 @@ test('keeps adjacent through platforms in one visit and counts the return separa
     return rideTrace(store).context.visitOrder;
   });
   expect(order).toEqual([0, 0, 1, 2]);
+});
+
+test('late motion summaries keep the source visit separate from the current revision', () => {
+  const { store, consent } = setup();
+  consent(true);
+  const monitor = observeMotion(store, 'sensor');
+  const first = rideTrace(store).context;
+  monitor.input(null);
+  store.set(manualStationCorrectionAtom, {
+    station: stops[0],
+    location: null,
+    stations: stops,
+  });
+  const current = rideTrace(store).context;
+  expect(current.routeRevision).toBe(first.routeRevision + 1);
+  monitor.input(null);
+  monitor.end();
+  expect(sent().at(-2)).toMatchObject({
+    event: 'visit-end',
+    summaryContext: JSON.stringify(first),
+    incomplete: 1,
+  });
+  expect(sent().at(-2)).not.toHaveProperty('routeRevision');
+  expect(sent().at(-1)).toMatchObject({
+    summaryContext: JSON.stringify(current),
+    incomplete: 1,
+  });
+});
+
+test('a retained estimator reports its first invalidation after each consent', () => {
+  const { store, consent } = setup();
+  render(
+    <Provider store={store}>
+      <FxRideTrace />
+    </Provider>
+  );
+  const estimator = {};
+  const observe = () =>
+    observeDistance(store, 'sensor', estimator, 100, {
+      phase: 'invalid',
+      arrivalCandidate: false,
+      reason: 'sample-gap',
+      distanceM: 0,
+      imuDistanceM: 0,
+      speedMps: 0,
+      imuSpeedMps: 0,
+      sigmaM: 0,
+      elapsedSeconds: 0,
+    });
+  observe();
+  expect(sent()).toHaveLength(0);
+  for (let i = 1; i <= 2; i++) {
+    act(() => consent(true));
+    observe();
+    observe();
+    expect(sent().filter((e) => e.kind === 'distance')).toHaveLength(i);
+    act(() => consent(false));
+  }
 });

@@ -34,7 +34,9 @@ export function observeMotion(store: Store, source: Source) {
   function flush(event: string, state = AppState.currentState) {
     if (context && store.get(telemetryEnabledAtom))
       void observeRide(store, 'motion', Date.now(), {
-        ...context,
+        // The event clock belongs to the active visit. A final summary can
+        // describe an earlier one after a correction or a change of route.
+        summaryContext: JSON.stringify(context),
         source,
         subscription: id,
         event,
@@ -127,7 +129,10 @@ export function observeMotion(store: Store, source: Source) {
 }
 
 // A retained estimator must not report the same failure after a route refetch.
-const reported = new WeakMap<object, Estimate>();
+const reported = new WeakMap<
+  object,
+  { trace: ReturnType<typeof rideTrace>; estimate: Estimate }
+>();
 export function observeDistance(
   store: Store,
   source: Source,
@@ -135,13 +140,16 @@ export function observeDistance(
   sensorMs: number | null,
   estimate: Estimate
 ) {
-  const previous = reported.get(estimator);
+  if (!store.get(telemetryEnabledAtom)) return;
+  const trace = rideTrace(store);
+  const last = reported.get(estimator);
+  const previous = last?.trace === trace ? last.estimate : undefined;
   if (
     previous?.phase === estimate.phase &&
     previous.arrivalCandidate === estimate.arrivalCandidate
   )
     return;
-  reported.set(estimator, estimate);
+  reported.set(estimator, { trace, estimate });
   if (
     estimate.phase === 'invalid' ||
     estimate.phase === 'stopped' ||

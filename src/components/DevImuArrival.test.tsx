@@ -13,7 +13,6 @@ import { useNextStation } from '~/hooks/useNextStation';
 import * as androidRideMotion from '~/lib/androidRideMotion';
 import { ImuShadowEstimator, type RouteStop } from '~/lib/imuShadow';
 import * as recordingStore from '~/lib/imuShadowRecording';
-
 import {
   ImuStopTrial,
   type StopTrialObservation,
@@ -55,10 +54,12 @@ import stationState, {
   stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
+import tuningState from '~/store/atoms/tuning';
 import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
 import * as imuTelemetry from '~/utils/imuDecisionTelemetry';
 import * as appVariant from '~/utils/isDevApp';
 import * as monotonicNowModule from '~/utils/monotonicNow';
+import * as observations from '~/utils/rideObservation';
 import * as telemetryConfig from '~/utils/telemetryConfig';
 import { createStation, createStationNumber } from '~/utils/test/factories';
 import { feedHandlingStop, handlingStopCases } from '~/utils/test/handlingStop';
@@ -3653,3 +3654,47 @@ it('uses vibrationStartMs when checking whether a post-stop restart crossed the 
     AppState.currentState = previous;
   }
 });
+
+it.each([true, false])(
+  'observes the active leg on consent without restarting motion (recording=%s)',
+  async (recording) => {
+    jest.replaceProperty(telemetryConfig, 'isTelemetryEnabledByBuild', true);
+    const observe = jest
+      .spyOn(observations, 'observeRide')
+      .mockResolvedValue(true);
+    const store = createStore();
+    const stops = [1, 2].map((id) =>
+      createStation(id, { line: { transportType: TransportType.Rail } })
+    );
+    mockNextByOrigin = new Map([[1, stops[1]]]);
+    store.set(imuShadowEnabledAtom, true);
+    store.set(imuRecordingActiveAtom, recording);
+    store.set(stationsAtom, stops);
+    store.set(stationAtom, stops[0]);
+    store.set(selectedDirectionAtom, 'INBOUND');
+    store.set(selectedBoundAtom, stops[1]);
+    const previous = AppState.currentState;
+    AppState.currentState = 'active';
+    const view = render(
+      <Provider store={store}>
+        <EnabledImuArrival />
+      </Provider>
+    );
+    const legs = () => observe.mock.calls.filter(([, kind]) => kind === 'leg');
+    try {
+      await act(async () => {});
+      const count = mockAddListener.mock.calls.length;
+      expect(legs()).toHaveLength(0);
+      act(() =>
+        store.set(tuningState, (old) => ({ ...old, telemetryEnabled: true }))
+      );
+      expect(legs()).toHaveLength(1);
+      expect(legs()[0][3]).toMatchObject({ fromId: 1, toId: 2 });
+      expect(mockAddListener).toHaveBeenCalledTimes(count);
+    } finally {
+      view.unmount();
+      AppState.currentState = previous;
+      observe.mockRestore();
+    }
+  }
+);

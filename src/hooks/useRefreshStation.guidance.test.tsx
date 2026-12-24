@@ -20,9 +20,12 @@ import {
   stationsAtom,
 } from '~/store/atoms/station';
 import { lastStationVisitFixAtom } from '~/store/atoms/stationVisitFix';
+import tuningState from '~/store/atoms/tuning';
 import wrongDirectionAtom from '~/store/atoms/wrongDirection';
 import { setI18nConfig, translate } from '~/translation';
 import sendNotificationAsync from '~/utils/native/ios/sensitiveNotificationMoudle';
+import * as observations from '~/utils/rideObservation';
+import * as telemetryConfig from '~/utils/telemetryConfig';
 import { createStation } from '~/utils/test/factories';
 import type {
   SpeechEngineCallbacks,
@@ -680,3 +683,84 @@ it.each([TransportType.Rail, TransportType.Bus])(
     expect(engine.status.failures).toBe(0);
   }
 );
+
+it('同意後の測位で接近を一度だけ記録する', async () => {
+  const telemetry = jest.replaceProperty(
+    telemetryConfig,
+    'isTelemetryEnabledByBuild',
+    true
+  );
+  const observe = jest
+    .spyOn(observations, 'observeRide')
+    .mockResolvedValue(true);
+  try {
+    const { store, fix, tick, stop } = setup();
+    const move = async (latitude: number) => {
+      tick(1000);
+      fix(latitude, latitude === 0.04 ? 0 : 10);
+      await act(async () => {});
+    };
+    await move(0.027);
+    await move(0.037);
+    const approaches = () =>
+      observe.mock.calls.filter(([, kind]) => kind === 'approach');
+    expect(approaches()).toHaveLength(0);
+    act(() =>
+      store.set(tuningState, (s) => ({ ...s, telemetryEnabled: true }))
+    );
+    await move(0.037);
+    await move(0.037);
+    expect(approaches()).toHaveLength(1);
+    expect(approaches()[0][3]).toMatchObject({
+      source: 'gps',
+      stationId: stop.id,
+    });
+  } finally {
+    observe.mockRestore();
+    telemetry.restore();
+  }
+});
+it('接近放送の合成待ち中に訪問が進んでも開始だけを一度記録する', async () => {
+  const telemetry = jest.replaceProperty(
+    telemetryConfig,
+    'isTelemetryEnabledByBuild',
+    true
+  );
+  const observe = jest
+    .spyOn(observations, 'observeRide')
+    .mockResolvedValue(true);
+  try {
+    const { store, fix, tick, stop } = setup();
+    store.set(tuningState, (s) => ({ ...s, telemetryEnabled: true }));
+    store.set(speechState, (s) => ({ ...s, enabled: true }));
+    renderHook(useTTS, {
+      wrapper: ({ children }) => <Provider store={store}>{children}</Provider>,
+    });
+    fix(0.027, 10);
+    await act(async () => {});
+    tick(1000);
+    mockSpeechEngine.speak.mockImplementationOnce(() => {});
+    fix(0.037, 10);
+    await act(async () => {});
+    const callbacks = mockSpeechEngine.speak.mock.calls.at(-1)?.[1];
+    tick(1000);
+    fix(0.04);
+    expect(store.get(stationAtom)).toBe(stop);
+    const speech = () =>
+      observe.mock.calls.filter(([, kind]) => kind === 'speech');
+    const count = speech().length;
+    act(() => {
+      callbacks?.onSpeechStarted?.();
+      callbacks?.onSpeechStarted?.();
+      callbacks?.onSettled();
+    });
+    expect(speech()).toHaveLength(count + 1);
+    expect(speech().at(-1)?.[3]).toMatchObject({
+      stationId: stop.id,
+      requestedVisitOrder: 0,
+    });
+  } finally {
+    observe.mockRestore();
+    telemetry.restore();
+  }
+});

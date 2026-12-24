@@ -270,3 +270,22 @@ test('ignores an intermediate commit and distinguishes both directions at a loop
   assert.equal(report.skipped, 0);
   assert.equal(report.backwards, 1);
 });
+
+test('a gap splits display coverage but keeps aliases only in the same ride and revision', () => {
+  const { marks, labels } = fixture();
+  const visits = JSON.parse(marks[0].visits);
+  visits[2].platforms.push({ id: 303, served: true });
+  marks[0].visits = JSON.stringify(visits);
+  marks[8].stationId = 303;
+  marks.splice(5, 1);
+  const [before, after] = scoreRide(marks, labels);
+  assert.equal(before.evaluated, 0);
+  assert.equal(after.rows[0].correctMs, 60);
+  assert.equal(after.rows[0].restoredAfter, undefined);
+  for (const key of ['rideId', 'routeRevision']) {
+    const changed = marks.map((m, i) =>
+      i < 5 ? m : { ...m, [key]: m[key] + 1 }
+    );
+    assert.equal(scoreRide(changed, labels)[1].rows[0].correctMs, 0);
+  }
+});

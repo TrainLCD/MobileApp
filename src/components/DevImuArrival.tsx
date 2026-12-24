@@ -393,10 +393,14 @@ export const DevImuArrival = () => {
       etaRoute,
       rideKey,
     };
-    if (
-      store.get(telemetryEnabledAtom) &&
-      store.get(rideIdentityAtom).key === rideKey
-    ) {
+    // Consent changes must not restart the detector or the sensor subscription.
+    const reportLeg = () => {
+      if (
+        !store.get(telemetryEnabledAtom) ||
+        store.get(rideIdentityAtom).key !== rideKey ||
+        store.get(stationAtom) !== origin
+      )
+        return;
       const trace = rideTrace(store);
       const signature = JSON.stringify(leg);
       if (trace.leg !== signature) {
@@ -414,7 +418,9 @@ export const DevImuArrival = () => {
           missingPairs: JSON.stringify(leg.missingPairs),
         });
       }
-    }
+    };
+    reportLeg();
+    const unsubscribeLeg = store.sub(telemetryEnabledAtom, reportLeg);
     const saved = session.current;
     const sameRide =
       !!saved &&
@@ -997,6 +1003,7 @@ export const DevImuArrival = () => {
         applyRecordedPhase
       );
       return () => {
+        unsubscribeLeg();
         unsubscribeFix();
         unsubscribePhase();
         unsubscribeHandoff();
@@ -1338,6 +1345,7 @@ export const DevImuArrival = () => {
       appStateSubscription.remove();
       disposed = true;
       unsubscribe();
+      unsubscribeLeg();
       unsubscribeAnchor();
       unsubscribeSpeed();
     };

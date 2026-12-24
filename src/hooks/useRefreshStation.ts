@@ -29,7 +29,9 @@ import {
   rideIdentityAtom,
   rideScopeAtom,
 } from '~/store/atoms/station';
+import { telemetryEnabledAtom } from '~/store/atoms/telemetry';
 import { observeRide } from '~/utils/rideObservation';
+import { rideTrace } from '~/utils/rideTrace';
 import navigationState, {
   autoModeEnabledAtom,
 } from '../store/atoms/navigation';
@@ -119,7 +121,10 @@ export const useRefreshStation = (): void => {
     fix: typeof location;
     stale: boolean;
   } | null>(null);
-  const gpsApproach = useRef<{ key: symbol; stationId: number } | null>(null);
+  const gpsApproach = useRef<{
+    trace: ReturnType<typeof rideTrace>;
+    stationId: number;
+  } | null>(null);
   const receiptMs = useMemo(() => location && Date.now(), [location]);
   const [expiry, setExpiry] = useState<{
     fix: typeof location;
@@ -342,14 +347,16 @@ export const useRefreshStation = (): void => {
       !autoModeEnabled &&
       result.state.approach &&
       approachingStation?.id != null &&
-      approachingStation.line?.transportType === TransportType.Rail
+      approachingStation.line?.transportType === TransportType.Rail &&
+      store.get(telemetryEnabledAtom)
     ) {
+      const trace = rideTrace(store);
       if (
-        gpsApproach.current?.key !== identity.key ||
+        gpsApproach.current?.trace !== trace ||
         gpsApproach.current.stationId !== approachingStation.id
       ) {
         gpsApproach.current = {
-          key: identity.key,
+          trace,
           stationId: approachingStation.id,
         };
         void observeRide(store, 'approach', Date.now(), {

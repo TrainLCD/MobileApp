@@ -10,9 +10,19 @@ import { fetchWaveforms, replayWaveforms } from './replay-thq-waveform.mjs';
 function splitObservations(rows) {
   const sections = [];
   let previous;
+  let route;
   let manual = false;
   for (const row of rows) {
     if (previous?.rideId !== row.rideId) manual = false;
+    // The producer sends the station list once per revision. A sequence
+    // gap ends display coverage but does not invalidate that list.
+    if (
+      previous?.rideId !== row.rideId ||
+      previous?.routeRevision !== row.routeRevision ||
+      row.rideId == null ||
+      row.routeRevision == null
+    )
+      route = undefined;
     if (
       !previous ||
       previous.sequence + 1 !== row.sequence ||
@@ -30,9 +40,14 @@ function splitObservations(rows) {
       ].some((k) => row[k] !== previous[k]) ||
       previous.kind === 'manual_correction'
     ) {
-      sections.push({ manual, events: [] });
+      sections.push({ manual, route, events: [] });
     }
-    sections.at(-1).events.push(row);
+    const section = sections.at(-1);
+    if (row.kind === 'route') {
+      route = row;
+      section.route = route;
+    }
+    section.events.push(row);
     if (row.kind === 'manual_correction') manual = true;
     previous = row;
   }
@@ -63,7 +78,7 @@ function intervals(events) {
   return visible;
 }
 
-function scoreSection(events, manual, eligible) {
+function scoreSection({ events, manual, route }, eligible) {
   const displays = intervals(events);
   const covers = (start, end) => {
     const first = displays.find((e) => e.ms <= start && start < e.end);
@@ -74,7 +89,6 @@ function scoreSection(events, manual, eligible) {
     );
   };
   const meta = events[0];
-  const route = events.find((e) => e.kind === 'route');
   const stops = route ? JSON.parse(route.visits).filter((v) => v.served) : [];
   const ids = (v) =>
     v.platforms
@@ -285,8 +299,8 @@ export function scoreRide(observations, labels) {
   const eligible = new Set(
     labels.filter((l) => !l.cancelled && !l.excluded).map((l) => l.labelId)
   );
-  return splitObservations(observations).map(({ events, manual }) =>
-    scoreSection(events, manual, eligible)
+  return splitObservations(observations).map((section) =>
+    scoreSection(section, eligible)
   );
 }
 

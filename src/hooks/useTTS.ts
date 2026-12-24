@@ -433,13 +433,12 @@ export const useTTS = (): void => {
       store.get(telemetryEnabledAtom) &&
       !store.get(autoModeEnabledAtom)
     ) {
-      const context = rideTrace(store).context;
+      const trace = rideTrace(store);
+      const requestedVisitOrder = trace.context.visitOrder;
       announcement.onStart = () => {
-        if (
-          store.get(telemetryEnabledAtom) &&
-          rideTrace(store).context === context
-        )
+        if (store.get(telemetryEnabledAtom) && rideTrace(store) === trace)
           void observeRide(store, 'speech', Date.now(), {
+            requestedVisitOrder,
             stationId: ttsResult.stationId ?? null,
             state: stoppingState,
           });
