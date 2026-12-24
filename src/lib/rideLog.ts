@@ -32,7 +32,7 @@ export type RideSessionRecord = {
 // 駅の座標。利用者の位置ではなく、StationAPI が返す駅の位置
 export type RideCoordinate = { latitude: number; longitude: number };
 
-// 駅番号の記録を始める前の乗車は、駅名だけで表示する。
+// 駅番号の記録を始める前の乗車では3項目とも空。地図の表示時にだけ補う。
 export type RideStationNumber = {
   lineSymbol?: string | null;
   stationNumber?: string | null;

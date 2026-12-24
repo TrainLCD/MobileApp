@@ -84,6 +84,39 @@ const toLevel = (count: number, maxCount: number): number => {
 const sameCoordinate = (a: RideCoordinate, b: RideCoordinate): boolean =>
   a.latitude === b.latitude && a.longitude === b.longitude;
 
+type StationNumbersByLine = Record<
+  number,
+  {
+    lineSymbol: string;
+    lineSymbolShape: string;
+    numbers: Record<number, string>;
+  }[]
+>;
+
+const getMapNumbering = (stop: RideStopRecord): RideStationNumber => {
+  // 記録済みの番号に、後から変わった記号や形を混ぜない。
+  if (
+    stop.lineId == null ||
+    stop.stationNumber != null ||
+    stop.lineSymbol != null ||
+    stop.lineSymbolShape != null
+  ) {
+    return stop;
+  }
+
+  // 乗車した駅を外部に問い合わせず、補完が必要なときだけ同梱の表を読む。
+  // 乗換駅で別路線の番号を拾わないよう、駅グループではなく路線と駅の両方で照合する。
+  const byLine: StationNumbersByLine = require('../../assets/ride-station-numbers.json');
+  const groups = byLine[stop.lineId] ?? [];
+  for (const { lineSymbol, lineSymbolShape, numbers } of groups) {
+    const stationNumber = numbers[stop.stationId];
+    if (stationNumber != null) {
+      return { lineSymbol, stationNumber, lineSymbolShape };
+    }
+  }
+  return stop;
+};
+
 /**
  * 期間に乗りはじめた乗車の移動経路をまとめる。range の外に乗りはじめた乗車と、
  * 集計で乗車回数に数えない乗車は描かない。
@@ -231,14 +264,16 @@ export const buildRideRoutes = (
   let bounds: RideRouteBounds | null = null;
   for (const [key, coordinate] of coordinates) {
     const stop = namedStops.get(key);
+    const isTerminal = (neighbors.get(key)?.size ?? 0) <= 1;
+    const numbering = isTerminal && stop ? getMapNumbering(stop) : stop;
     stations.push({
       ...coordinate,
       name: stop?.stationName ?? null,
       lineColor: stop?.lineColor,
-      lineSymbol: stop?.lineSymbol,
-      stationNumber: stop?.stationNumber,
-      lineSymbolShape: stop?.lineSymbolShape,
-      isTerminal: (neighbors.get(key)?.size ?? 0) <= 1,
+      lineSymbol: numbering?.lineSymbol,
+      stationNumber: numbering?.stationNumber,
+      lineSymbolShape: numbering?.lineSymbolShape,
+      isTerminal,
     });
     bounds = bounds
       ? {
