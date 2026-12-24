@@ -378,10 +378,18 @@ pub(super) fn turning_rebound(frames: &[Frame], now: f64) -> bool {
         energy: f64,
     }
     let mut bins = [Bin::default(); N];
+    let mut projected = Vec::new();
     let mut previous = now - BRAKE_MEMORY / 1000.;
     for f in frames {
         let Some(r) = f.attitude else { return false };
-        if f.seconds - previous > 0.25 {
+        let Some(timestamp) = r.timestamp else {
+            return false;
+        };
+        // Even within GAP_MS, skew during a fast turn can mimic a reversal.
+        if f.seconds - previous > 0.25
+            || ((f.seconds * 1000. - timestamp * 1000.) * f.signals[2]).abs()
+                >= HANDLING_DEGREES * 1000.
+        {
             return false;
         }
         previous = f.seconds;
@@ -392,11 +400,18 @@ pub(super) fn turning_rebound(frames: &[Frame], now: f64) -> bool {
         let (sb, cb) = r.beta.sin_cos();
         let (sg, cg) = r.gamma.sin_cos();
         let Vector { x, y, z } = f.horizontal;
-        let scale = (MAX_ACCEL / f.signals[0]).min(1.);
-        let across = (cg * x + sg * z) * scale;
-        let along = (sb * (sg * x - cg * z) + cb * y) * scale;
-        bin.sum.x += ca * across - sa * along;
-        bin.sum.y += sa * across + ca * along;
+        let across = cg * x + sg * z;
+        let along = sb * (sg * x - cg * z) + cb * y;
+        let horizontal = Vector {
+            x: ca * across - sa * along,
+            y: sa * across + ca * along,
+            z: 0.,
+        };
+        // Only clip impulses in the long-term averages, never in settled.
+        if f.seconds >= now - 2. {
+            projected.push(Frame { horizontal, ..*f });
+        }
+        bin.sum = bin.sum + horizontal * (MAX_ACCEL / f.signals[0]).min(1.);
         bin.count += 1;
         bin.rotation += f.signals[2];
         bin.energy += f.signals[0].powi(2);
@@ -405,6 +420,7 @@ pub(super) fn turning_rebound(frames: &[Frame], now: f64) -> bool {
         || bins[0].rotation + bins[1].rotation
             <= (bins[0].count + bins[1].count) as f64 * MAX_ROTATION
         || bins[0].energy > bins[0].count as f64 * MAX_ACCEL.powi(2)
+        || !settled(&projected, now)
     {
         return false;
     }

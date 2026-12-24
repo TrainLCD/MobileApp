@@ -762,3 +762,62 @@ test.each([
     if (scenario === 'late release') expect(stops[0]).toBe(40000);
   } else expect(stops).toEqual([]);
 });
+
+// Drive both horizontal components, angular speed and attitude from the
+// same turn. Only the attitude sensor can lag the motion sample.
+test.each([
+  // Reversal, turn (deg/s), final turn (deg/s), final force, lag (ticks), stop.
+  [true, 45, 300, 0.2, 0, true],
+  [true, 45, 300, 0.8, 0, false],
+  [true, 45, 45, 0.8, 0, false],
+  [false, -135, 135, 0.2, 0, false],
+  [false, -135, 135, 0.2, 4, false],
+  [true, -135, 135, 0.2, 1, true],
+  [true, -149, 149, 0.2, 1, true],
+  [true, -150, 150, 0.2, 1, false],
+] as const)(
+  'reversal=%s, turn=%s to %s deg/s, last force=%s, attitude delay=%s ticks',
+  (reversal, turn, finalTurn, finalForce, delay, stop) => {
+    const run = replay();
+    const trial = run.trial();
+    const pressure = new BarometerWindow();
+    trial.startFromMovingFix(0);
+    trial.guidanceLeg = { ...leg, getDepartureSensorMs: () => 0 };
+    const stops: number[] = [];
+    const angles: number[] = [];
+    for (let i = 0; i <= 400; i++) {
+      const t = i * 100;
+      trial.addField(t, 50 + (i % 2) * 10);
+      if (i % 10 === 0) {
+        pressure.add(t, i < 180 ? 1021 : i < 300 ? 1020 : 1019.6);
+      }
+      // Turn back throughout release, or spin only as acceleration resumes.
+      let rate = i > 240 && i <= 280 ? turn : 0;
+      if (turn < 0 && i > 280) rate = finalTurn;
+      if (turn > 0 && i > 360) rate = i > 395 ? finalTurn : turn;
+      const yaw = (angles[i - 1] ?? 0) + (rate * Math.PI) / 1800;
+      angles.push(yaw);
+      let force = i < 360 ? 0.5 : i < 395 ? 0.2 : finalForce;
+      if (i < 280) force = reversal ? -0.6 : 0.6;
+      const motion = sample(
+        t,
+        force * Math.cos(yaw),
+        Math.abs(rate),
+        -force * Math.sin(yaw)
+      );
+      const pose = Math.max(0, i - delay);
+      motion.rotation = {
+        alpha: angles[pose],
+        beta: 0,
+        gamma: 0,
+        timestamp: pose / 10,
+      };
+      if (
+        trial.step(motion, true, undefined, pressure)?.pressureReleaseConfirmed
+      )
+        stops.push(t);
+    }
+    run.verify();
+    expect(stops).toEqual(stop ? [40000] : []);
+  }
+);

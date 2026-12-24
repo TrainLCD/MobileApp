@@ -940,11 +940,17 @@ function hasTurningRebound(frames: Frame[], now: number) {
       energy: 0,
     })
   );
+  const projected: Frame[] = [];
   let previous = now - BRAKE_MEMORY_MS / 1000;
-  for (const { seconds, attitude, horizontal, signals } of frames) {
+  for (const frame of frames) {
+    const { seconds, attitude, horizontal, signals } = frame;
     if (
-      !attitude ||
+      attitude?.timestamp == null ||
       seconds - previous > 0.25 ||
+      // A pose within the general time limit can still point in the
+      // wrong direction if the phone turned quickly between samples.
+      Math.abs((seconds * 1000 - attitude.timestamp * 1000) * signals[2]) >=
+        MAX_HANDLING_ROTATION_DEG * 1000 ||
       ![attitude.alpha, attitude.beta, attitude.gamma].every(Number.isFinite)
     )
       return false;
@@ -952,16 +958,20 @@ function hasTurningRebound(frames: Frame[], now: number) {
     const bin = bins[Math.floor((now - seconds) / width)];
     if (!bin) continue; // Exactly on the oldest (open) boundary.
     const { alpha, beta, gamma } = attitude;
-    // DeviceMotion Z-X-Y angles. Clip individual impulses as in meanHorizontal.
+    // DeviceMotion Z-X-Y angles. Keep the full force for the acceleration
+    // veto. Only the long-term averages clip impulses as in meanHorizontal.
     const [x, y, z] = horizontal;
-    const scale = Math.min(1, MAX_HORIZONTAL_ACCEL / signals[0]);
-    const across = (Math.cos(gamma) * x + Math.sin(gamma) * z) * scale;
+    const across = Math.cos(gamma) * x + Math.sin(gamma) * z;
     const along =
-      (Math.sin(beta) * (Math.sin(gamma) * x - Math.cos(gamma) * z) +
-        Math.cos(beta) * y) *
-      scale;
-    bin.x += Math.cos(alpha) * across - Math.sin(alpha) * along;
-    bin.y += Math.sin(alpha) * across + Math.cos(alpha) * along;
+      Math.sin(beta) * (Math.sin(gamma) * x - Math.cos(gamma) * z) +
+      Math.cos(beta) * y;
+    const dx = Math.cos(alpha) * across - Math.sin(alpha) * along;
+    const dy = Math.sin(alpha) * across + Math.cos(alpha) * along;
+    if (seconds >= now - 2)
+      projected.push({ ...frame, horizontal: [dx, dy, 0] });
+    const scale = Math.min(1, MAX_HORIZONTAL_ACCEL / signals[0]);
+    bin.x += dx * scale;
+    bin.y += dy * scale;
     bin.count++;
     bin.rotation += signals[2];
     bin.energy += signals[0] ** 2;
@@ -972,7 +982,8 @@ function hasTurningRebound(frames: Frame[], now: number) {
     // phone has settled. Require handling across the final release window.
     bins[0].rotation + bins[1].rotation <=
       (bins[0].count + bins[1].count) * MAX_ROTATION_DEG_PER_SECOND ||
-    bins[0].energy > bins[0].count * MAX_HORIZONTAL_ACCEL ** 2
+    bins[0].energy > bins[0].count * MAX_HORIZONTAL_ACCEL ** 2 ||
+    !hasSettledHorizontalAcceleration(projected, now)
   )
     return false;
   // Adjacent pairs give four-second means at two-second offsets.
