@@ -1,5 +1,5 @@
 import type { WaveformChunk } from '~/lib/rideWaveform';
-import { sendRideWaveform } from './sendRideWaveform';
+import { sendRideWaveform, sendWaveformObservation } from './sendRideWaveform';
 
 const chunk: WaveformChunk = {
   context: {
@@ -55,11 +55,12 @@ it('sends native JSON with the original session and accepts only a confirmed wri
   }
 });
 
+const observation = {
+  timestamp: 12345,
+  properties: { kind: 'waveform', sequence: 44, batch: 7 },
+};
+
 it('keeps the original clock, session and sequence on partial acknowledgement', async () => {
-  const observation = {
-    timestamp: 12345,
-    properties: { kind: 'waveform', sequence: 44, batch: 7 },
-  };
   const fetchMock = jest.spyOn(global, 'fetch');
   const signal = new AbortController().signal;
   for (const sessionId of [undefined, 'other', 'ride']) {
@@ -86,5 +87,87 @@ it('keeps the original clock, session and sequence on partial acknowledgement', 
       eventName: 'ride_observation',
     });
     expect(variables.input).not.toHaveProperty('observation');
+  }
+});
+
+it.each([
+  [true, 'other', undefined, 'waveform'],
+  [true, undefined, 'sendInteractionEvent', 'waveform'],
+  [false, 'ride', undefined, 'observation'],
+  [false, 'ride', 'sendRideWaveform', 'observation'],
+  [true, 'ride', 'sendInteractionEvent', 'waveform'],
+] as const)(
+  'records only the confirmed mutation field (%s, %s, %s)',
+  async (raw, sessionId, failure, confirmed) => {
+    jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        data: { sendRideWaveform: raw, sendInteractionEvent: { sessionId } },
+        errors: failure && [{ path: [failure], message: 'rejected' }],
+      }),
+    } as Response);
+    const partial = jest.fn();
+    expect(
+      await sendRideWaveform(
+        'https://test.invalid',
+        'test',
+        { ...chunk, observation },
+        new AbortController().signal,
+        partial
+      )
+    ).toBe(false);
+    expect(partial.mock.calls).toEqual([[confirmed]]);
+  }
+);
+
+it('does not assume either field succeeded on a request-level error', async () => {
+  jest.spyOn(global, 'fetch').mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      data: {
+        sendRideWaveform: true,
+        sendInteractionEvent: { sessionId: 'ride' },
+      },
+      errors: [{ message: 'request failed' }],
+    }),
+  } as Response);
+  const partial = jest.fn();
+  expect(
+    await sendRideWaveform(
+      'https://test.invalid',
+      'test',
+      { ...chunk, observation },
+      new AbortController().signal,
+      partial
+    )
+  ).toBe(false);
+  expect(partial).not.toHaveBeenCalled();
+});
+
+it('retries the observation alone with its capture context and checks the original session', async () => {
+  const fetchMock = jest.spyOn(global, 'fetch');
+  const { context } = chunk;
+  for (const sessionId of ['other', 'ride']) {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ data: { sendInteractionEvent: { sessionId } } }),
+    } as Response);
+    expect(
+      await sendWaveformObservation(
+        'https://test.invalid',
+        'test',
+        { context, observation },
+        new AbortController().signal
+      )
+    ).toBe(sessionId === 'ride');
+    const request = JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1]?.body));
+    expect(request.query).not.toContain('sendRideWaveform');
+    expect(request.variables).toEqual({
+      observation: {
+        ...context,
+        ...observation,
+        eventName: 'ride_observation',
+      },
+    });
   }
 });
