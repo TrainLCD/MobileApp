@@ -234,6 +234,7 @@ jobs:
         id: archive
         env:
           APP_VARIANT: "dev"
+          EXPO_PUBLIC_RIDE_GUIDANCE: "rust"
           EXPERIMENTAL_TELEMETRY_TOKEN: "${{ secrets.EXPERIMENTAL_TELEMETRY_TOKEN }}"
           API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
@@ -258,6 +259,7 @@ jobs:
             CXX="$RUNNER_TEMP/canary-clang++" \
             CLANG_ENABLE_EXPLICIT_MODULES=NO \
             COMPILER_INDEX_STORE_ENABLE=NO \
+            EXPO_PUBLIC_RIDE_GUIDANCE="$EXPO_PUBLIC_RIDE_GUIDANCE" \
             TRAINLCD_RN_BUNDLE_CACHE_DIR="$rn_bundle_cache_dir" \
             archive
 
