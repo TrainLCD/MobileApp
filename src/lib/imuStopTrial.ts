@@ -64,6 +64,8 @@ export type StopTrialObservation = {
   // guardedRestart remains the synchronized classifier without pressure.
   assistedPhase?: StopTrialPhase;
   pressureReleaseConfirmed?: boolean;
+  /** Evidence at the stop edge used to recheck a held, unlocated stop. */
+  tunnelStop?: 'pressureOnly' | 'scoredRebound';
   recoveryStopCandidate?: boolean;
   comparisonChanged?: boolean;
   resumedUnassisted?: boolean;
@@ -927,7 +929,11 @@ function hasSettledHorizontalAcceleration(frames: Frame[], seconds: number) {
 // #7770 and #7782 compare forces in phone coordinates when the field is
 // quiet. While the phone is turning, rotate each sample into a common
 // horizontal plane before averaging. No absolute compass heading is needed.
-function hasTurningRebound(frames: Frame[], now: number) {
+function hasProjectedRebound(
+  frames: Frame[],
+  now: number,
+  quietField: boolean
+) {
   if (!hasSettledHorizontalAcceleration(frames, now)) return false;
   const width = BRAKE_WINDOW_MS / 1000;
   const bins = Array.from(
@@ -978,20 +984,57 @@ function hasTurningRebound(frames: Frame[], now: number) {
   }
   if (
     bins.some((b) => b.count < 8) ||
-    // A brief turn can exceed the two-second percentile even after the
-    // phone has settled. Require handling across the final release window.
-    bins[0].rotation + bins[1].rotation <=
-      (bins[0].count + bins[1].count) * MAX_ROTATION_DEG_PER_SECOND ||
     bins[0].energy > bins[0].count * MAX_HORIZONTAL_ACCEL ** 2 ||
     !hasSettledHorizontalAcceleration(projected, now)
   )
     return false;
+  // A brief turn can exceed the two-second percentile even after the
+  // phone has settled. Check the whole release window as well.
+  const turning =
+    bins[0].rotation + bins[1].rotation >
+    (bins[0].count + bins[1].count) * MAX_ROTATION_DEG_PER_SECOND;
   // Adjacent pairs give four-second means at two-second offsets.
   const forces = bins.slice(1).map((b, i) => {
     const a = bins[i];
     const count = a.count + b.count;
     return [(a.x + b.x) / count, (a.y + b.y) / count];
   });
+  if (quietField) {
+    if (turning) return false;
+    // The phone turned under braking, then settled before the rebound.
+    // Require two disjoint four-second brakes and the shorter, coherent
+    // two-second release windows of #7770. Reject cancellation and shaking.
+    const [brake, continuation] = [forces[10], forces[8]];
+    const [tail, peak] = bins
+      .slice(0, 2)
+      .map((b) => [b.x / b.count, b.y / b.count]);
+    const a = Math.hypot(...brake);
+    const b = Math.hypot(...continuation);
+    const force = Math.hypot(...peak);
+    const end = Math.hypot(...tail);
+    return (
+      bins
+        .slice(8)
+        .some(
+          (bin) => bin.rotation > bin.count * MAX_ROTATION_DEG_PER_SECOND
+        ) &&
+      Math.min(a, b) >= SUSTAINED_ACCEL_MPS2 &&
+      dot(brake, continuation) >= SUSTAINED_ACCEL_COHERENCE * a * b &&
+      dot(brake, peak) < 0 &&
+      dot(continuation, peak) < 0 &&
+      dot(brake, tail) < 0 &&
+      dot(continuation, tail) < 0 &&
+      force < SUSTAINED_ACCEL_MPS2 &&
+      end >= DEPARTURE_ACCEL &&
+      end <= force * 0.85 &&
+      dot(peak, tail) >= SUSTAINED_ACCEL_COHERENCE * force * end &&
+      force >=
+        SUSTAINED_ACCEL_COHERENCE * Math.sqrt(bins[1].energy / bins[1].count) &&
+      end >=
+        SUSTAINED_ACCEL_COHERENCE * Math.sqrt(bins[0].energy / bins[0].count)
+    );
+  }
+  if (!turning) return false;
   const first = forces[4];
   const second = forces[2];
   const tail = forces[0];
@@ -1142,10 +1185,9 @@ function hasSettledRebound(frames: Frame[], seconds: number) {
   );
 }
 
-// The magnetic field can change while a train is standing. If the net
-// horizontal force continues to decay throughout the vibration streak,
-// discard that streak rather than backdating a later departure into the dwell.
-function isDampingDuringDwell(frames: Frame[], seconds: number) {
+// Magnetic changes and vertical vibration can persist on the platform.
+// Don't backdate a departure into a fading rebound or the quiet that follows.
+function isDwellVibration(frames: Frame[], seconds: number) {
   const span = VIBRATION_CONFIRM_MS / 1000 / 3;
   const forces: number[] = [];
   for (let index = 0; index < 3; index++) {
@@ -1157,6 +1199,12 @@ function isDampingDuringDwell(frames: Frame[], seconds: number) {
     forces.push(Math.hypot(...meanHorizontal(rows)));
   }
   const [last, middle, first] = forces;
+  // Below the lower bound for a decaying rebound, also check the raw
+  // magnitudes. Strong alternating vibration can have a zero net force.
+  if (Math.max(first, middle, last) < DEPARTURE_ACCEL / 2) {
+    const recent = frames.filter((row) => row.seconds > seconds - 3 * span);
+    return mean(recent.map((row) => row.signals[0])) < DEPARTURE_ACCEL / 2;
+  }
   return (
     first >= DEPARTURE_ACCEL / 2 &&
     first < DEPARTURE_ACCEL &&
@@ -1590,7 +1638,7 @@ class GuidedStop extends ConfirmedStop {
         dwellFrames &&
         // A vibration restart backdates departure by the entire streak.
         // Discard it if the stop model still favors a dwell at confirmation.
-        (favorsStop || isDampingDuringDwell(dwellFrames, t / 1000))
+        (favorsStop || isDwellVibration(dwellFrames, t / 1000))
       ) {
         this.runningVibrationSince = null;
         this.lastStableVibrationAt = null;
@@ -2217,6 +2265,7 @@ export class ImuStopTrial {
         ? baroEvidence
         : undefined;
     let tunnelStopConfirmed = false;
+    let tunnelStop: StopTrialObservation['tunnelStop'];
     let tunnelDepartureConfirmed = false;
     let tunnelDepartureStartMs: number | null = null;
     if (
@@ -2281,6 +2330,8 @@ export class ImuStopTrial {
       ) {
         if (settled) {
           tunnelStopConfirmed = true;
+          if (!corroboratedStop && candidatePressure?.status !== 'STABLE')
+            tunnelStop = 'pressureOnly';
         } else if (departureSensorMs != null) {
           // A brief quiet patch in the tunnel can pass the short pressure
           // window once. Require agreement on consecutive scores of this leg.
@@ -2355,9 +2406,10 @@ export class ImuStopTrial {
         useMagneticGuidance &&
         p != null &&
         handlingMagneticSd != null &&
-        !stableRotation &&
-        handlingMagneticSd > FIELD_CUTOFF &&
-        handlingMagneticSd <= ROTATION_FIELD_CUTOFF &&
+        ((!stableRotation &&
+          handlingMagneticSd > FIELD_CUTOFF &&
+          handlingMagneticSd <= ROTATION_FIELD_CUTOFF) ||
+          (quietField && p >= 0.5 && belowDepartureWave)) &&
         baroEvidence.rangeHpa != null &&
         baroEvidence.rangeHpa < TUNNEL_PRESSURE_WAVE_HPA &&
         t - this.handlingFieldStartMs >= BRAKE_MEMORY_MS &&
@@ -2373,13 +2425,16 @@ export class ImuStopTrial {
           // A short delivered pressure history can only corroborate the
           // motion after the full ETA. Never use it to advance an early stop.
           const pressureSettled =
-            belowDepartureWave ||
+            (!quietField && belowDepartureWave) ||
             ((t - departure) / 1000 >=
               (this.guidanceLeg?.etaSeconds ?? Number.POSITIVE_INFINITY) &&
               (pressureWindow?.lastDeliveredRangeHpa(t) ??
                 Number.POSITIVE_INFINITY) <= TUNNEL_STOP_RANGE_HPA);
           tunnelStopConfirmed =
-            pressureSettled && hasTurningRebound(this.frames, seconds);
+            pressureSettled &&
+            hasProjectedRebound(this.frames, seconds, quietField);
+          if (tunnelStopConfirmed && p >= STOP_PROBABILITY)
+            tunnelStop = 'scoredRebound';
         }
       }
       if (tunnelStopConfirmed) {
@@ -2491,6 +2546,7 @@ export class ImuStopTrial {
           recoveryStopCandidate: true,
         }),
       ...(pressureConfirmed && { pressureReleaseConfirmed: true }),
+      ...(tunnelStop && { tunnelStop }),
       stopProbability: p,
       magneticSd,
       vetoEvidence: veto,

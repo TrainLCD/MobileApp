@@ -356,7 +356,9 @@ impl Guided {
         if let Some(start) = self.e.vibrating
             && t - start >= VIBRATION_MS
         {
-            if self.phase == Stop && s.check_dwell && (favors_stop || damping(s.frames, t / 1000.))
+            if self.phase == Stop
+                && s.check_dwell
+                && (favors_stop || dwell_vibration(s.frames, t / 1000.))
             {
                 self.e.vibrating = None;
                 self.e.stable_at = None;

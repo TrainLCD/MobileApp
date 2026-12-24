@@ -805,11 +805,19 @@ export const DevImuArrival = () => {
       if (ride.phase === 'running') {
         if (ride.recovery.waitForMotion(phase, observation?.guardedRestart))
           return;
-        ride.recovery.observeStop(phase, observation?.guardedRestart, timeMs);
+        ride.recovery.observeStop(
+          phase,
+          observation,
+          timeMs,
+          phase === 'stop' &&
+            store.get(activeImuDepartureAtom)?.ambiguousStopAt != null
+        );
         if (phase === 'running' && observation?.recoveryStopCandidate) {
           applyComparison(timeMs);
           return;
         }
+      } else if (ride.phase === 'stop' && phase === 'stop') {
+        ride.recovery.observeDwell(observation?.guardedRestart);
       }
       if (phase === ride.phase && phase !== 'stop') return;
       const previousPhase = ride.phase;
