@@ -6,38 +6,11 @@ import {
   print,
 } from 'graphql';
 import { GraphQLClient, type Variables } from 'graphql-request';
-import DeviceInfo from 'react-native-device-info';
-import {
-  DEV_API_URL,
-  PRODUCTION_API_URL,
-  STAGING_API_URL,
-} from 'react-native-dotenv';
-import { isDevApp } from '~/utils/isDevApp';
 import { createRouteRecommendationRequest } from './graphql/routeRecommendations';
+import { stationApiUrl } from './stationApiUrl';
 import { rememberTrackDistancesFromResponse } from './trackDistances';
 
-const assertUrl = (name: string, value?: string | null): string => {
-  if (value === undefined || value === null || value.trim() === '') {
-    throw new Error(
-      `[GraphQL Client Configuration Error] Missing or empty ${name}. Please check your .env.local file and ensure the ${name} is properly configured.`
-    );
-  }
-  return value;
-};
-
-const uri = (() => {
-  if (__DEV__ && DeviceInfo.isEmulatorSync()) {
-    return assertUrl('DEV_API_URL', DEV_API_URL);
-  }
-
-  if (isDevApp) {
-    return assertUrl('STAGING_API_URL', STAGING_API_URL);
-  }
-
-  return assertUrl('PRODUCTION_API_URL', PRODUCTION_API_URL);
-})();
-
-const graphQLClient = new GraphQLClient(uri);
+const graphQLClient = new GraphQLClient(stationApiUrl);
 const routeRecommendationRequest = createRouteRecommendationRequest(
   <T>(document: DocumentNode, variables?: object) =>
     graphQLClient.request<T>(document, variables as Variables)

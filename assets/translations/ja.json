@@ -230,6 +230,7 @@
   "license": "ライセンス",
   "ekidatajp": "駅データ.jp",
   "toei": "東京都交通局",
+  "busDataSources": "バスデータの出典とライセンス",
   "ccby": "CC BY 4.0(加工して利用)",
   "tokyoMetro": "東京地下鉄(東京メトロ)",
   "mir": "首都圏新都市鉄道(つくばエクスプレス)",

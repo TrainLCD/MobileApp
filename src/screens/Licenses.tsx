@@ -15,6 +15,7 @@ import Button from '~/components/Button';
 import FooterTabBar from '~/components/FooterTabBar';
 import { SettingsHeader } from '~/components/SettingsHeader';
 import Typography from '~/components/Typography';
+import { stationApiUrl } from '~/lib/stationApiUrl';
 import { useAppColors } from '~/providers/AppColorsProvider';
 import { resolvedAppColorsAtom } from '~/store/atoms/colorScheme';
 import { isLEDThemeAtom } from '~/store/atoms/theme';
@@ -24,6 +25,7 @@ import { isDevApp } from '~/utils/isDevApp';
 
 type LicenseId =
   | 'ekidata_jp'
+  | 'bus_data_sources'
   | 'toei'
   | 'tokyo_metro'
   | 'mir'
@@ -187,6 +189,13 @@ const Licenses: React.FC = () => {
             title: translate('ekidatajp'),
             icon: '🚃',
             href: 'https://www.ekidata.jp/',
+            devOnly: false,
+          },
+          {
+            id: 'bus_data_sources',
+            title: translate('busDataSources'),
+            icon: '🚌',
+            href: `${stationApiUrl.replace(/\/+$/, '')}/bus-licenses`,
             devOnly: false,
           },
           {
