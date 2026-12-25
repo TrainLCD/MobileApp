@@ -1,6 +1,5 @@
 import { useAtomValue } from 'jotai';
 import React, { useMemo } from 'react';
-import { StyleSheet, View } from 'react-native';
 import { parenthesisRegexp } from '~/constants';
 import { useDisplayCurrentStation } from '../hooks';
 import { APP_THEME } from '../models/Theme';
@@ -14,6 +13,7 @@ import {
 } from '../utils/busPlatform';
 import isTablet from '../utils/isTablet';
 import { isBusLine } from '../utils/line';
+import { LineBoardFrame } from './LineBoard/shared/components/FittedVerticalStationName';
 import LineBoardE231 from './LineBoardE231';
 import LineBoardEast from './LineBoardEast';
 import LineBoardJO from './LineBoardJO';
@@ -29,10 +29,6 @@ import LineBoardYamanotePad from './LineBoardYamanotePad';
 export interface Props {
   hasTerminus?: boolean;
 }
-
-const styles = StyleSheet.create({
-  flexOne: { flex: 1 },
-});
 
 const LineBoard: React.FC<Props> = ({ hasTerminus = false }: Props) => {
   const theme = useAtomValue(themeAtom);
@@ -206,7 +202,7 @@ const LineBoard: React.FC<Props> = ({ hasTerminus = false }: Props) => {
     theme,
   ]);
 
-  return <View style={styles.flexOne}>{inner}</View>;
+  return <LineBoardFrame>{inner}</LineBoardFrame>;
 };
 
 export default React.memo(LineBoard);

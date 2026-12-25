@@ -11,6 +11,7 @@ import {
   HORIZONTAL_STATION_NAME_MAX_CHARS,
   commonLineBoardStyles as styles,
 } from '../styles/commonStyles';
+import { FittedVerticalStationName } from './FittedVerticalStationName';
 
 export interface StationNameProps {
   station: Station;
@@ -86,18 +87,20 @@ export const StationName: React.FC<StationNameProps> = React.memo(
 
     return (
       <View style={styles.stationNameMapContainer}>
-        {characters.map((c, j) => (
-          <Typography
-            style={[
-              styles.stationName,
-              passed ? styles.grayColor : null,
-              charStyle,
-            ]}
-            key={`${j + 1}${c}`}
-          >
-            {c}
-          </Typography>
-        ))}
+        <FittedVerticalStationName>
+          {characters.map((c, j) => (
+            <Typography
+              style={[
+                styles.stationName,
+                passed ? styles.grayColor : null,
+                charStyle,
+              ]}
+              key={`${j + 1}${c}`}
+            >
+              {c}
+            </Typography>
+          ))}
+        </FittedVerticalStationName>
       </View>
     );
   }

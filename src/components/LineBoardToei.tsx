@@ -27,6 +27,7 @@ import {
   EmptyStationNameCell,
   LineDot,
 } from './LineBoard/shared/components';
+import { FittedVerticalStationName } from './LineBoard/shared/components/FittedVerticalStationName';
 import {
   getBoardPaddingBottom,
   StationRow,
@@ -215,7 +216,7 @@ const StationNameToeiBase: React.FC<StationNameToeiProps> = ({
 
   return (
     <View style={styles.splittedStationNameWithExtraLang}>
-      <View>
+      <FittedVerticalStationName>
         {(station.name ?? '').split('').map((c, j) => (
           <Typography
             style={[styles.stationName, passed ? styles.grayColor : null]}
@@ -224,7 +225,7 @@ const StationNameToeiBase: React.FC<StationNameToeiProps> = ({
             {c}
           </Typography>
         ))}
-      </View>
+      </FittedVerticalStationName>
       {isKoEnabled && station.nameKorean ? (
         <View style={styles.splittedStationName}>
           {station.nameKorean.split('').map((c, j) => (
