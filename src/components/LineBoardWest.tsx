@@ -27,6 +27,7 @@ import getStationNameR from '~/utils/getStationNameR';
 import getIsPass from '~/utils/isPass';
 import isTablet from '~/utils/isTablet';
 import { ChevronJRWest } from './ChevronJRWest';
+import { FittedVerticalStationName } from './LineBoard/shared/components/FittedVerticalStationName';
 import { useIncludesLongStationName } from './LineBoard/shared/hooks/useBarStyles';
 import {
   BAR_BOTTOM_WEST,
@@ -134,16 +135,20 @@ const StationName: React.FC<StationNameProps> = ({
     );
   }
   return (
-    <View>
+    <FittedVerticalStationName bottom={styles.stationNameWest.bottom}>
       {station.name?.split('').map((c, j) => (
         <Typography
-          style={[styles.stationNameWest, passed ? styles.grayColor : null]}
+          style={[
+            styles.stationNameWest,
+            { bottom: 0 },
+            passed ? styles.grayColor : null,
+          ]}
           key={`${j + 1}${c}`}
         >
           {c}
         </Typography>
       ))}
-    </View>
+    </FittedVerticalStationName>
   );
 };
 

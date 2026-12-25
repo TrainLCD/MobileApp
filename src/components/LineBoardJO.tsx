@@ -27,6 +27,7 @@ import {
   EstimatedMinutesUnitLabel,
 } from './LineBoard/shared/components';
 import { FittedEnglishStationName } from './LineBoard/shared/components/FittedEnglishStationName';
+import { FittedVerticalStationName } from './LineBoard/shared/components/FittedVerticalStationName';
 import { useIncludesLongStationName } from './LineBoard/shared/hooks/useBarStyles';
 import {
   BAR_BOTTOM_JO,
@@ -196,14 +197,16 @@ const StationName: React.FC<StationNameProps> = ({
   if (hidden) return null;
   return (
     <View style={styles.verticalStationNameJO}>
-      {station.name?.split('').map((c, j) => (
-        <Typography
-          style={[styles.stationNameJO, passed ? styles.grayColor : null]}
-          key={`${j + 1}${c}`}
-        >
-          {c}
-        </Typography>
-      ))}
+      <FittedVerticalStationName>
+        {station.name?.split('').map((c, j) => (
+          <Typography
+            style={[styles.stationNameJO, passed ? styles.grayColor : null]}
+            key={`${j + 1}${c}`}
+          >
+            {c}
+          </Typography>
+        ))}
+      </FittedVerticalStationName>
     </View>
   );
 };
