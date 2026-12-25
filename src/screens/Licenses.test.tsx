@@ -3,16 +3,14 @@ import { FlatList, Linking, Platform } from 'react-native';
 import { isClip } from 'react-native-app-clip';
 import Licenses from './Licenses';
 
-jest.mock('~/lib/stationApiUrl', () => ({
-  stationApiUrl: 'https://station.example.test/',
-}));
+const mockNavigate = jest.fn();
 
 jest.mock('~/utils/isDevApp', () => ({
   isDevApp: false,
 }));
 
 jest.mock('@react-navigation/native', () => ({
-  useNavigation: () => ({ goBack: jest.fn() }),
+  useNavigation: () => ({ goBack: jest.fn(), navigate: mockNavigate }),
 }));
 
 jest.mock('@expo/react-native-action-sheet', () => ({
@@ -84,17 +82,15 @@ describe('Licenses', () => {
   );
 
   it.each(['ios', 'android'] as const)(
-    '%s でバスデータの出典をタップすると一覧を直接開く',
+    '%s でバスデータの出典をタップするとアプリ内の一覧へ遷移する',
     (os) => {
       setPlatformOS(os);
       const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
       try {
         const screen = render(<Licenses />);
         fireEvent.press(screen.getByText('busDataSources'));
-        expect(open).toHaveBeenCalledTimes(1);
-        expect(open).toHaveBeenCalledWith(
-          'https://station.example.test/bus-licenses'
-        );
+        expect(mockNavigate).toHaveBeenCalledWith('BusDataLicenses');
+        expect(open).not.toHaveBeenCalled();
       } finally {
         open.mockRestore();
       }

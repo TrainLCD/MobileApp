@@ -757,3 +757,16 @@ export const ESTIMATE_CONNECTED_ROUTE_ARRIVAL_TIMES = gql`
     }
   }
 `;
+
+export const GET_BUS_DATA_LICENSES = gql`
+  query GetBusDataLicenses {
+    busDataLicenses {
+      id
+      name
+      operatorNames
+      sourceUrl
+      license
+      licenseUrl
+    }
+  }
+`;

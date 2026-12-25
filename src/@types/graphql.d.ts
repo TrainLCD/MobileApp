@@ -28,6 +28,16 @@ export type Scalars = {
   UInt32: { input: number; output: number };
 };
 
+export type BusDataLicense = {
+  __typename: 'BusDataLicense';
+  id: Scalars['String']['output'];
+  license: Scalars['String']['output'];
+  licenseUrl: Maybe<Scalars['String']['output']>;
+  name: Scalars['String']['output'];
+  operatorNames: Array<Scalars['String']['output']>;
+  sourceUrl: Scalars['String']['output'];
+};
+
 export type Company = {
   __typename: 'Company';
   id: Maybe<Scalars['Int']['output']>;
@@ -152,6 +162,7 @@ export enum OperationStatus {
 }
 
 export type Query = {
+  busDataLicenses: Array<BusDataLicense>;
   __typename: 'Query';
   connectedRoutes: Array<ConnectedRoute>;
   estimateArrivalTimes: EstimatedArrivalPage;
@@ -7329,4 +7340,18 @@ export type EstimateConnectedRouteArrivalTimesQuery = {
       | null
       | undefined;
   };
+};
+
+export type GetBusDataLicensesQueryVariables = Exact<{ [key: string]: never }>;
+
+export type GetBusDataLicensesQuery = {
+  busDataLicenses: Array<{
+    __typename: 'BusDataLicense';
+    id: string;
+    name: string;
+    operatorNames: Array<string>;
+    sourceUrl: string;
+    license: string;
+    licenseUrl: string | null | undefined;
+  }>;
 };
