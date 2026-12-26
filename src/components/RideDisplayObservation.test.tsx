@@ -1,6 +1,12 @@
 import { act, render } from '@testing-library/react-native';
 import { createStore, Provider } from 'jotai';
 import { createMockHeaderProps } from '~/__fixtures__/headerProps';
+import {
+  changedGuidance,
+  received,
+  trackWindow,
+  withReceipt,
+} from '~/lib/rideGuidance/timing';
 import { RunningSettingsVisibleContext } from '~/providers/RunningSettingsContext';
 import tuningState from '~/store/atoms/tuning';
 import { observeRide } from '~/utils/rideObservation';
@@ -36,12 +42,32 @@ test('records committed states during a consented ride and closes the interval u
     store.set(tuningState, (old) => ({ ...old, telemetryEnabled: true }))
   );
   ui.rerender(tree({ ...data, headerState: 'CURRENT_EN' }));
+  trackWindow(store, 'run', 1);
+  withReceipt(store, received(store, 'timer'), () =>
+    changedGuidance(store, 'ARRIVING', 2)
+  );
+  trackWindow(store, 'run', 2);
   ui.rerender(tree({ ...data, headerState: 'ARRIVING' }));
   ui.rerender(
     tree({ ...data, headerState: 'CURRENT', currentStation: next }, true)
   );
   ui.rerender(tree({ ...data, headerState: 'CURRENT', currentStation: next }));
   ui.unmount();
+  expect(
+    jest
+      .mocked(observeRide)
+      .mock.calls.filter(([, kind]) => kind === 'display')
+      .map((call) => call[3])
+  ).toMatchObject([
+    { runId: null, trigger: null, latencyMs: null },
+    {
+      runId: 'run',
+      windowIndex: 1,
+      trigger: 'timer',
+      latencyMs: expect.any(Number),
+    },
+    { runId: null, trigger: null, latencyMs: null },
+  ]);
   expect(
     jest
       .mocked(observeRide)

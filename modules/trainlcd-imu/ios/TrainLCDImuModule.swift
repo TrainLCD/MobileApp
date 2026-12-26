@@ -1,3 +1,4 @@
+import Darwin
 import ExpoModulesCore
 
 import TrainLCDImuCore
@@ -20,6 +21,16 @@ public final class TrainLCDImuModule: Module {
   public func definition() -> ModuleDefinition {
     Name("TrainLCDImu")
     Constant("available") { true }
+    // Synchronous Expo functions execute on the calling JS thread.
+    Function("cpuTimes") { () -> [Double] in
+      func millis(_ clock: clockid_t) -> Double {
+        var t = timespec()
+        guard clock_gettime(clock, &t) == 0 else { return -1 }
+        return Double(t.tv_sec) * 1000 + Double(t.tv_nsec) / 1e6
+      }
+      return [millis(CLOCK_PROCESS_CPUTIME_ID), millis(CLOCK_THREAD_CPUTIME_ID),
+              Double(pthread_mach_thread_np(pthread_self()))]
+    }
     #if DEBUG
     AsyncFunction("profile") { (input: String) -> String? in
       ImuSession().send(input)

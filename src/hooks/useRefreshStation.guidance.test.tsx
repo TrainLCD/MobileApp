@@ -6,6 +6,7 @@ import { type TrainType, TransportType } from '~/@types/graphql';
 import { FxRideTrace } from '~/components/FxRideTrace';
 import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import { configuredMode } from '~/lib/rideGuidance/session';
+import { received, withReceipt } from '~/lib/rideGuidance/timing';
 import { selectedLineAtom } from '~/store/atoms/line';
 import { locationAtom } from '~/store/atoms/location';
 import {
@@ -863,6 +864,90 @@ it.each([
     } finally {
       observe.mockRestore();
       send.mockRestore();
+      telemetry.restore();
+    }
+  }
+);
+
+it.each([TransportType.Rail, TransportType.Bus])(
+  '%s は接近後の切り替えをまたいで放送の依頼区間と到着通知を区別する',
+  async (transport) => {
+    const telemetry = jest.replaceProperty(
+      telemetryConfig,
+      'isTelemetryEnabledByBuild',
+      true
+    );
+    const observe = jest
+      .spyOn(observations, 'observeRide')
+      .mockResolvedValue(true);
+    const metrics = jest
+      .spyOn(observations, 'sendRideEvent')
+      .mockResolvedValue(true);
+    try {
+      const { store, engine, fix, tick, stop, arrivals } = setup(transport);
+      store.set(tuningState, (s) => ({ ...s, telemetryEnabled: true }));
+      store.set(speechState, (s) => ({ ...s, enabled: true }));
+      const { unmount } = renderHook(useTTS, {
+        wrapper: ({ children }) => (
+          <Provider store={store}>
+            <FxRideTrace />
+            {children}
+          </Provider>
+        ),
+      });
+      const move = async (latitude: number) => {
+        tick(1000);
+        withReceipt(store, received(store, 'gps'), () =>
+          fix(latitude, latitude === 0.04 ? 0 : 10)
+        );
+        await act(async () => {});
+      };
+      await move(0.027);
+      mockSpeechEngine.speak.mockImplementationOnce(() => {});
+      await move(0.037);
+      const callbacks = mockSpeechEngine.speak.mock.calls.at(-1)?.[1];
+      const initial = engine.mode;
+      engine.switchTo(initial === 'typescript' ? 'rust' : 'typescript');
+      if (initial === 'typescript') engine.switchTo('typescript');
+      await move(0.04);
+      act(() => {
+        callbacks?.onSpeechStarted?.();
+        callbacks?.onSettled();
+      });
+      await move(0.04);
+      expect(arrivals()).toHaveLength(1);
+      const events = observe.mock.calls;
+      const speech = events.filter(([, kind]) => kind === 'speech').at(-1)?.[3];
+      const runId = metrics.mock.calls[0][3].runId;
+      expect(speech).toMatchObject({
+        runId,
+        windowIndex: 1,
+        state: 'ARRIVING',
+        stationId: stop.id,
+        trigger: 'gps',
+        latencyMs: 1000,
+        requestedVisitOrder: 0,
+      });
+      const notifications = events
+        .filter(([, kind]) => kind === 'notification')
+        .map((call) => call[3]);
+      const windowIndex = initial === 'typescript' ? 3 : 2;
+      expect(notifications).toMatchObject([
+        { runId, windowIndex: 1, state: 'APPROACHING', trigger: 'gps' },
+        { runId, windowIndex, state: 'ARRIVED', trigger: 'gps' },
+      ]);
+      unmount();
+      expect(metrics.mock.calls.at(-1)?.[3]).toMatchObject({
+        kind: 'summary',
+        final: true,
+        runId,
+        windowIndex,
+        transport: transport === TransportType.Bus ? 'bus' : 'rail',
+      });
+    } finally {
+      mockSpeechEngine.speak.mockClear();
+      metrics.mockRestore();
+      observe.mockRestore();
       telemetry.restore();
     }
   }

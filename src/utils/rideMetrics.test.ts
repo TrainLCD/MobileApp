@@ -1,0 +1,335 @@
+import { createStore } from 'jotai';
+import { TransportType } from '~/@types/graphql';
+import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
+import {
+  interval,
+  processingTimes,
+  sample,
+} from '~/lib/rideGuidance/measurements';
+import { guidanceTools } from '~/lib/rideGuidance/profile';
+import {
+  latency,
+  outputTime,
+  received,
+  withReceipt,
+} from '~/lib/rideGuidance/timing';
+import {
+  arrivedAtom,
+  selectedDirectionAtom,
+  stationAtom,
+  stationsAtom,
+} from '~/store/atoms/station';
+import tuningState from '~/store/atoms/tuning';
+import { measureRide, recordReplay } from './rideMetrics';
+import { sendRideEvent } from './rideObservation';
+import { createStation, createStationNumber } from './test/factories';
+
+const mockSend = jest.fn();
+jest.mock('~/lib/rideGuidance/session', () => ({
+  configuredMode: 'rust',
+  openGuidanceSession: () => mockSend,
+}));
+jest.mock('~/utils/telemetryConfig', () => ({
+  isTelemetryEnabledByBuild: true,
+}));
+jest.mock('./rideObservation', () => ({ sendRideEvent: jest.fn() }));
+
+function setup() {
+  const store = createStore();
+  const station = createStation(1, {
+    line: { transportType: TransportType.Bus },
+  });
+  store.set(stationsAtom, [station]);
+  store.set(stationAtom, station);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  const consent = (telemetryEnabled: boolean) =>
+    store.set(tuningState, (s) => ({ ...s, telemetryEnabled }));
+  consent(true);
+  const engine = store.get(rideGuidanceAtom);
+  const tools = guidanceTools(engine, () => recordReplay(store));
+  const query = () =>
+    engine.query(
+      { op: 'nearestStop', point: { latitude: 1, longitude: 2 }, stops: [] },
+      () => -1
+    );
+  return { store, engine, tools, query, consent };
+}
+const sent = () =>
+  jest.mocked(sendRideEvent).mock.calls.map(([, name, timestamp, p]) => ({
+    name,
+    timestamp,
+    runId: p.runId,
+    inputSetId: p.inputSetId,
+    ...p,
+  }));
+
+beforeEach(() => jest.useFakeTimers());
+afterEach(() => {
+  jest.useRealTimers();
+  jest.restoreAllMocks();
+  jest.clearAllMocks();
+});
+
+test('same-time switches, route changes and empty windows retain separate counters', () => {
+  const { store, engine, query } = setup();
+  const finish = measureRide(store);
+  engine.switchTo('rust');
+  engine.switchTo('typescript');
+  query();
+  store.set(stationsAtom, (v) => [...v]);
+  store.set(selectedDirectionAtom, 'OUTBOUND');
+  engine.send({ op: 'restart' });
+  finish();
+  expect(sent()).toMatchObject([
+    {
+      kind: 'summary',
+      name: 'ride_guidance',
+      sequence: 1,
+      windowIndex: 1,
+      events: 0,
+      p95Ms: null,
+      final: false,
+      mode: 'rust',
+      transport: 'bus',
+    },
+    {
+      kind: 'switch',
+      sequence: 2,
+      windowIndex: 1,
+      reason: 'manual',
+      op: null,
+      fromMode: 'rust',
+      toMode: 'typescript',
+    },
+    {
+      kind: 'summary',
+      sequence: 3,
+      windowIndex: 2,
+      routeRevision: 1,
+      events: 1,
+      queries: 1,
+      p95Ms: 0,
+    },
+    {
+      kind: 'summary',
+      sequence: 4,
+      windowIndex: 3,
+      routeRevision: 2,
+      events: 1,
+      queries: 0,
+      final: true,
+    },
+  ]);
+  expect(new Set(sent().map((e) => e.timestamp)).size).toBe(1);
+  expect(new Set(sent().map((e) => e.runId)).size).toBe(1);
+  expect(JSON.stringify(sent())).not.toContain('latitude');
+});
+
+test.each(['bridge_error', 'mismatch'])(
+  'counts the input once after %s',
+  (reason) => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const { store, engine, query } = setup();
+    if (reason === 'mismatch') engine.switchTo('compare');
+    mockSend.mockImplementationOnce(() => {
+      if (reason === 'bridge_error') throw new Error('secret');
+      return 0;
+    });
+    const finish = measureRide(store);
+    // 0 is a valid but incorrect answer only for a non-empty list.
+    if (reason === 'mismatch') {
+      const point = { latitude: 1, longitude: 2 };
+      engine.query({ op: 'nearestStop', point, stops: [point] }, () => -1);
+    } else query();
+    finish();
+    expect(sent()).toMatchObject([
+      { events: 0, final: false },
+      { reason, op: 'nearestStop' },
+      { events: 1, queries: 1, mode: 'typescript', final: true },
+    ]);
+    expect(JSON.stringify(sent())).not.toContain('secret');
+  }
+);
+
+test('keeps the recording origin across route changes, pairs replays and forgets consent', () => {
+  const { store, engine, tools, query, consent } = setup();
+  engine.switchTo('typescript');
+  tools.begin();
+  const finish = measureRide(store);
+  query();
+  store.set(selectedDirectionAtom, 'OUTBOUND');
+  tools.finish();
+  finish();
+  mockSend.mockReturnValue(-1);
+  tools.profile('rust');
+  tools.profile('typescript');
+  const pair = sent().slice(-2);
+  expect(pair).toMatchObject(
+    ['rust', 'typescript'].map((mode) => ({
+      mode,
+      routeRevision: 1,
+      source: 'replay',
+      sequence: 1,
+      windowIndex: 1,
+      final: true,
+      events: 1,
+    }))
+  );
+  expect(pair[0].inputSetId).toBeTruthy();
+  expect(pair[0].inputSetId).toBe(pair[1].inputSetId);
+  expect(pair[0].runId).not.toBe(pair[1].runId);
+  consent(false);
+  consent(true);
+  tools.profile('typescript');
+  expect(sent().slice(-2)).toEqual(pair);
+  tools.clear();
+});
+
+test('the initiating transaction survives unrelated samples and a mode change', () => {
+  const { store, engine } = setup();
+  const finish = measureRide(store);
+  withReceipt(store, received(store, 'imu'), () =>
+    store.set(arrivedAtom, false)
+  );
+  jest.advanceTimersByTime(8);
+  withReceipt(store, received(store, 'gps'), () =>
+    store.set(arrivedAtom, false)
+  );
+  expect(latency(store, outputTime(store, 'display', 'NEXT'))).toMatchObject({
+    trigger: 'imu',
+    latencyMs: 8,
+  });
+  const speech = outputTime(store, 'speech', 'NEXT');
+  engine.switchTo('typescript');
+  jest.advanceTimersByTime(15);
+  expect(latency(store, speech)).toMatchObject({
+    windowIndex: 1,
+    trigger: 'imu',
+    latencyMs: 23,
+  });
+  finish();
+  expect(latency(store, speech)).toEqual({
+    windowIndex: null,
+    runId: null,
+    trigger: null,
+    latencyMs: null,
+  });
+});
+
+test('uses nearest rank and independent counter deltas, rejects changed thread and meter', () => {
+  expect(
+    processingTimes(
+      Array.from({ length: 20 }, (_, i) => 20 - i),
+      0,
+      0
+    )
+  ).toMatchObject({ totalMs: 210, p95Ms: 19 });
+  const first = {
+    ...sample(),
+    cpu: { process: 50, js: 30, thread: 9 },
+    energy: {
+      value: 0,
+      unit: 'mWh',
+      scope: 'app',
+      method: 'measured',
+    } as const,
+  };
+  const end = { ...first, cpu: { process: 150, js: 40, thread: 9 } };
+  expect(interval(first, end)).toMatchObject({
+    processCpuMs: 100,
+    jsCpuMs: 10,
+    energyValue: 0,
+    energyUnit: 'mWh',
+  });
+  expect(
+    interval(first, {
+      ...end,
+      cpu: { ...end.cpu, thread: 10 },
+      energy: { ...first.energy, unit: 'mAh' },
+    })
+  ).toMatchObject({
+    jsCpuMs: null,
+    energyValue: null,
+    energyUnit: null,
+    energyScope: null,
+    energyMethod: null,
+  });
+});
+
+test('unrelated displays, stale fixes and uncommitted route changes cannot borrow a latency', () => {
+  const { store } = setup();
+  const finish = measureRide(store);
+  withReceipt(store, received(store, 'manual'), () =>
+    store.set(stationAtom, createStation(2))
+  );
+  expect(outputTime(store, 'display', 'CURRENT', 3)).toBeUndefined();
+  expect(
+    latency(store, outputTime(store, 'speech', 'CURRENT', 2))
+  ).toMatchObject({ trigger: 'manual', windowIndex: 1 });
+  withReceipt(store, received(store, 'timer'), () =>
+    store.set(arrivedAtom, false)
+  );
+  expect(latency(store, outputTime(store, 'display', 'NEXT'))).toMatchObject({
+    trigger: 'timer',
+  });
+  store.set(selectedDirectionAtom, 'OUTBOUND');
+  expect(outputTime(store, 'speech', 'NEXT')).toBeUndefined();
+  finish();
+});
+
+test('an intermediate output cannot consume the next matching display or speech', () => {
+  const { store } = setup();
+  const first = createStation(2, {
+    stationNumbers: [createStationNumber('MO', '10')],
+  });
+  const second = createStation(3, {
+    groupId: first.groupId,
+    stationNumbers: [createStationNumber('MO', '11')],
+  });
+  store.set(stationsAtom, [first, second]);
+  const finish = measureRide(store);
+  withReceipt(store, received(store, 'gps'), () =>
+    store.set(stationAtom, first)
+  );
+  jest.advanceTimersByTime(8);
+  for (const stage of ['display', 'speech'] as const) {
+    expect(outputTime(store, stage, 'ARRIVING', first.id)).toBeUndefined();
+    expect(outputTime(store, stage, 'CURRENT', second.id)).toBeUndefined();
+    expect(
+      latency(store, outputTime(store, stage, 'CURRENT', first.id))
+    ).toMatchObject({
+      trigger: 'gps',
+      latencyMs: 8,
+      windowIndex: 1,
+    });
+    expect(outputTime(store, stage, 'CURRENT', first.id)).toBeUndefined();
+  }
+  finish();
+});
+
+test('a repeated platform cannot identify which outgoing platform to use', () => {
+  const { store } = setup();
+  const incoming = createStation(2);
+  const outgoing = createStation(3, { groupId: 2, line: { id: 2 } });
+  store.set(stationsAtom, [incoming, outgoing, createStation(4), incoming]);
+  const finish = measureRide(store);
+  withReceipt(store, received(store, 'gps'), () =>
+    store.set(stationAtom, incoming)
+  );
+  expect(outputTime(store, 'display', 'CURRENT', outgoing.id)).toBeUndefined();
+  expect(outputTime(store, 'display', 'CURRENT', incoming.id)).toBeDefined();
+  finish();
+});
+
+test('a recording finished before boarding cannot inherit another ride', () => {
+  const { store, engine, query, tools } = setup();
+  engine.switchTo('typescript');
+  tools.begin();
+  query();
+  tools.finish();
+  const finish = measureRide(store);
+  tools.profile('typescript');
+  expect(sent()).toHaveLength(0);
+  tools.clear();
+  finish();
+});

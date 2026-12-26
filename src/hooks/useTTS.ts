@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { Platform } from 'react-native';
 import { TransportType } from '~/@types/graphql';
 import { isRemoteTTSEnabled } from '~/lib/remoteConfig';
+import { latency, outputTime } from '~/lib/rideGuidance/timing';
 import { selectedLineAtom } from '~/store/atoms/line';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import { telemetryEnabledAtom } from '~/store/atoms/telemetry';
@@ -430,7 +431,10 @@ export const useTTS = (): void => {
     if (suppressed) return;
 
     const announcement: Announcement = { textJa, textEn, remoteEn, nextKey };
-    if (!isBus && !store.get(autoModeEnabledAtom)) {
+    if (
+      !store.get(autoModeEnabledAtom) &&
+      (!isBus || store.get(telemetryEnabledAtom))
+    ) {
       // Synthesis can outlive a visit or a change in consent. Keep the route
       // guard independent of telemetry and never start a trace before opt-in.
       const ride = store.get(rideKeyAtom);
@@ -439,6 +443,12 @@ export const useTTS = (): void => {
         ? rideTrace(store)
         : null;
       const requestedVisitOrder = requested?.context.visitOrder;
+      const timing = outputTime(
+        store,
+        'speech',
+        stoppingState,
+        ttsResult.stationId
+      );
       announcement.onStart = () => {
         if (
           !store.get(telemetryEnabledAtom) ||
@@ -448,6 +458,7 @@ export const useTTS = (): void => {
         )
           return;
         void observeRide(store, 'speech', Date.now(), {
+          ...latency(store, timing),
           ...(requestedVisitOrder != null && rideTrace(store) === requested
             ? { requestedVisitOrder }
             : {}),
