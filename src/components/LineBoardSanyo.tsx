@@ -405,10 +405,19 @@ const StationNameVertical: React.FC<{
         : MAX_NAME_FONT_SIZE
     )
   );
+  const lineHeight = fontSize * 1.15;
+  const naturalHeight = chars.length * lineHeight;
   return (
     <View
       style={[
         styles.nameChars,
+        // 最小フォントでも収まらない場合は、均等配置の上端を保ったまま縦に縮める。
+        areaHeight > 0 &&
+          naturalHeight > areaHeight && {
+            minHeight: naturalHeight,
+            transformOrigin: 'center top',
+            transform: [{ scaleY: areaHeight / naturalHeight }],
+          },
         chars.length === 1 && { justifyContent: 'flex-start' },
       ]}
     >
@@ -416,10 +425,7 @@ const StationNameVertical: React.FC<{
         <Typography
           // biome-ignore lint/suspicious/noArrayIndexKey: 同じ字が駅名に繰り返し現れるため位置で区別する
           key={`${ch}-${i}`}
-          style={[
-            styles.nameChar,
-            { color, fontSize, lineHeight: fontSize * 1.15 },
-          ]}
+          style={[styles.nameChar, { color, fontSize, lineHeight }]}
         >
           {ch}
         </Typography>

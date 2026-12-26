@@ -14,6 +14,7 @@ import {
   stationsAtom,
 } from '~/store/atoms/station';
 import { telemetryEnabledAtom } from '~/store/atoms/telemetry';
+import { measureRide, rideTransportAtom } from '~/utils/rideMetrics';
 import { observeRide } from '~/utils/rideObservation';
 import { describeRoute, endRideTrace, rideTrace } from '~/utils/rideTrace';
 
@@ -23,8 +24,10 @@ const eligible = atom(
     !get(autoModeEnabledAtom) &&
     !!get(selectedBoundAtom) &&
     !!get(selectedDirectionAtom) &&
+    !!get(stationAtom) &&
     get(stationsAtom).length > 0 &&
-    get(stationAtom)?.line?.transportType === TransportType.Rail
+    (get(rideTransportAtom) === TransportType.Rail ||
+      get(rideTransportAtom) === TransportType.Bus)
 );
 
 export function FxRideTrace() {
@@ -32,11 +35,20 @@ export function FxRideTrace() {
   const enabled = useAtomValue(eligible);
   const focused = useIsFocused();
   useLayoutEffect(() => {
-    const unsubscribe = store.sub(eligible, () => {
-      if (!store.get(eligible)) endRideTrace(store);
-    });
+    let finish: (() => void) | undefined;
+    const update = () => {
+      if (store.get(eligible)) finish ??= measureRide(store);
+      else {
+        finish?.();
+        finish = undefined;
+        endRideTrace(store);
+      }
+    };
+    const unsubscribe = store.sub(eligible, update);
+    update();
     return () => {
       unsubscribe();
+      finish?.();
       endRideTrace(store);
     };
   }, [store]);

@@ -30,6 +30,7 @@ import {
   subscribeImuTrialField,
 } from '~/lib/imuShadowSensor';
 import type { StopTrialObservation, StopTrialPhase } from '~/lib/imuStopTrial';
+import { onMotion } from '~/lib/rideGuidance/timing';
 import { getTrackDistance } from '~/lib/trackDistances';
 import { lastActualLabelAtom } from '~/store/atoms/actualLabel';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
@@ -713,7 +714,7 @@ export const ImuShadowPanel = () => {
           /* IMU-only fallback */
         });
       sensor.setUpdateInterval(100);
-      subscriptionRef.current = sensor.addListener((data) => {
+      const handleMotion = (data: Parameters<typeof readMotionSample>[0]) => {
         if (
           recordingRef.current !== recording ||
           AppState.currentState !== 'active'
@@ -832,7 +833,10 @@ export const ImuShadowPanel = () => {
         observeDistance(store, 'recording', estimator, sample.timeMs, value);
         recordDeparture(recording, atMs, value);
         recordCandidateChange(recording, atMs, value);
-      });
+      };
+      subscriptionRef.current = sensor.addListener(
+        onMotion(store, handleMotion)
+      );
       monitor.current = observeMotion(store, 'recording');
       setRunning(true);
       setStarting(false);

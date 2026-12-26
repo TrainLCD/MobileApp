@@ -2,6 +2,7 @@ import { useIsFocused } from '@react-navigation/native';
 import { useAtomValue, useStore } from 'jotai';
 import { useContext, useLayoutEffect, useRef } from 'react';
 import { useIsAppActive } from '~/hooks/useIsAppActive';
+import { latency, outputTime } from '~/lib/rideGuidance/timing';
 import { RunningSettingsVisibleContext } from '~/providers/RunningSettingsContext';
 import { telemetryEnabledAtom } from '~/store/atoms/telemetry';
 import { observeRide } from '~/utils/rideObservation';
@@ -62,7 +63,12 @@ function ActiveObservation({ data, layout, phase, stationId }: Props) {
     if (previous.current === key) return;
     const reason = previous.current === null ? 'initial' : 'change';
     previous.current = key;
-    observeRide(store, 'display', Date.now(), { ...snapshot, reason });
+    const timing = outputTime(store, 'display', state, station);
+    observeRide(store, 'display', Date.now(), {
+      ...snapshot,
+      reason,
+      ...latency(store, reason === 'initial' ? undefined : timing),
+    });
   }, [
     visible,
     store,

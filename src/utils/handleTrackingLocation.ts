@@ -2,6 +2,7 @@ import type * as Location from 'expo-location';
 import { Platform } from 'react-native';
 import { gpsComparison, gpsEngine } from '~/lib/gpsRust';
 import { getMaxPermitAccuracy } from '~/lib/remoteConfig';
+import { received, withReceipt } from '~/lib/rideGuidance/timing';
 import { store } from '~/store';
 import { shadowRecordingActiveAtom } from '~/store/atoms/imuShadow';
 import {
@@ -141,6 +142,7 @@ export const handleTrackingLocation = (
   location: Location.LocationObject,
   source: 'task' | 'watch' | 'foreground-heartbeat' = 'watch'
 ) => {
+  const input = received(store, 'gps');
   const maxPermitAccuracy = getMaxPermitAccuracy();
   const finish = beginLocationDelivery(location, source, maxPermitAccuracy);
   try {
@@ -154,10 +156,8 @@ export const handleTrackingLocation = (
       trackingLocation = copy;
     }
     const nowMs = Date.now();
-    const outcome = processTrackingLocation(
-      trackingLocation,
-      maxPermitAccuracy,
-      nowMs
+    const outcome = withReceipt(store, input, () =>
+      processTrackingLocation(trackingLocation, maxPermitAccuracy, nowMs)
     );
     finish(outcome ?? 'unreported');
     if (!gpsEngine)

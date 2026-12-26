@@ -42,8 +42,12 @@ if (process.env.EXPO_PUBLIC_RIDE_PROFILE === '1') {
     require('./lib/rideGuidance/engine') as typeof import('./lib/rideGuidance/engine');
   const { guidanceTools } =
     require('./lib/rideGuidance/profile') as typeof import('./lib/rideGuidance/profile');
+  const { recordReplay } =
+    require('./utils/rideMetrics') as typeof import('./utils/rideMetrics');
   Object.assign(globalThis, {
-    trainLCDRideGuidance: guidanceTools(store.get(rideGuidanceAtom)),
+    trainLCDRideGuidance: guidanceTools(store.get(rideGuidanceAtom), () =>
+      recordReplay(store)
+    ),
   });
 }
 

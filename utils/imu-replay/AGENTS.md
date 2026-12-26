@@ -1,44 +1,19 @@
-# IMU replay: agent workflow
+# 慣性計測装置（IMU）の記録の再生と評価
 
-Read the repository-level AGENTS.md first. This directory is developer tooling;
-never wire it into the shipping app or change production location behavior here.
+先にルートの `AGENTS.md` を読む。この開発専用ツールを配布版に組み込まない。ここでは本番の測位処理を変えない。
 
-## Objective and data contract
+## 目的とデータの要件
 
-Improve the estimator's ability to identify actual station stops without adding
-false arrivals or ignoring failures. Use `src/lib/imuShadow.ts` as the estimator.
-A real case must have an independently established station-to-station distance,
-true arrival and departure labels, synchronized sensor data and provenance.
-The estimator must never receive the ground-truth event times as features.
+`src/lib/imuShadow.ts` で駅の停車を見分ける精度を高める。誤到着を増やさず、失敗も除外しない。実測例には独立に確定した駅間距離、実際の発着ラベル、同期済みのセンサー記録と出所が必要である。正解時刻を推定の特徴量に使わない。
 
-Keep all segments from the same journey or shared physical train ride in the
-same split, including different devices on the same ride. Curate and freeze the
-manifest before experimentation. Keep the test split unused until the final
-candidate has been selected. Do not use the synthetic example to claim field
-accuracy. Do not infer anonymous station identities or invent labels, distances
-or ETA from the very signal being evaluated. Set ETA to null if no independent
-estimate exists. Do not upload raw recordings or local manifests to GitHub.
+同じ行程や同じ列車への乗車に属する全区間は、端末が違っても同じ区分に入れる。実験前に事例を選び、一覧（マニフェスト）を固定する。最終候補の決定までテスト用データを使わない。合成例から実環境での精度を主張しない。匿名の駅を推定で特定しない。評価対象の信号からラベル、距離、到着予定時刻を作らない。到着予定時刻に独立した推定値がなければ `null` とする。生の記録や手元の事例一覧を GitHub にアップロードしない。
 
-## Procedure
+## 評価手順
 
-1. Run the tool checks documented in `BENCHMARK.md`. Run the baseline on `train`
-   and `validation` and save the reports outside the repository. Record the
-   source revision and input fingerprints.
-2. Inspect per-case failures, invalid reasons, early/late candidate errors and
-   the difference between ETA and fused estimates. Change only the relevant
-   estimator or tests. Keep the scoring protocol and ground truth unchanged.
-3. Re-run the same training cases and compare to the baseline. Iterate using
-   the training split only; use validation to select a candidate. Never tune
-   on held-out test errors.
-4. Run the frozen test split against the original estimator and final candidate
-   once. Use `compare` on the resulting reports. Require no regression in
-   missed or false arrivals, invalid estimates, distance coverage and penalized
-   arrival error. Report distance MAE on comparable cases. If either report has
-   any input failure, fix the dataset pipeline separately; never drop failures.
-5. Run the repository-required lint, unit tests and typecheck before committing.
-   Report exact per-split case counts, failures, metrics, source hashes and
-   limitations. If the final comparison fails, do not claim improvement or
-   promote the change. Do not merge or release automatically.
+1. `BENCHMARK.md` のツール検査を実行する。変更前の推定器で学習用（`train`）と検証用（`validation`）の事例を評価し、基準となる報告書をリポジトリ外に保存する。ソースの版と入力の識別情報を記録する。
+2. 事例ごとに失敗、無効の理由、候補時刻の早着・遅着誤差、到着予定時刻と統合推定値の差を調べる。変更は関連する推定器かテストに限り、採点手順と正解データは変えない。
+3. 同じ学習用事例を再評価し、基準と比較する。調整には学習用だけを使い、候補選びには検証用を使う。テスト用の誤差で調整しない。
+4. 固定したテスト用事例で変更前と最終候補を各一度だけ評価し、`compare` で報告書を比較する。到着の見逃し、誤到着、無効な推定、距離の網羅率、罰則込みの到着時刻の誤差のいずれも悪化させない。比較可能な事例の距離の平均絶対誤差（MAE）を報告する。どちらかで一件でも入力に失敗したら、事例を除外せずデータ処理工程を別途直す。
+5. コミット前に所定の静的検査、単体テスト、型検査を実行する。区分ごとの正確な事例数、失敗、指標、ソースのハッシュ、検証の限界を報告する。最終比較に失敗したら改善を主張せず、変更も採用しない。自動でマージやリリースをしない。
 
-The benchmark is not proof of iOS/Android background operation, battery usage,
-or real-world generalization. These still require device and route testing.
+この評価だけでは iOS と Android のバックグラウンド動作、電池消費、実環境での汎用性は証明できない。実機と実際の路線で検証する。

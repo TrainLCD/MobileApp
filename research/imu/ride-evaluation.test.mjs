@@ -289,3 +289,13 @@ test('a gap splits display coverage but keeps aliases only in the same ride and 
     assert.equal(scoreRide(changed, labels)[1].rows[0].correctMs, 0);
   }
 });
+
+test('window and latency metadata preserve dwell, skipped visits and label scoring', () => {
+  const { marks, labels } = fixture();
+  const timed = marks.map((row) =>
+    row.kind === 'display'
+      ? { ...row, runId: 'live', windowIndex: row.ms < 200 ? 1 : 2, trigger: 'gps', latencyMs: 12 }
+      : row
+  );
+  assert.deepEqual(scoreRide(timed, labels), scoreRide(marks, labels));
+});

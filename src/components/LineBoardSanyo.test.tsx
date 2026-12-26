@@ -1,5 +1,5 @@
 import { act, fireEvent, render } from '@testing-library/react-native';
-import { StyleSheet } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import type { Line, Station } from '~/@types/graphql';
 import {
   getHorizontalStationNameWidth,
@@ -87,7 +87,7 @@ describe('LineBoardSanyo', () => {
   let allStations: Station[] = [];
 
   // 行の大きさが分かってから駅を描くため、レイアウトを発火させる
-  const renderBoard = (visibleStations = stations) => {
+  const renderBoard = (visibleStations = stations, height = 300) => {
     const utils = render(
       <LineBoardSanyo stations={visibleStations} hasTerminus={false} />
     );
@@ -96,7 +96,7 @@ describe('LineBoardSanyo', () => {
     )[0];
     act(() => {
       fireEvent(row, 'layout', {
-        nativeEvent: { layout: { width: 800, height: 300 } },
+        nativeEvent: { layout: { width: 800, height } },
       });
     });
     return utils;
@@ -167,6 +167,16 @@ describe('LineBoardSanyo', () => {
     const { getByText } = renderBoard();
     expect(getByText('元')).toBeTruthy();
     expect(getByText('町')).toBeTruthy();
+  });
+
+  it('最小の文字サイズでも駅名欄を超える列だけ縦方向に圧縮する', () => {
+    // バー32、乗換欄64、余白6を除いた駅名欄は30。
+    const { UNSAFE_getAllByType } = renderBoard(stations, 132);
+    const compressed = UNSAFE_getAllByType(View)
+      .map((node) => StyleSheet.flatten(node.props.style))
+      .filter((style) => style?.transformOrigin === 'center top');
+    expect(compressed).toHaveLength(1);
+    expect(compressed[0].transform).toEqual([{ scaleY: 30 / (4 * 8 * 1.15) }]);
   });
 
   it.each(['とうきょうスカイツリー', '東京ビッグサイト', 'センター'])(

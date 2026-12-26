@@ -85,6 +85,25 @@ export async function observeRide(
     ...properties,
     ...visitProperties,
   });
+  return sendRideEvent(
+    store,
+    'ride_observation',
+    timestamp,
+    payload,
+    baseUrl,
+    token
+  );
+}
+
+export async function sendRideEvent(
+  store: ReturnType<typeof createStore>,
+  eventName: 'ride_observation' | 'ride_guidance',
+  timestamp: number,
+  payload: InteractionEventProperties,
+  baseUrl = EXPERIMENTAL_TELEMETRY_ENDPOINT_URL,
+  token = EXPERIMENTAL_TELEMETRY_TOKEN
+) {
+  if (!store.get(telemetryEnabledAtom) || !baseUrl || !token) return false;
   const controller = new AbortController();
   const unsubscribe = store.sub(telemetryEnabledAtom, () => {
     if (!store.get(telemetryEnabledAtom)) controller.abort();
@@ -93,7 +112,7 @@ export async function observeRide(
     sendInteraction(
       baseUrl,
       token,
-      'ride_observation',
+      eventName,
       payload,
       controller.signal,
       timestamp
