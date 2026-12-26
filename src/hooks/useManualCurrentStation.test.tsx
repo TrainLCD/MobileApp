@@ -3,6 +3,7 @@ import { createStore, Provider } from 'jotai';
 import type React from 'react';
 import { StopCondition } from '~/@types/graphql';
 import { gqlRequest } from '~/lib/gql';
+import { latency, outputTime } from '~/lib/rideGuidance/timing';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import { selectedLineAtom } from '~/store/atoms/line';
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
@@ -16,11 +17,20 @@ import {
   stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
+import tuningState from '~/store/atoms/tuning';
+import { measureRide } from '~/utils/rideMetrics';
 import { createLine, createStation } from '~/utils/test/factories';
+import { useCurrentStation } from './useCurrentStation';
 import { useManualCurrentStation } from './useManualCurrentStation';
 import { usePresetStops } from './usePresetStops';
 
-jest.mock('~/utils/rideObservation', () => ({ observeRide: jest.fn() }));
+jest.mock('~/utils/telemetryConfig', () => ({
+  isTelemetryEnabledByBuild: true,
+}));
+jest.mock('~/utils/rideObservation', () => ({
+  observeRide: jest.fn(),
+  sendRideEvent: jest.fn(),
+}));
 jest.mock('~/lib/gql', () => ({ gqlRequest: jest.fn() }));
 const a = createStation(1);
 const b = createStation(2, { stopCondition: StopCondition.Not });
@@ -43,6 +53,52 @@ const setup = () => {
 };
 
 afterEach(() => jest.clearAllMocks());
+
+it.each(['INBOUND', 'OUTBOUND'] as const)(
+  '接続駅を手動選択すると表示と音声を進行方向の駅に対応付ける (%s)',
+  (direction) => {
+    const store = createStore();
+    const incoming = createStation(2);
+    const outgoing = createStation(3, { groupId: 2, line: { id: 2 } });
+    const later = createStation(5, { groupId: 2 });
+    const route = [a, incoming, outgoing, createStation(4), later];
+    store.set(stationsAtom, direction === 'INBOUND' ? route : route.reverse());
+    store.set(stationAtom, a);
+    store.set(selectedBoundAtom, later);
+    store.set(selectedDirectionAtom, direction);
+    store.set(selectedLineAtom, createLine(1));
+    store.set(tuningState, (s) => ({ ...s, telemetryEnabled: true }));
+    const { result, unmount } = renderHook(
+      () => ({
+        manual: useManualCurrentStation(),
+        current: useCurrentStation(),
+      }),
+      {
+        wrapper: ({ children }) => (
+          <Provider store={store}>{children}</Provider>
+        ),
+      }
+    );
+    const finish = measureRide(store);
+    act(() => result.current.manual.selectStation(incoming));
+    expect(store.get(stationAtom)?.id).toBe(incoming.id);
+    expect(result.current.current?.id).toBe(outgoing.id);
+    expect(
+      outputTime(store, 'transition', 'CURRENT', outgoing.id)
+    ).toBeUndefined();
+    expect(
+      outputTime(store, 'transition', 'CURRENT', incoming.id)
+    ).toBeDefined();
+    for (const stage of ['display', 'speech'] as const) {
+      expect(outputTime(store, stage, 'CURRENT', later.id)).toBeUndefined();
+      const timing = outputTime(store, stage, 'CURRENT', outgoing.id);
+      expect(latency(store, timing).trigger).toBe('manual');
+      expect(outputTime(store, stage, 'CURRENT', incoming.id)).toBeUndefined();
+    }
+    finish();
+    unmount();
+  }
+);
 
 it('確定済みの経路をそのまま返し、直通先・通過駅・同一groupIdの別駅を残す', () => {
   const { store, result } = setup();

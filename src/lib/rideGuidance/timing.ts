@@ -10,6 +10,7 @@ type Transition = {
   timing: Timing;
   state: HeaderStoppingState;
   stationId?: number | null;
+  outgoingId?: number | null;
 };
 
 type Tracking = {
@@ -90,12 +91,13 @@ export function decisionTime(
 export function changedGuidance(
   store: Store,
   state: HeaderStoppingState,
-  stationId?: number | null
+  stationId?: number | null,
+  outgoingId?: number | null
 ) {
   const current = tracking.get(store);
   const timing = decisionTime(store, current?.active);
   if (!current || !timing) return;
-  const transition = { timing, state, stationId };
+  const transition = { timing, state, stationId, outgoingId };
   current.transition = transition;
   current.speech = transition;
   current.display = transition;
@@ -112,12 +114,17 @@ export function outputTime(
   const current = tracking.get(store);
   const transition = current?.[stage];
   if (!current || !transition) return;
-  if (stage !== 'transition') current[stage] = undefined;
   if (
     transition.state === state &&
-    (transition.stationId == null || transition.stationId === stationId)
-  )
+    (transition.stationId == null ||
+      transition.stationId === stationId ||
+      (stage !== 'transition' &&
+        stationId != null &&
+        transition.outgoingId === stationId))
+  ) {
+    if (stage !== 'transition') current[stage] = undefined;
     return transition.timing;
+  }
 }
 
 export function resetTransition(store: Store) {

@@ -23,11 +23,14 @@ import {
   displayArrivedAtom,
   etaApproachStationAtom,
   rideKeyAtom,
+  selectedDirectionAtom,
   stationAtom,
+  stationsAtom,
 } from '~/store/atoms/station';
 import { telemetryEnabledAtom } from '~/store/atoms/telemetry';
 import { sendRideEvent } from './rideObservation';
 import { rideTrace } from './rideTrace';
+import { sameStop, uniqueVisitIndex } from './stationVisits';
 
 type Store = ReturnType<typeof createStore>;
 let serial = 0;
@@ -104,6 +107,18 @@ const approachId = atom(
     (get(etaApproachStationAtom) ?? get(confirmedApproachingStationAtom))?.id
 );
 
+// useCurrentStation can show the outgoing platform at a through-service
+// junction. Do not infer a visit from a group or a repeated platform alone.
+function outgoingPlatformId(store: Store, id: number | null | undefined) {
+  if (id == null) return;
+  const stations = store.get(stationsAtom);
+  const index = uniqueVisitIndex(stations, (station) => station.id === id);
+  if (index < 0) return;
+  const step = store.get(selectedDirectionAtom) === 'OUTBOUND' ? -1 : 1;
+  const ahead = stations[index + step];
+  if (ahead && sameStop(stations[index], ahead)) return ahead.id;
+}
+
 export function measureRide(store: Store) {
   const engine = store.get(rideGuidanceAtom);
   const runId = nextId();
@@ -173,9 +188,10 @@ export function measureRide(store: Store) {
     }
   };
   const updateOutput = () => {
-    if (store.get(displayArrivedAtom))
-      changedGuidance(store, 'CURRENT', store.get(currentId));
-    else if (store.get(displayApproachingAtom))
+    if (store.get(displayArrivedAtom)) {
+      const id = store.get(currentId);
+      changedGuidance(store, 'CURRENT', id, outgoingPlatformId(store, id));
+    } else if (store.get(displayApproachingAtom))
       changedGuidance(store, 'ARRIVING', store.get(approachId));
     else changedGuidance(store, 'NEXT');
   };

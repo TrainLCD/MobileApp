@@ -22,7 +22,7 @@ import {
 import tuningState from '~/store/atoms/tuning';
 import { measureRide, recordReplay } from './rideMetrics';
 import { sendRideEvent } from './rideObservation';
-import { createStation } from './test/factories';
+import { createStation, createStationNumber } from './test/factories';
 
 const mockSend = jest.fn();
 jest.mock('~/lib/rideGuidance/session', () => ({
@@ -274,6 +274,50 @@ test('unrelated displays, stale fixes and uncommitted route changes cannot borro
   });
   store.set(selectedDirectionAtom, 'OUTBOUND');
   expect(outputTime(store, 'speech', 'NEXT')).toBeUndefined();
+  finish();
+});
+
+test('an intermediate output cannot consume the next matching display or speech', () => {
+  const { store } = setup();
+  const first = createStation(2, {
+    stationNumbers: [createStationNumber('MO', '10')],
+  });
+  const second = createStation(3, {
+    groupId: first.groupId,
+    stationNumbers: [createStationNumber('MO', '11')],
+  });
+  store.set(stationsAtom, [first, second]);
+  const finish = measureRide(store);
+  withReceipt(store, received(store, 'gps'), () =>
+    store.set(stationAtom, first)
+  );
+  jest.advanceTimersByTime(8);
+  for (const stage of ['display', 'speech'] as const) {
+    expect(outputTime(store, stage, 'ARRIVING', first.id)).toBeUndefined();
+    expect(outputTime(store, stage, 'CURRENT', second.id)).toBeUndefined();
+    expect(
+      latency(store, outputTime(store, stage, 'CURRENT', first.id))
+    ).toMatchObject({
+      trigger: 'gps',
+      latencyMs: 8,
+      windowIndex: 1,
+    });
+    expect(outputTime(store, stage, 'CURRENT', first.id)).toBeUndefined();
+  }
+  finish();
+});
+
+test('a repeated platform cannot identify which outgoing platform to use', () => {
+  const { store } = setup();
+  const incoming = createStation(2);
+  const outgoing = createStation(3, { groupId: 2, line: { id: 2 } });
+  store.set(stationsAtom, [incoming, outgoing, createStation(4), incoming]);
+  const finish = measureRide(store);
+  withReceipt(store, received(store, 'gps'), () =>
+    store.set(stationAtom, incoming)
+  );
+  expect(outputTime(store, 'display', 'CURRENT', outgoing.id)).toBeUndefined();
+  expect(outputTime(store, 'display', 'CURRENT', incoming.id)).toBeDefined();
   finish();
 });
 
