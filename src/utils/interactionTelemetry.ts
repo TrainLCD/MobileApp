@@ -106,6 +106,12 @@ export async function sendInteraction(
         result.data.errors.map((e) => e.message).join(', ')
       );
     }
+    if (eventName === 'ride_guidance' || eventName === 'ride_observation')
+      return (
+        !result.data.errors?.length &&
+        result.data.data?.sendInteractionEvent.sessionId ===
+          payload.data.sessionId
+      );
     // サーバ側でデータとして受理されたことをもって送信成功とみなす
     return result.data.data?.sendInteractionEvent != null;
   } catch (error) {

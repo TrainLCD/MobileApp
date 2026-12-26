@@ -5,6 +5,15 @@ import { NEEDS_LOCATION_HEARTBEAT } from '~/constants/location';
 import { gpsGeometry } from '~/lib/gpsRust';
 import { observation, point, stopRef } from '~/lib/rideGuidance/engine';
 import {
+  decisionTime,
+  fixReceipt,
+  latency,
+  outputTime,
+  received,
+  type Timing,
+  withReceipt,
+} from '~/lib/rideGuidance/timing';
+import {
   lastUsableRecoveryFixAtom,
   resolveRecoveryPlatform,
 } from '~/store/atoms/gpsProgress';
@@ -130,12 +139,14 @@ export const useRefreshStation = (): void => {
     fix: typeof location;
     epoch: number;
     at: number;
+    input: ReturnType<typeof received>;
   } | null>(null);
 
   const sendApproachingNotification = useCallback(
     async (
       s: Station,
       notifyType: NotifyType,
+      timing: Timing | undefined,
       batch?: NotificationBatch,
       beforeSend?: (current: boolean) => boolean
     ) => {
@@ -148,13 +159,15 @@ export const useRefreshStation = (): void => {
       const station = `${isJapanese ? s.name : s.nameRoman}${stationNumberMaybeEmpty}`;
       const requested = () => {
         if (
-          s.line?.transportType === TransportType.Rail &&
+          (s.line?.transportType === TransportType.Rail ||
+            (s.line?.transportType ?? s.transportType) === TransportType.Bus) &&
           !store.get(autoModeEnabledAtom)
         )
           void observeRide(store, 'notification', Date.now(), {
             stationId: s.id ?? null,
             state: notifyType,
             event: 'requested',
+            ...latency(store, timing),
           });
       };
       // A queued arrival can lose its reservation during presentation of
@@ -296,6 +309,12 @@ export const useRefreshStation = (): void => {
     );
 
     if (result.reason === 'stale') return;
+    const input = clock
+      ? expiry.input
+      : last?.fix !== location
+        ? fixReceipt(store, location)
+        : undefined;
+    const timing = decisionTime(store, input);
     const isArrived = result.state.arrived;
     const approach = etaApproachStation ?? approachingStation;
     const arrivalStation = imuArrivalStation ?? nearestStation;
@@ -317,13 +336,21 @@ export const useRefreshStation = (): void => {
             }
           : undefined;
       if (notice.kind === 'approach' && approach) {
-        void sendApproachingNotification(approach, 'APPROACHING', batch).catch(
-          () => {}
-        );
+        void sendApproachingNotification(
+          approach,
+          'APPROACHING',
+          etaApproachStation
+            ? outputTime(store, 'transition', 'ARRIVING', approach.id)
+            : timing,
+          batch
+        ).catch(() => {});
       } else if (notice.kind === 'arrival' && arrivalStation) {
         void sendApproachingNotification(
           arrivalStation,
           'ARRIVED',
+          imuArrivalStation
+            ? outputTime(store, 'transition', 'CURRENT', arrivalStation.id)
+            : timing,
           batch,
           beforeSend
         ).catch(() => {});
@@ -370,7 +397,9 @@ export const useRefreshStation = (): void => {
       }
     } else gpsApproach.current = null;
     if (result.markEta && departure)
-      store.set(markImuEtaApproachAtom, departure);
+      withReceipt(store, input, () =>
+        store.set(markImuEtaApproachAtom, departure)
+      );
     const observedStation = isArrived
       ? nearestStation
       : result.reason === 'passed'
@@ -388,39 +417,43 @@ export const useRefreshStation = (): void => {
       departure &&
       location &&
       !pass &&
-      store.set(
-        applyGpsRecoveryAtom,
-        nearestStation,
-        location,
-        nextAfterNearest
+      withReceipt(store, input, () =>
+        store.set(
+          applyGpsRecoveryAtom,
+          nearestStation,
+          location,
+          nextAfterNearest
+        )
       )
     )
       return;
 
-    setStation((prev) => {
-      const confirmedStation = result.state.approach
-        ? approachingStation
-        : null;
-      const approaching = !!confirmedStation;
-      const station =
-        observedStation && prev.station?.id !== observedStation.id
-          ? observedStation
-          : prev.station;
-      if (
-        prev.approachingStation === confirmedStation &&
-        prev.approaching === approaching &&
-        prev.arrived === isArrived &&
-        prev.station === station
-      )
-        return prev;
-      return {
-        ...prev,
-        approaching,
-        approachingStation: confirmedStation,
-        arrived: isArrived,
-        station,
-      };
-    });
+    withReceipt(store, input, () =>
+      setStation((prev) => {
+        const confirmedStation = result.state.approach
+          ? approachingStation
+          : null;
+        const approaching = !!confirmedStation;
+        const station =
+          observedStation && prev.station?.id !== observedStation.id
+            ? observedStation
+            : prev.station;
+        if (
+          prev.approachingStation === confirmedStation &&
+          prev.approaching === approaching &&
+          prev.arrived === isArrived &&
+          prev.station === station
+        )
+          return prev;
+        return {
+          ...prev,
+          approaching,
+          approachingStation: confirmedStation,
+          arrived: isArrived,
+          station,
+        };
+      })
+    );
     if (
       store.get(lastGpsRecoveryAtom) &&
       location &&
@@ -440,6 +473,7 @@ export const useRefreshStation = (): void => {
     let timer: ReturnType<typeof setTimeout>;
     const check = () => {
       const at = Date.now();
+      const fired = received(store, 'timer');
       if (
         at < location.timestamp ||
         store.get(rideScopeAtom) !== scope ||
@@ -451,7 +485,7 @@ export const useRefreshStation = (): void => {
       )
         return;
       if (deadline > at) timer = setTimeout(check, deadline - at);
-      else setExpiry({ fix: location, epoch, at });
+      else setExpiry({ fix: location, epoch, at, input: fired });
     };
     check();
     return () => clearTimeout(timer);

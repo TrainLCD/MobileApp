@@ -2,7 +2,7 @@ import { createStore } from 'jotai';
 import type { TrainType } from '~/@types/graphql';
 import { trainTypeAtom } from '~/store/atoms/navigation';
 import tuningState from '~/store/atoms/tuning';
-import { observeRide } from './rideObservation';
+import { observeRide, sendRideEvent } from './rideObservation';
 
 jest.mock('~/utils/telemetryConfig', () => ({
   isTelemetryEnabledByBuild: true,
@@ -103,6 +103,54 @@ test.each([false, true])(
         );
     } finally {
       error.mockRestore();
+      fetch.mockRestore();
+      jest.useRealTimers();
+    }
+  }
+);
+
+test.each([true, false])(
+  'a mismatched guidance acknowledgement retries only with uninterrupted consent (%s)',
+  async (revoke) => {
+    jest.useFakeTimers();
+    const store = createStore();
+    const consent = (telemetryEnabled: boolean) =>
+      store.set(tuningState, (s) => ({ ...s, telemetryEnabled }));
+    const fetch = jest.spyOn(global, 'fetch').mockImplementation(
+      async () =>
+        ({
+          ok: true,
+          json: async () => ({
+            data: {
+              sendInteractionEvent: {
+                sessionId:
+                  fetch.mock.calls.length === 1 ? 'unrelated' : 'test-ride',
+              },
+            },
+          }),
+        }) as Response
+    );
+    try {
+      consent(true);
+      const result = sendRideEvent(
+        store,
+        'ride_guidance',
+        42,
+        { runId: 'a', sequence: 1 },
+        'https://example.test',
+        'test'
+      );
+      await jest.advanceTimersByTimeAsync(50);
+      if (revoke) {
+        consent(false);
+        consent(true);
+      }
+      await jest.advanceTimersByTimeAsync(1100);
+      expect(await result).toBe(!revoke);
+      expect(fetch).toHaveBeenCalledTimes(revoke ? 1 : 2);
+      if (!revoke)
+        expect(fetch.mock.calls[1][1]?.body).toBe(fetch.mock.calls[0][1]?.body);
+    } finally {
       fetch.mockRestore();
       jest.useRealTimers();
     }

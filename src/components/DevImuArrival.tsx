@@ -40,6 +40,7 @@ import type {
   StopTrialPhase,
 } from '~/lib/imuStopTrial';
 import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
+import { onMotion, received, withReceipt } from '~/lib/rideGuidance/timing';
 import { getTrackDistance } from '~/lib/trackDistances';
 import type { LineDirection } from '~/models/Bound';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
@@ -193,11 +194,15 @@ export const DevImuArrival = () => {
     }
     if (!departure?.etaDeparture || departure.etaApproaching) return;
     let timer: ReturnType<typeof setTimeout>;
-    const check = () => {
+    const check = (timerFired = false) => {
+      const input = timerFired ? received(store, 'timer') : undefined;
       const now = monotonicNow();
-      const at = checkEta(store, departure, now);
+      const at = withReceipt(store, input, () =>
+        checkEta(store, departure, now)
+      );
       etaDeadline.current = { departure, at };
-      if (at != null) timer = setTimeout(check, Math.ceil(at - now));
+      if (at != null)
+        timer = setTimeout(() => check(true), Math.ceil(at - now));
     };
     check();
     return () => clearTimeout(timer);
@@ -1089,7 +1094,7 @@ export const DevImuArrival = () => {
         recordStopScore('sensor', entry);
         nativeSensor.current.monitor?.score(entry);
       };
-      const nextSub = sensor.addListener((data) => {
+      const handleMotion = (data: Parameters<typeof readMotionSample>[0]) => {
         if (
           disposed ||
           session.current !== ride ||
@@ -1212,7 +1217,8 @@ export const DevImuArrival = () => {
             etaDeadline.current = { departure: activeDeparture, at };
           }
         }
-      });
+      };
+      const nextSub = sensor.addListener(onMotion(store, handleMotion));
       nativeSensor.current.monitor ??= observeMotion(store, 'sensor');
       nativeSensor.current.motionModule = sensor;
       nativeSensor.current.motionSub = nextSub;

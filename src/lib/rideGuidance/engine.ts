@@ -3,6 +3,7 @@ import { atom } from 'jotai';
 import type { Station } from '~/@types/graphql';
 import { memoizeWeak } from '~/utils/memoizeLastCalls';
 import { imuDifference } from '../imuParity';
+import type { EnergyMeter } from './measurements';
 import { type Answers, type Query, validAnswer } from './queries';
 import { decide, emptyHistory } from './reference';
 import { configuredMode, openGuidanceSession } from './session';
@@ -72,6 +73,13 @@ const configured = configuredMode || 'rust';
 const initialMode: Mode =
   configured === 'rust' || configured === 'compare' ? configured : 'typescript';
 
+export type ModeChange = {
+  fromMode: Mode;
+  toMode: Mode;
+  reason: 'manual' | 'bridge_error' | 'mismatch';
+  op: Action['op'] | Query['op'] | null;
+};
+
 export type Frame =
   | { kind: 'decision'; input: Input; output: Decision }
   | {
@@ -99,6 +107,12 @@ export class RideGuidance {
   private failures = 0;
   private generation = 0;
   private waiting?: QueuedNotice[];
+  // Independent of the optional in-memory recording. Never retain inputs here.
+  energyMeter?: EnergyMeter;
+  metrics?: {
+    switched(change: ModeChange): void;
+    measured(elapsed: number, notices: number | null): void;
+  };
   observer?: (frame: Frame, previous: History) => void;
 
   get mode() {
@@ -203,12 +217,22 @@ export class RideGuidance {
   }
 
   switchTo(mode: Mode) {
+    this.changeMode(mode, 'manual', null);
+  }
+
+  private changeMode(
+    mode: Mode,
+    reason: ModeChange['reason'],
+    op: ModeChange['op']
+  ) {
     if (mode !== 'typescript' && mode !== 'rust' && mode !== 'compare')
       throw new Error('Invalid guidance mode');
     if (mode === this.selected) return;
     this.native = undefined;
+    const fromMode = this.selected;
     this.selected = mode;
     this.generation++;
+    this.metrics?.switched({ fromMode, toMode: mode, reason, op });
   }
 
   private session() {
@@ -226,7 +250,10 @@ export class RideGuidance {
     input: Q,
     reference: () => Answers[Q['op']]
   ): Answers[Q['op']] {
+    const start = this.metrics && performance.now();
     const answer = this.read(input, reference);
+    if (start !== undefined)
+      this.metrics?.measured(performance.now() - start, null);
     this.observer?.(
       { kind: 'query', input, reference, output: answer },
       this.history
@@ -258,9 +285,9 @@ export class RideGuidance {
     return expected;
   }
 
-  private rollback(op: string, field?: string) {
+  private rollback(op: NonNullable<ModeChange['op']>, field?: string) {
     this.failures++;
-    this.switchTo('typescript');
+    this.changeMode('typescript', field ? 'mismatch' : 'bridge_error', op);
     // A native exception can include the serialized location input.
     console.warn('[Ride] Stopped Rust guidance', op, field ?? 'bridge');
   }
@@ -292,6 +319,7 @@ export class RideGuidance {
     }
     const input = { action, at, epoch };
     const previous = this.history;
+    const start = this.metrics && performance.now();
     let result: Decision;
     if (this.selected === 'typescript') result = decide(previous, input);
     else {
@@ -329,6 +357,8 @@ export class RideGuidance {
         }
       }
     }
+    if (start !== undefined)
+      this.metrics?.measured(performance.now() - start, result.notices.length);
     this.history = result.state;
     if (result.notices.length > 1 || (this.waiting && result.notices.length))
       this.queueNotices(result.notices, previous);

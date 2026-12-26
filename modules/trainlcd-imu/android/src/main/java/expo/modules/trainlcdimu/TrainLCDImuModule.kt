@@ -9,9 +9,15 @@ class TrainLCDImuModule : Module() {
     System.loadLibrary("trainlcd_imu")
   }
 
+  private external fun cpuMs(thread: Boolean): Double
+
   override fun definition() = ModuleDefinition {
     Name("TrainLCDImu")
     Constant("available") { true }
+    // A synchronous call samples the calling JS thread, including native work.
+    Function("cpuTimes") {
+      listOf(cpuMs(false), cpuMs(true), android.os.Process.myTid().toDouble())
+    }
     if (BuildConfig.DEBUG) {
       AsyncFunction("profile") { input: String ->
         val session = ImuSession()

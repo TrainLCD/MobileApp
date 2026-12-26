@@ -15,7 +15,7 @@ import {
 } from '~/store/atoms/station';
 import tuningState from '~/store/atoms/tuning';
 import { observeDistance, observeMotion } from '~/utils/motionObservation';
-import { observeRide } from '~/utils/rideObservation';
+import { observeRide, sendRideEvent } from '~/utils/rideObservation';
 import { describeRoute, rideTrace } from '~/utils/rideTrace';
 import { createStation } from '~/utils/test/factories';
 import { observeWaveform } from '~/utils/waveformObservation';
@@ -27,6 +27,7 @@ jest.mock('~/utils/telemetryConfig', () => ({
 jest.mock('~/utils/rideObservation', () => ({
   ...jest.requireActual('~/utils/rideObservation'),
   observeRide: jest.fn(),
+  sendRideEvent: jest.fn(),
 }));
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
 jest.mock('~/hooks/useLoopLine', () => ({
@@ -272,4 +273,39 @@ test('a retained estimator reports its first invalidation after each consent', (
     expect(sent().filter((e) => e.kind === 'distance')).toHaveLength(i);
     act(() => consent(false));
   }
+});
+
+test('bus rides end once and withdrawal discards the open window', () => {
+  const { store, consent } = setup();
+  const metrics = jest.mocked(sendRideEvent);
+  const bus = stops.map((_, i) =>
+    createStation(i + 1, { line: { transportType: TransportType.Bus } })
+  );
+  store.set(stationAtom, bus[0]);
+  store.set(stationsAtom, bus);
+  store.set(selectedBoundAtom, bus[4]);
+  consent(true);
+  const ui = render(
+    <Provider store={store}>
+      <FxRideTrace />
+    </Provider>
+  );
+  expect(sent().map((e) => e.kind)).toEqual(['route', 'visit']);
+  const first = rideTrace(store).context.rideId;
+  act(() => consent(false));
+  expect(metrics).not.toHaveBeenCalled();
+  act(() => consent(true));
+  const rideId = rideTrace(store).context.rideId;
+  expect(rideId).not.toBe(first);
+  act(() => store.set(selectedBoundAtom, null));
+  ui.unmount();
+  expect(metrics).toHaveBeenCalledTimes(1);
+  expect(metrics.mock.calls[0][3]).toMatchObject({
+    rideId,
+    transport: 'bus',
+    kind: 'summary',
+    sequence: 1,
+    windowIndex: 1,
+    final: true,
+  });
 });

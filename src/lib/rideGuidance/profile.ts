@@ -1,16 +1,35 @@
 import { imuDifference } from '../imuParity';
 import type { Frame, Mode, RideGuidance } from './engine';
+import {
+  type EnergyMeter,
+  interval,
+  processingTimes,
+  sample,
+} from './measurements';
 import { decide } from './reference';
 import { openGuidanceSession } from './session';
 import type { Decision, History } from './types';
 
+export type ReplayReport = ReturnType<typeof processingTimes> &
+  ReturnType<typeof interval> & { mode: Exclude<Mode, 'compare'> };
+type Recording = {
+  finish(): void;
+  clear(): void;
+  report(result: ReplayReport, timestamp: number): void;
+};
+
 // Only for explicit on-device measurements. Keep coordinates in memory, never
 // write them to diagnostics, logs, a file, or the network.
-export function guidanceTools(live: RideGuidance) {
+export function guidanceTools(
+  live: RideGuidance,
+  record?: () => Recording | undefined
+) {
+  let recording: Recording | undefined;
   let initial: History | undefined;
   let frames: Frame[] = [];
   const finish = () => {
     live.observer = undefined;
+    recording?.finish();
     return frames.length;
   };
   return {
@@ -19,7 +38,12 @@ export function guidanceTools(live: RideGuidance) {
       live.switchTo(mode);
       return live.status;
     },
+    setEnergyMeter(meter?: EnergyMeter) {
+      live.energyMeter = meter;
+    },
     begin() {
+      recording?.clear();
+      recording = record?.();
       initial = undefined;
       frames = [];
       live.observer = (frame, previous) => {
@@ -31,6 +55,8 @@ export function guidanceTools(live: RideGuidance) {
     },
     finish,
     clear() {
+      recording?.clear();
+      recording = undefined;
       finish();
       frames = [];
       initial = undefined;
@@ -45,7 +71,7 @@ export function guidanceTools(live: RideGuidance) {
       send?.({ kind: 'restoreGuidance', state });
       const durations: number[] = [];
       let notices = 0;
-      let totalMs = 0;
+      const started = sample(live.energyMeter);
       let queries = 0;
       for (const [index, frame] of frames.entries()) {
         const start = performance.now();
@@ -63,7 +89,6 @@ export function guidanceTools(live: RideGuidance) {
               : decide(state, frame.input);
         const elapsed = performance.now() - start;
         durations.push(elapsed);
-        totalMs += elapsed;
         const difference = imuDifference(frame.output, result);
         if (difference) {
           const op =
@@ -76,15 +101,14 @@ export function guidanceTools(live: RideGuidance) {
           notices += (result as Decision).notices.length;
         }
       }
-      durations.sort((a, b) => a - b);
-      return {
+      const end = sample(live.energyMeter);
+      const result = {
         mode,
-        events: frames.length,
-        queries,
-        notices,
-        totalMs,
-        p95Ms: durations[Math.ceil(durations.length * 0.95) - 1],
+        ...processingTimes(durations, queries, notices),
+        ...interval(started, end),
       };
+      recording?.report(result, end.timestamp);
+      return result;
     },
   };
 }
