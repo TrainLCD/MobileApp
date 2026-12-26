@@ -1,14 +1,16 @@
-import { render } from '@testing-library/react-native';
-import { FlatList, Platform } from 'react-native';
+import { fireEvent, render } from '@testing-library/react-native';
+import { FlatList, Linking, Platform } from 'react-native';
 import { isClip } from 'react-native-app-clip';
 import Licenses from './Licenses';
+
+const mockNavigate = jest.fn();
 
 jest.mock('~/utils/isDevApp', () => ({
   isDevApp: false,
 }));
 
 jest.mock('@react-navigation/native', () => ({
-  useNavigation: () => ({ goBack: jest.fn() }),
+  useNavigation: () => ({ goBack: jest.fn(), navigate: mockNavigate }),
 }));
 
 jest.mock('@expo/react-native-action-sheet', () => ({
@@ -76,6 +78,22 @@ describe('Licenses', () => {
           }),
         ])
       );
+    }
+  );
+
+  it.each(['ios', 'android'] as const)(
+    '%s でバスデータの出典をタップするとアプリ内の一覧へ遷移する',
+    (os) => {
+      setPlatformOS(os);
+      const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+      try {
+        const screen = render(<Licenses />);
+        fireEvent.press(screen.getByText('busDataSources'));
+        expect(mockNavigate).toHaveBeenCalledWith('BusDataLicenses');
+        expect(open).not.toHaveBeenCalled();
+      } finally {
+        open.mockRestore();
+      }
     }
   );
 

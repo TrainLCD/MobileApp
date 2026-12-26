@@ -6,6 +6,7 @@ import { useAtomValue } from 'jotai';
 import React, { useMemo } from 'react';
 import AndroidSettings from '~/screens/AndroidSettings';
 import BatterySettings from '~/screens/BatterySettings';
+import BusDataLicenses from '~/screens/BusDataLicenses';
 import ColorSchemeSettings from '~/screens/ColorSchemeSettings';
 import DestinationAgentScreen from '~/screens/DestinationAgent';
 import ExperimentalSettings from '~/screens/ExperimentalSettings';
@@ -218,6 +219,12 @@ const MainStack: React.FC = () => {
           options={optionsWithCustomStyle}
           name="Licenses"
           component={Licenses}
+        />
+        <Stack.Screen
+          layout={operationScreenLayout}
+          options={optionsWithCustomStyle}
+          name="BusDataLicenses"
+          component={BusDataLicenses}
         />
       </Stack.Navigator>
     </Permitted>

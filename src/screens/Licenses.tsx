@@ -22,7 +22,7 @@ import { translate } from '~/translation';
 import { getActionSheetColorOptions } from '~/utils/actionSheetColors';
 import { isDevApp } from '~/utils/isDevApp';
 
-type LicenseId =
+type ExternalLicenseId =
   | 'ekidata_jp'
   | 'toei'
   | 'tokyo_metro'
@@ -44,17 +44,23 @@ type LicenseId =
   | 'other_oss';
 
 type LicenseItem = {
-  id: LicenseId;
   title: string;
   icon: string;
-  href: string;
   devOnly: boolean;
   // iOS 本体アプリだけが使う素材 (VOICEVOX など) のクレジット。App Clip も
   // Platform.OS は 'ios' だがネイティブモジュールを持たないため対象外
   iosOnly?: boolean;
 } & (
-  | { license?: undefined; licenseUrl?: undefined }
-  | { license: string; licenseUrl: string }
+  | {
+      id: 'bus_data_sources';
+      href?: never;
+      license?: never;
+      licenseUrl?: never;
+    }
+  | ({ id: ExternalLicenseId; href: string } & (
+      | { license?: undefined; licenseUrl?: undefined }
+      | { license: string; licenseUrl: string }
+    ))
 );
 
 const styles = StyleSheet.create({
@@ -98,17 +104,25 @@ const LicenseHolder = ({
         <Typography style={{ fontSize: 21 }}>{item.icon}</Typography>
       </View>
       <View style={{ flex: 1 }}>
-        <Typography style={{ flex: 1, fontSize: 21, fontWeight: 'bold' }}>
-          {item.title}
-        </Typography>
         <Typography
           style={{
-            marginTop: 4,
-            color: colors.mutedText,
+            flex: item.href ? 1 : undefined,
+            fontSize: 21,
+            fontWeight: 'bold',
           }}
         >
-          {item.href}
+          {item.title}
         </Typography>
+        {item.href ? (
+          <Typography
+            style={{
+              marginTop: 4,
+              color: colors.mutedText,
+            }}
+          >
+            {item.href}
+          </Typography>
+        ) : null}
         {item.license ? (
           <Typography style={{ color: colors.mutedText, marginTop: 2 }}>
             {item.license}
@@ -187,6 +201,12 @@ const Licenses: React.FC = () => {
             title: translate('ekidatajp'),
             icon: '🚃',
             href: 'https://www.ekidata.jp/',
+            devOnly: false,
+          },
+          {
+            id: 'bus_data_sources',
+            title: translate('busDataSources'),
+            icon: '🚌',
             devOnly: false,
           },
           {
@@ -366,6 +386,10 @@ const Licenses: React.FC = () => {
 
   const handlePressLicenseItem = useCallback(
     (item: LicenseItem) => {
+      if (item.id === 'bus_data_sources') {
+        navigation.navigate('BusDataLicenses' as never);
+        return;
+      }
       const { license, licenseUrl } = item;
 
       if (license && licenseUrl) {
@@ -390,7 +414,7 @@ const Licenses: React.FC = () => {
         Linking.openURL(item.href);
       }
     },
-    [actionSheetColors, showActionSheetWithOptions]
+    [actionSheetColors, navigation, showActionSheetWithOptions]
   );
 
   const renderItem = useCallback(

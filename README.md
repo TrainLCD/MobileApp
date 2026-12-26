@@ -274,6 +274,10 @@ For professional support or custom development, please contact the maintainers.
 
 ## Data Sources
 
+The Licenses screen opens a searchable list of bus data sources and licenses.
+The app fetches it through StationAPI’s `busDataLicenses` GraphQL query when
+the list opens. StationAPI builds the list from the GTFS registrations.
+
 - Bus-related data provided by [Tokyo Metropolitan Bureau of Transportation (Toei)](https://www.kotsu.metro.tokyo.jp/), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 - Station data provided by [駅データ.jp](https://www.ekidata.jp/)
 

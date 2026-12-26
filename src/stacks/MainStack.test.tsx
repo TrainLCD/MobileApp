@@ -58,6 +58,10 @@ jest.mock('~/screens/ExperimentalSettings', () => ({
   __esModule: true,
   default: () => null,
 }));
+jest.mock('~/screens/BusDataLicenses', () => ({
+  __esModule: true,
+  default: () => null,
+}));
 jest.mock('~/screens/Licenses', () => ({
   __esModule: true,
   default: () => null,
@@ -138,6 +142,13 @@ describe('MainStack', () => {
         .filter((props) => props.name !== 'Main')
         .every((props) => typeof props.layout === 'function')
     ).toBe(true);
+  });
+
+  it('バスデータの出典とライセンス画面を登録する', () => {
+    renderWithStore(false);
+    expect(screenProps.some((props) => props.name === 'BusDataLicenses')).toBe(
+      true
+    );
   });
 
   it('配色設定画面を登録する', () => {
