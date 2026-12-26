@@ -1,46 +1,46 @@
-# Repository Guidelines
+# MobileApp の作業規約
 
-How automation agents work on the TrainLCD mobile app. Instruction priority: repository owners & maintainers → latest task prompt → this handbook → other documentation. Raise conflicts when you see them.
+TrainLCD のモバイルアプリを扱う自動化エージェント向けの規約である。リポジトリの所有者・メンテナの指示、最新の依頼、この規約、その他の文書の順で優先する。矛盾に気づいたら報告する。
 
-## Operating Principles
+## 作業の原則
 
-- **Never discard user work.** See [Version Control (Git)](#version-control-git).
-- **Stay inside what was approved.** Keep changes within the requested scope. A request to create a PR authorizes the necessary topic branch, local commits, publication of those commits, and PR metadata. Choose routine wording and names from the requested change. Propose unrelated changes separately.
-- **Do not invent product requirements.** Implement the requested behavior across the supported targets. Do not independently add restrictions, change defaults, exclude builds or platforms, or substitute a comparison or staged rollout for the requested behavior. If a material choice is unresolved, explain its impact and ask before implementing it. Routine implementation details remain yours to decide.
-- **Do not ask for the same approval twice.** Authorization persists across turns, retries, and tool changes. Before any confirmation required by a skill, check the conversation for existing authorization; if it covers the action, proceed. This rule overrides repeated approval gates in `.claude/skills/`, including `create-pr`. Ask only for a material scope change, a destructive action not already authorized, or genuinely unresolved intent. A PR request alone does not authorize merging or deployment.
-- **Find out why existing code is there before changing it.** For any constant, threshold, guard, or branch you change, read its comment, `git blame` it, and read the introducing commit and PR. State which past decision your change narrows, widens, or reverses. Values introduced together in one fix (a filter and its escape hatch, a cap and its fallback) move together. Derive a new value from the widest case the code path can observe, and check what feeds the condition: `stationState.station` is the last *arrived* station, so a subway branch keeps running through a through-service on another operator's line.
-- **Check that what a branch points at really exists.** Before changing a platform branch, feature gate, or guidance copy, confirm its target exists on each platform. When one side of a platform pair is removed, re-validate the side you keep. Copy that names a device setting, screen, or menu path is a factual claim about that platform.
-- **A failing existing test is evidence against your change.** Fix the change, not the test. Relax or rewrite the test only when the user has agreed to drop that guarantee. When both are worth keeping, narrow the change and add a regression test that pins the value you chose.
-- **Split shared state when you split what it describes.** When you add a second reference, cache, counter, or flag beside an existing one, decide for each piece of existing state which side owns it. Read your diff twice: once for whether it does what you intended, once for what it breaks.
-- **Fix the defects you find in your own proposal before proposing it.** If the fix needs a trade-off only the user can decide, present the options with a recommendation.
-- **Ask instead of guessing intent.** If a review comment can be read two ways and you are about to change code or text because of it, ask which reading is meant first.
-- **Prefer correctness and performance over speed.** Consider edge cases and hot paths.
+- **ユーザーの作業を破棄しない。** [Git によるバージョン管理](#git-によるバージョン管理)に従う。
+- **承認された範囲で作業する。** プルリクエストの作成依頼には、必要な作業ブランチの作成、ローカルでのコミット、その公開、プルリクエストの各項目の設定も含まれる。通常の文言や名前は依頼内容に合わせて決める。無関係な変更は別に提案する。
+- **製品要件を勝手に加えない。** 対応する全環境で依頼された挙動を実装する。独断で制限を加えたり、既定値を変えたり、特定のビルドや環境を除外したりしない。依頼された挙動を比較実験や段階的な導入に置き換えない。重要な判断が残る場合は影響を説明し、実装前に質問する。通常の実装上の細部は自分で決める。
+- **同じ承認を繰り返し求めない。** 会話が進んでも、再試行やツールの変更を経ても承認は有効とする。スキルで確認を求められたら、まず会話中の承認を確認し、対象に含まれていれば進める。`create-pr` を含む `.claude/skills/` の再承認手順よりもこの規則を優先する。確認するのは重大な範囲変更、未承認の破壊的操作、意図を確定できない場合に限る。プルリクエストの作成依頼だけでマージやデプロイまで承認されたとはみなさない。
+- **既存の実装を選んだ理由を調べてから変更する。** 変更する定数、しきい値、防御条件、分岐ごとにコメントを読み、`git blame` で導入時のコミットとプルリクエストを特定して読む。過去のどの判断を狭めるか、広げるか、覆すかを示す。一緒に導入した絞り込みと例外、上限と代替処理は対で変更する。条件に渡る値を調べ、その経路で起こり得る最大の範囲から新しい値を決める。例えば `stationState.station` は最後に到着した駅を示すため、他社線への直通後も地下鉄用の分岐を通り続ける。
+- **分岐や案内の参照先が実在するか確かめる。** 環境別の分岐、機能の有効化条件、案内文を変える前に、各環境で対象の存在を確認する。片方の環境の処理を削除するときは、残す側も再確認する。端末の設定、画面、メニューの経路を案内する場合は、その環境の事実として裏を取る。
+- **既存テストの失敗を変更の問題として扱う。** まず変更内容を修正する。保証を外すことにユーザーが同意した場合に限り、テストを緩和・変更できる。両方の保証が必要なら変更範囲を絞り、採用した値を固定する回帰テストを追加する。
+- **管理する対象を分けるときは共有状態も分ける。** 参照、キャッシュ、カウンター、フラグを追加して二つに分ける場合、既存の状態ごとにどちらが管理するかを決める。差分を二度読み、初めに意図どおり動くか、次に何を壊すかを調べる。
+- **自分の案に見つけた欠陥は提案前に直す。** ユーザーにしか決められない利害の調整が必要なら、推奨案とともに選択肢を示す。
+- **意図を推測せずに聞く。** レビューの指摘を複数の意味に解釈できる場合は、コードや文書を変える前にどの意味かを確認する。
+- **作業の速さより正確さと実行性能を優先する。** 境界条件と実行頻度の高い処理を考慮する。
 
-## Workflow
+## 作業の進め方
 
-- Validate with `npm run lint`, `npm test`, and `npm run typecheck` as needed, and summarize the results.
-- When behavior changes, update tests and docs (README, docs/, inline comments) in the same change set.
+- 必要に応じて `npm run lint`、`npm test`、`npm run typecheck` を実行し、結果を要約する。
+- 挙動を変える場合は、テストと関連文書（README、`docs/`、コード内のコメント）も一緒に更新する。
 
-### Commit and push gate
+### コミットとプッシュの前に
 
-- Before every commit or push that contains code changes, run `npm run lint` and the relevant unit tests, and confirm both succeed. Run `npm test` when you cannot narrow the scope with confidence.
-- If either fails, do not commit or push. Fix it and rerun, or report the blocker.
-- CI after a push is not a substitute for local validation.
+- コードの変更を含むコミットやプッシュの前には毎回 `npm run lint` と関連する単体テストを実行し、両方の成功を確認する。対象を確実に絞れない場合は `npm test` を実行する。
+- どちらかが失敗した場合はコミットもプッシュもしない。修正して再実行するか、作業を妨げている問題を報告する。
+- プッシュ後の CI でローカルの検証を代替しない。
 
-### Publishing gate
+### 公開前の確認
 
-docs/・README・PR のタイトルと本文・レビュー返信・issue（他リポジトリのものを含む）は、投稿した時点で取り消せない公開物になる。リポジトリは公開されていて、書いた内容は作者の設計判断として読まれる。
+`docs/` と `README` の文書、プルリクエストのタイトルと本文、レビューへの返信、他のリポジトリを含む課題は公開後に取り消せない。公開した内容は作者の設計判断として読まれる。
 
 - 書いてよいのは、リポジトリのコードと設定、実際に取得した一次情報（原文・仕様書）、メンテナの回答のいずれかに辿れる内容だけ。記憶から書いた製品仕様・ストアの審査要件・条文の要旨は、原文を当たるまで書かない。引用・日付・条文は要約でなく原文から取る。
 - 自分たちのアプリ・基盤・ポリシーについて「未確認」「〜かもしれない」と書かない。ソースで確定できることは読んで確定させ、できないことは書かずにタスクスレッドで聞く。答えを待っている間は、その答えに依存する記述を公開しない。
 - コードから言えること（「ルータに定義が無い」）と運用の結果（「リクエストが届いていない」）を混同しない。確かめた方だけを書く。
 - サーバの設置場所やネットワーク構成は、公開済みのプライバシーポリシーと同じ粒度に留める。
 - レビューボットの指摘は、コードや原文で裏を取ってから従う。違う対応を採るなら理由を返信に書く。
-- 公開済みの文に誤りを見つけたら、どの記述が・なぜ問題で・どう直すかをタスクスレッドで報告する。訂正の push・編集・投稿は、メンテナの指示を得てから行う。
+- 公開済みの文に誤りを見つけたら、どの記述が・なぜ問題で・どう直すかをタスクスレッドで報告する。訂正のプッシュ・編集・投稿は、メンテナの指示を得てから行う。
 
 ### 日本語の文体
 
-日本語で書く公開物が対象。英語の構文をそのまま移した文にしない。本文の説明文は敬体（です・ます）で統一する。Issueタイトルは下記「Required issue linkage」に従い、課題・要望を簡潔に表す。本文の敬体ルールをIssueタイトルへ機械的に適用しない。
+日本語で書く公開物が対象。英語の構文をそのまま移した文にしない。本文の説明文は敬体（です・ます）で統一する。課題のタイトルは「関連する課題の指定」に従って問題や要望を簡潔に表す。本文の敬体の規則をタイトルに機械的に適用しない。
 
 - 一文一義で切る。読点が3つを超えたら分割を検討する。
 - 無生物を主語にしない。「この変更が効く前提は確定していない」ではなく、何が起きるかを人や物事の動きで書く。
@@ -49,127 +49,129 @@ docs/・README・PR のタイトルと本文・レビュー返信・issue（他�
 - 「つまり」「ただし」「なお」を段落ごとに置かない。括弧の中で3つ以上列挙しない。
 
 ```text
-Before: つまり要求精度は失敗理由になりません（粗い値でも返る）。地下で fix 自体が
-        取れない間は "timely manner" に該当せずエラーになり、補完測位は毎回失敗して
-        10秒後にまた同じことを繰り返します。
+修正前
+つまり要求精度は失敗理由になりません（粗い値でも返る）。地下で位置情報自体が
+時間内に取れない間はエラーになり、補完測位は毎回失敗して
+10秒後にまた同じことを繰り返します。
 
-After:  精度が足りないことは失敗の理由になりません。粗い値でも返してくれます。
-        問題は fix そのものが取れないときで、地下ではこれに当たってエラーになります。
-        補完測位は10秒おきに同じことを繰り返すだけです。
+修正後
+精度が足りないことは失敗の理由になりません。粗い値でも返してくれます。
+問題は位置情報そのものが取れないときで、地下ではこれに当たってエラーになります。
+補完測位は10秒おきに同じことを繰り返すだけです。
 ```
 
-## Repository Map
+## リポジトリの構成
 
-- `src/`: Expo React Native app (`components/`, `screens/`, `hooks/`, `store/`, `stacks/`, `lib/`, `providers/`, `config/`, `constants/`, `utils/`, `translation.ts`, `lineSymbolImage.ts`).
-- `@types/`, `src/__mocks__/`, `src/__fixtures__/`: typings, mocks, fixtures.
-- `assets/`: media. `assets/gpx/` holds developer-only GPX fixtures that app code does not `require()`.
-- `docs/`: documentation, changelog, incident notes. `utils/`: developer scripts such as GraphQL codegen config. `android/`, `ios/`: native projects.
-- The Cloudflare Workers backend (TTS, session issuance, feedback triage, review notifiers, AI destination agent) lives in [TrainLCD/functions](https://github.com/TrainLCD/functions). The GraphQL API used by `src/lib/gql.ts` is [TrainLCD/StationAPI](https://github.com/TrainLCD/StationAPI); schema and resolver changes go there. [TrainLCD/BFF](https://github.com/TrainLCD/BFF) is archived; do not send anyone there.
+- `src/` に Expo と React Native のアプリを置く。主な構成は `components/`、`screens/`、`hooks/`、`store/`、`stacks/`、`lib/`、`providers/`、`config/`、`constants/`、`utils/`、`translation.ts`、`lineSymbolImage.ts`。
+- `@types/` に型定義、`src/__mocks__/` にモック、`src/__fixtures__/` にテストデータを置く。
+- 画像などの素材は `assets/` に置く。`assets/gpx/` の GPX ファイルは開発専用で、アプリから `require()` しない。
+- `docs/` に文書、変更履歴、障害記録を置く。`utils/` には GraphQL のコード生成設定などの開発用スクリプトを置く。`android/` と `ios/` に各環境のネイティブプロジェクトを置く。
+- Cloudflare Workers のバックエンドは [TrainLCD/functions](https://github.com/TrainLCD/functions) で管理する。音声合成、セッション発行、フィードバックの振り分け、レビュー通知、行き先を扱う AI エージェントが対象。`src/lib/gql.ts` から使う GraphQL API のスキーマとリゾルバーは [TrainLCD/StationAPI](https://github.com/TrainLCD/StationAPI) で変更する。[TrainLCD/BFF](https://github.com/TrainLCD/BFF) はアーカイブ済みのため案内しない。
 
-## Tooling & Commands
+## 開発環境とコマンド
 
-- Node.js 26.x (`.nvmrc`) and npm 11 or later (`engines` in `package.json`). Keep `node-version` in `.github/workflows/` on the same Node major, or `npm ci` can fail on a runner with an older npm.
-- Run `npm install` when dependencies change; do not re-lock packages unless asked.
-- `npm run start` (Expo Dev Client), `npm run android` / `npm run ios` (native builds), `npm run web`.
-- `npm run lint` (Biome), `npm run format`, `npm test` (Jest in UTC; `-- --updateSnapshot` for intentional snapshot changes), `npm run typecheck`.
-- `npm run gql:codegen` after GraphQL document or schema changes; it needs `GQL_API_URL` in `.env.local`.
-- Use `expo start --clear` only when debugging build failures, and say that you did.
+- `.nvmrc` の Node.js 26.x と `package.json` の `engines` で指定した npm 11 以上を使う。`.github/workflows/` の `node-version` も同じメジャー版にそろえる。実行環境の npm が古いと `npm ci` が失敗することがある。
+- 依存関係を変えたら `npm install` を実行する。依頼がなければロックファイルを作り直さない。
+- Expo Dev Client は `npm run start`、ネイティブビルドは `npm run android` または `npm run ios`、ウェブ版は `npm run web` で起動する。
+- Biome の検査には `npm run lint`、整形には `npm run format`、型検査には `npm run typecheck` を使う。`npm test` で Jest を UTC で実行する。意図したスナップショットの更新には `-- --updateSnapshot` を付ける。
+- GraphQL の操作定義やスキーマを変更したら `npm run gql:codegen` を実行する。`.env.local` に `GQL_API_URL` を設定しておく。
+- `expo start --clear` はビルド失敗の調査時だけ使い、実行したことを報告する。
 
-## Coding Style
+## コーディング規約
 
-- `.editorconfig`: UTF-8, two spaces, single quotes, ES5 trailing commas. Biome is authoritative; use `// biome-ignore` only with an inline reason.
-- Naming: components PascalCase, hooks `use*`, Jotai atoms in `store/atoms/*.ts`, GraphQL operations `FeatureVerbQuery`.
-- Comments explain intent or non-obvious constraints, not mechanics. Co-locate styles and constants with their consumers; share cross-cutting helpers via `src/utils/`.
-- Jotai state lives in field-level atoms (`arrivedAtom`, `headerStateAtom`, …); subscribe to those. The default-exported `stationState` / `navigationState` / `lineState` are write-compatible facades that re-render on every field change. See `docs/state-management.md`.
-- Hooks that subscribe to high-frequency atoms (`locationAtom` updates every second while riding) must not run in a screen body. Host each in its own renderless `Fx*` component (`MainScreenEffects` in `src/screens/Main.tsx`, `PermittedLayoutEffects` in `src/components/Permitted.tsx`), and gate platform- or setting-specific ones by mounting their host conditionally (`FxTTS`, `FxUpdateLiveActivities`). Subscribe to narrow derived atoms such as `pictureInPictureEnabledAtom` / `pictureInPictureActiveAtom` rather than the whole object.
-- StrictMode re-runs effects in development, so mount-time effects must be repeatable. Never call the unkeyed `showDialog` from `useEffect` or async work it starts; use `showDialogWhilePresenting` from `src/utils/dialogPresentation.ts`. Event handlers such as `onPress` may call `showDialog` directly. An effect that writes shared state in cleanup must correspond to a real lifecycle event (e.g., navigation `beforeRemove`).
+- `.editorconfig` に従う。文字コードは UTF-8、インデントは空白 2 文字、引用符は一重、末尾のカンマは ES5 に合わせる。最終的には Biome の判定を優先し、`// biome-ignore` には必ずその場で理由を添える。
+- コンポーネント名は PascalCase、フック名は `use*`、GraphQL の操作名は `FeatureVerbQuery` とする。Jotai のアトムは `store/atoms/*.ts` に置く。
+- コメントには意図や読み取りにくい制約を書く。スタイルや定数は利用箇所の近くに置き、複数の機能で使う処理は `src/utils/` で共有する。
+- Jotai の状態は `arrivedAtom` や `headerStateAtom` など、項目ごとのアトムを購読する。既定でエクスポートする `stationState`、`navigationState`、`lineState` は書き込み互換用の窓口で、どの項目が変わっても再描画される。`docs/state-management.md` を参照する。
+- 乗車中に毎秒更新する `locationAtom` など、更新頻度の高いアトムを購読するフックは画面本体で実行しない。フックごとに表示を持たない `Fx*` コンポーネントを用意する。`src/screens/Main.tsx` の `MainScreenEffects` と `src/components/Permitted.tsx` の `PermittedLayoutEffects` を参照する。環境や設定に依存する処理では `FxTTS` や `FxUpdateLiveActivities` のように条件に応じてマウントする。購読範囲は `pictureInPictureEnabledAtom` や `pictureInPictureActiveAtom` のような派生アトムで必要な項目に絞る。
+- 開発時の StrictMode では副作用を再実行するため、マウント時の処理は繰り返し実行できるようにする。`useEffect` とそこから始める非同期処理では、キーのない `showDialog` を呼ばず、`src/utils/dialogPresentation.ts` の `showDialogWhilePresenting` を使う。`onPress` などのイベントハンドラーでは `showDialog` を直接呼べる。終了処理で共有状態を書き換える場合は、画面遷移の `beforeRemove` など実際のライフサイクル上のイベントに対応させる。
 
-### Text rendering
+### テキストの表示
 
-- Use `src/components/Typography.tsx` for application text. Do not import or render React Native's `Text` directly in screens or other UI components, including aliases such as `RNText` or namespace access such as `ReactNative.Text`. This keeps font selection, theme colors, and font-scaling behavior centralized.
-- For animated text, use `src/components/AnimatedTypography.tsx` or create the animated component from `Typography`; do not use `Animated.Text` directly.
-- React Native's `Text` is allowed inside `src/components/Typography.tsx` as its underlying primitive. Any other unavoidable exception must explain in an adjacent comment why `Typography` cannot meet the requirement; styling convenience alone is not an exception.
-- Type-only imports such as `TextProps`, `TextStyle`, and `TextInstance` remain allowed. When adding or modifying text UI, follow this rule; do not copy existing direct `Text` usage.
-- `npm run lint` enforces the import restriction with Biome's `noRestrictedImports`. Use named imports from `react-native`; namespace/default imports, `require`, and dynamic imports are restricted to prevent bypassing the `Text` restriction.
-- `scripts/lint-animated-text.mjs` also runs during `npm run lint`. It rejects `Animated.Text` from React Native and Reanimated, including import aliases, literal bracket access, and variable destructuring. Use `AnimatedTypography` instead. This check excludes test harnesses (`*.test.ts(x)` / `*.test.js(x)`) and `__mocks__`; it does not support `biome-ignore` suppressions.
-- The lint exceptions are `Typography.tsx` (the underlying primitive) and `*.test.ts(x)` (test harnesses, native-node assertions, and mocks). Application UI remains subject to the rule even when tested. Other unavoidable exceptions require a narrowly scoped `biome-ignore lint/style/noRestrictedImports` with a reason; `src/index.tsx` uses one to configure native `Text` defaults globally.
+- アプリ内の文字表示には `src/components/Typography.tsx` を使い、フォント、テーマ色、文字サイズの拡大縮小を一元管理する。画面や他の表示部品で React Native の `Text` を直接読み込んだり描画したりしない。`RNText` などの別名や `ReactNative.Text` のような名前空間経由の参照も対象とする。
+- 文字をアニメーションさせる場合は `src/components/AnimatedTypography.tsx` を使うか、`Typography` からアニメーション用コンポーネントを作る。`Animated.Text` は直接使わない。
+- `src/components/Typography.tsx` 内では基礎となる React Native の `Text` を使える。他に例外が避けられない場合は、`Typography` では要件を満たせない理由を隣接するコメントに書く。スタイル指定の都合だけでは例外にしない。
+- `TextProps`、`TextStyle`、`TextInstance` など型だけの読み込みは許可する。文字表示の追加・変更時は既存の `Text` の直接利用を踏襲せず、この規則に従う。
+- `npm run lint` では Biome の `noRestrictedImports` で読み込みを検査する。`react-native` からは名前付きで読み込む。`Text` の制限を迂回できないよう、名前空間や既定の読み込み、`require`、動的な読み込みも制限する。
+- `npm run lint` では `scripts/lint-animated-text.mjs` も実行する。React Native と Reanimated の `Animated.Text` は、別名、文字列リテラルを使った角括弧での参照、変数の分割代入も禁止する。`AnimatedTypography` を使う。この検査ではテスト用コード（`*.test.ts(x)` と `*.test.js(x)`）と `__mocks__` を除外する。`biome-ignore` では抑制できない。
+- 読み込み制限の例外は基礎部品を使う `Typography.tsx` と、テスト環境やネイティブ要素の検証、モックを扱う `*.test.ts(x)`。テスト対象のアプリの画面にも規則を適用する。他に避けられない例外では、理由を添えて `biome-ignore lint/style/noRestrictedImports` の範囲を最小限にする。`src/index.tsx` ではネイティブの `Text` の既定値を全体に設定するために使っている。
 
-### Markdown (docs/, README, .claude/skills/\*\*/SKILL.md)
+### Markdown の書き方
 
-`markdownlint-cli2` 準拠（CodeRabbit も同ルールで指摘する）。
+`docs/`、README、`.claude/skills/**/SKILL.md` では `markdownlint-cli2` に従う。CodeRabbit でも同じ規則で検査する。
 
-- MD040: フェンスには言語を付ける（平文・図は `text`、シェルは `bash`、差分は `diff`、テンプレは `markdown`、データは `json` / `yaml`）。
-- MD038: インラインコードの内側の先頭・末尾に空白を入れない。
-- MD031 / MD032: フェンスとリストの前後に空行を入れる。
-- MD029: 順序リストの番号付けはファイル内で統一する。
-- MD033: HTML タグを使わない。`<details><summary>` と表セル内の `<br>` のみ可。
+- MD040 ではフェンスに言語を付ける（平文・図は `text`、シェルは `bash`、差分は `diff`、テンプレートは `markdown`、データは `json` / `yaml`）。
+- MD038 ではインラインコードの内側の先頭・末尾に空白を入れない。
+- MD031 / MD032 ではフェンスとリストの前後に空行を入れる。
+- MD029 では順序リストの番号付けはファイル内で統一する。
+- MD033 では HTML タグを使わない。`<details><summary>` と表セル内の `<br>` のみ可。
 
-## Testing
+## テスト
 
-- Global setup: `jest.setup.js`, `src/setupTests.ts`. Co-locate tests as `.test.ts(x)`. Reuse helpers in `src/utils/test/` and fixtures in `src/__fixtures__/`; extend `src/test/e2e.ts` for integration flows.
-- Mock network and backend layers with `jest.mock` and call `jest.clearAllMocks()` in `afterEach`.
-- Document skipped tests with a TODO and the reason.
+- 共通の初期設定は `jest.setup.js` と `src/setupTests.ts` で行う。テストは対象ファイルの隣に `.test.ts(x)` として置く。`src/utils/test/` の補助関数と `src/__fixtures__/` のテストデータを再利用し、結合テストでは `src/test/e2e.ts` を拡張する。
+- 通信層とバックエンドは `jest.mock` で置き換え、`afterEach` で `jest.clearAllMocks()` を呼ぶ。
+- テストを省略する場合は 理由と今後の対応を `TODO` として残す。
 
-## Version Control (Git)
+## Git によるバージョン管理
 
-- **Preserve uncommitted work.** Never run `git reset --hard`, `git clean -fd`, or a bare `git restore .` / `git checkout -- .` on your own initiative. To set work aside, use a temporary WIP commit rather than `git stash`; the stash stack is shared with every worktree.
-- **Stage deliberately.** Read `git status` and `git add <path>...`; do not use `git add -A`.
-- **Do not rewrite published history.** `git push --force` is prohibited. If a push is rejected, `git fetch` and re-examine. `--force-with-lease` only on a topic branch you own, with the user's explicit approval of that push.
-- **Recovery** uses `git reflog` plus a rescue branch (`git branch <rescue> <sha>`). It reaches committed history only. Show the user the entry you intend to move to and get approval before rewinding anything.
-- **Release tags are annotated** (`git tag -a`), matching the release workflow. See `.claude/skills/publish-release/SKILL.md`.
-- **Publish application code through a local commit and a PR.** Prefer Git push. If Git transport or authentication is unavailable but an authorized GitHub connector works, publish the exact locally committed, validated file tree through that connector to a topic branch and create the requested PR without asking again. Verify the remote tree matches the local tree. Inspect the remote ref before updating it; never overwrite concurrent changes or write application code directly to `dev`, `master`, or `canary`. Tool fallback does not bypass access controls or rejected approvals.
-- **PR-screenshot assets through the GitHub API** follow `.claude/skills/create-pr/SKILL.md`: use only the orphan branch `assets/pr-screenshots`, never include application code or merge it into `dev` or `master`, and keep published paths content-addressed and immutable. Confirm authorization before publishing assets; reuse existing authorization when it already covers the specific assets.
+- **未コミットの作業を保護する。** 独断で `git reset --hard`、`git clean -fd`、一括の `git restore .` や `git checkout -- .` を実行しない。作業の退避には作業途中の一時コミットを使う。`git stash` の退避先は全作業ツリーで共有するため使わない。
+- **対象を指定してステージする。** `git status` を確認し、`git add <パス>...` を使う。`git add -A` は使わない。
+- **公開済みの履歴を書き換えない。** `git push --force` は禁止する。プッシュを拒否されたら `git fetch` で取得し直して状況を再確認する。`--force-with-lease` は自分の作業ブランチで、そのプッシュについてユーザーが明示的に承認した場合に限る。
+- **復旧には `git reflog` と救出用ブランチ（`git branch <救出用ブランチ名> <コミットのSHA>`）を使う。** 復旧できるのはコミット済みの履歴だけである。巻き戻す前に移動先の記録をユーザーに示し、承認を得る。
+- **リリースタグは注釈付き（`git tag -a`）にする。** リリース手順に合わせる。`.claude/skills/publish-release/SKILL.md` を参照する。
+- **アプリのコードはローカルでコミットし、プルリクエストを通して公開する。** 原則として Git でプッシュする。Git の通信や認証が使えず、承認済みの GitHub コネクターが使える場合は、ローカルで検証してコミットしたファイル構成と内容をそのまま作業ブランチに公開する。再承認を求めずに依頼されたプルリクエストを作成し、リモートとローカルの内容の一致を確認する。更新前にリモートの参照を調べ、並行作業を上書きしない。`dev`、`master`、`canary` にアプリのコードを直接書き込まない。ツールの変更でアクセス制限や承認の拒否を迂回しない。
+- **GitHub API でプルリクエスト用の画像を公開するとき**は `.claude/skills/create-pr/SKILL.md` に従う。親を持たない専用ブランチ `assets/pr-screenshots` だけを使い、アプリのコードを含めず、`dev` や `master` にマージしない。公開パスは内容から決め、公開後に変更しない。公開前に対象の素材への承認を確認し、承認済みなら再度求めない。
 
-## Commit & Pull Request Protocol
+## コミットとプルリクエストの手順
 
-- git-flow: `feature/*`, `fix/*`, `release/*` from `origin/dev`; `hotfix/*` from `origin/master`. No tool-specific prefixes such as `agent/*`. Branch with `git switch -c <name> origin/<base>`.
-- Commit messages are single Japanese sentences (e.g., `テレメトリー送信機をリファクタリングしてnull状態を回避`); prefix production hot fixes with `Hotfix:`. Keep commits logically scoped.
-- PRs follow `.github/pull_request_template.md` without adding or removing sections, open as ready for review (Draft only on request), and are assigned to `@TinyKitten`.
-- PR bodies include purpose and key changes, regression risk and mitigation, commands run locally, linked issues, and visual evidence for UI changes. Label each image with its source: a device name (e.g., Pixel 8), React Native Web, or an explicit note that it is a mockup and not a rendering of the implementation. With no image, state why.
-- Mockups of existing UI are read as the spec. For anything that varies by line, theme, or train type (numbering shape, palette, train-type badge, pass/stop treatment), trace what decides it and use the value for the depicted case. Numbering shape comes from the API's `lineSymbolShape`; `src/__fixtures__/station.ts` lists the pairs (JR East `JA` / `JB` / `JC` / `JO` / `JS` / `JY` are `SQUARE`; Tokyo Metro and Toei are `ROUND`). If you cannot confirm a value, depict a case without that element.
-- Canary promotion PRs may be merged once required CI passes and the PR is mergeable.
-- If CI fails, pause reviews until you add root-cause notes and reproduction steps, or open an issue for infrastructure problems.
-- **Keep PR metadata in sync with the branch state.** After pushing to an open PR, refresh the body (`変更の種類`, `変更内容`, test results) while preserving human-written prose unless the change invalidates it. If the title no longer covers the scope, propose a new one and apply it with `gh pr edit --title` after approval.
+- git-flow に従い、`feature/*`、`fix/*`、`release/*` は `origin/dev` から、`hotfix/*` は `origin/master` から作る。`agent/*` などツール固有の接頭辞は使わない。作成には `git switch -c <ブランチ名> origin/<ベースブランチ名>` を使う。
+- コミットは意味のまとまりごとに分け、メッセージは日本語の一文にする。例は `テレメトリー送信機をリファクタリングしてnull状態を回避`。本番の緊急修正には `Hotfix:` を付ける。
+- `.github/pull_request_template.md` の節を増減せず、レビュー可能な状態でプルリクエストを提出し、`@TinyKitten` に割り当てる。下書きにするのは依頼がある場合に限る。
+- プルリクエストの本文には目的、主な変更、回帰のリスクと対策、ローカルで実行したコマンド、関連する課題を記載する。画面を変更したら画像を添える。各画像に端末名（例は Pixel 8）や React Native Web などの出所を明記する。モックアップには実装の表示を撮影したものではないと明記する。画像を添えない場合は理由を書く。
+- 既存の画面のモックアップは仕様として読まれる。路線、テーマ、種別によって変わる駅番号の形、配色、種別表示、通過・停車の表現は決定箇所を追い、描く事例の値を使う。駅番号の形は API の `lineSymbolShape` で決まる。`src/__fixtures__/station.ts` に対応例があり、JR 東日本の `JA`、`JB`、`JC`、`JO`、`JS`、`JY` は `SQUARE`、東京メトロと都営は `ROUND`。値を確認できない場合はその要素がない事例を描く。
+- カナリア昇格のプルリクエストは必須の CI に合格し、マージ可能になった時点でマージできる。
+- CI に失敗したらレビューを中断し、根本原因と再現手順を追記するか、基盤の問題であれば課題を起票してから再開する。
+- **プルリクエストの記載をブランチの状態に合わせる。** 提出中のプルリクエストにプッシュしたら `変更の種類`、`変更内容`、テスト結果を更新する。人が書いた文章は変更により事実と合わなくなった箇所だけ直す。タイトルが範囲を表さなくなった場合は新しい案を提示し、承認後に `gh pr edit --title` で変更する。
 
-### Required issue linkage
+### 関連する課題の指定
 
-- Every PR must reference at least one issue for the same work in its `関連Issue` section. This applies to documentation, dependency updates, and release/canary PRs as well as code and data changes.
-- Before creating a PR, search existing issues by the problem, requested behavior, and affected component. Read candidate issues and reuse an issue for the same work, including one in another repository; do not create a duplicate merely to obtain an issue number.
-- If no issue covers the work, create one before opening the PR. Describe the problem or purpose, scope, and acceptance criteria, and assign it to `@TinyKitten`.
-- **Distinguish issue titles from PR titles.** An issue title states the problem, desired outcome, or investigation topic; a PR title describes the proposed change. Do not copy a PR's change declaration into an issue title or apply body-prose politeness rules to it. For Japanese issue titles, use concise wording such as `方面表示が欠落する` (problem), `バス路線一覧の方面表示の復元` (request), or `路線と運行系統の対応関係の調査` (investigation), rather than `方面表示を復元します`. That change declaration is suitable for the PR title. Judge the title by its meaning, not a mechanical suffix ban, and preserve an explicitly supplied user title. This applies to every issue-creation path, including PR, release/canary, and sync workflows.
-- Use `Closes #123` when the PR completes the issue, or `Refs #123` for partial work or a reference that must stay open. For cross-repository issues, use `Closes TrainLCD/Repository#123` or `Refs TrainLCD/Repository#123`. Check the issue's remaining scope before choosing a closing keyword.
-- Do not leave the section empty, retain only its template comment, or write "none" because the request came from chat. Verify the referenced issue exists and matches the PR before publishing or updating the PR.
-- This requirement takes precedence over any optional `related_issue` input or empty-issue fallback in PR creation instructions. Release/canary PRs may reuse the issues covered by their changes; do not close unfinished issues just to satisfy this rule.
+- すべてのプルリクエストで、同じ作業を扱う課題を `関連Issue` 欄に少なくとも 1 件記載する。文書、依存関係の更新、リリース、カナリアのプルリクエストも対象とする。
+- プルリクエストの作成前に、問題、求める挙動、対象の機能を手がかりに既存の課題を検索し、候補の本文を読む。他リポジトリも含め、同じ作業を扱う課題があれば再利用する。番号を得るためだけに重複して起票しない。
+- 該当する課題がなければ、プルリクエストの作成前に起票する。問題または目的、対応範囲、完了条件を記載し、`@TinyKitten` に割り当てる。
+- **課題とプルリクエストでタイトルを書き分ける。** 課題では問題、望む結果、調査対象を簡潔に表す。例は `方面表示が欠落する`、`バス路線一覧の方面表示の復元`、`路線と運行系統の対応関係の調査`。プルリクエストでは `方面表示を復元します` のように変更内容を示す。プルリクエストのタイトルを課題に流用せず、本文の敬体の規則をタイトルに機械的に適用しない。語尾だけで判断せず、明示されたタイトルは維持する。プルリクエストの作成、リリース、同期を含むすべての起票経路で守る。
+- プルリクエストで完了する場合は `Closes #123`、部分対応や開いたままにする参照には `Refs #123` を使う。他リポジトリなら `Closes TrainLCD/Repository#123` または `Refs TrainLCD/Repository#123` とする。閉じる指定をする前に残作業を確認する。
+- 公開・更新前に、参照する課題の実在とプルリクエストとの対応を確認する。空欄やテンプレートのコメントだけで残さない。チャットでの依頼を理由に「なし」と書かない。
+- プルリクエストの作成手順で `related_issue` が任意でも、空欄を許す手順があっても、この規則を優先する。リリースやカナリアでは変更に含まれる課題を再利用できる。要件を満たすために未完了の課題を閉じない。
 
-## Security & Incidents
+## セキュリティと障害対応
 
-- Secrets and endpoints go in `.env.local` (template: `.env.example`); code reads API URLs from environment variables (`src/lib/gql.ts`). Never commit credentials, tokens, or endpoint URLs, including in docs. Protect Expo credentials with 2FA.
-- After dependency upgrades or Expo SDK migrations, run `expo-doctor`, `npm run lint`, `npm test`, `npm run typecheck`, and record the results in `docs/changelog.md`.
-- Open an issue with reproduction steps for regressions or flaky tests. After incidents or hot fixes, append learnings to `docs/changelog.md`.
+- 秘密情報と接続先は `.env.example` をひな形にして `.env.local` に置く。API の URL は `src/lib/gql.ts` のように環境変数から読む。文書を含め、認証情報、トークン、接続先 URL をコミットしない。Expo の認証情報は二要素認証で保護する。
+- 依存関係の更新や Expo SDK の移行後は `expo-doctor`、`npm run lint`、`npm test`、`npm run typecheck` を実行し、`docs/changelog.md` に結果を記録する。
+- 回帰や結果が安定しないテストを見つけたら再現手順を添えて課題を起票する。障害や緊急修正の後は `docs/changelog.md` に教訓を追記する。
 
-## Investigate Before Design, Issue Creation, and Implementation
+## 設計・課題の起票・実装に先立つ調査
 
-- **Complete the investigation before drafting a design, drafting or revising an issue, or editing application code.** Apply the same standard at every stage. Read the relevant specifications, implementation, tests, and the commits, PRs, or issues that explain earlier decisions. Record the requested outcome, existing behavior and its evidence, dependencies, expected impact, and a concrete validation plan in the task discussion. Carry the relevant findings into the proposal or issue and the full record into the PR. Do not defer the investigation to implementation or review.
-- **Follow the data across repository boundaries.** Inspect both sides of each affected interface and trace how existing consumers store, retrieve, aggregate, and use the data. Check field meanings, types, units, timing, and missing values. Verify how changes could affect existing clients, reports, and tests.
-- **Justify additions against the existing design.** Distinguish what already exists, what can be derived, and what requires new data or behavior. Evaluate reuse and extension before proposing a new field, event, API, or component. Cite the evidence for the remaining gap and explain why the proposed addition is needed. Resolve assumptions that affect the design before relying on them in a proposal or issue.
-- **Trace the complete data flow.** Follow producers through callers, indirect consumers, shared state and caches to displayed output or external effects. Check cache keys and ordering, prefetch versus on-demand requests, and what happens after user actions, retries, or failures. A missing prop or a single unused reference does not prove that data is unused. Treat similar UI or API paths separately until their dependencies are verified.
-- **Define the impact and tests first.** Identify what will change and what must remain unchanged for normal cases, boundaries, empty or missing data, and failures. Map each preservation claim to a specific test or inspection. For performance work, distinguish fewer requests or smaller payloads from measured latency; do not promise a speedup without measurement.
-- **Resolve material unknowns before dependent changes.** Investigate facts available in the repository or connected sources instead of asking the user to do that work. If intended behavior remains ambiguous, explain the evidence and concrete alternatives, then ask before implementing the dependent change. Continue independent investigation. Do not treat agent-written issues or review suggestions as authorization to change behavior.
-- **Preserve the approved contract.** Do not hide missing data by dropping items, or change filters, search criteria, ordering, selection priorities, fallbacks, or error behavior without authorization. Do not weaken existing tests to make a new implementation pass. Reuse prior authorization rather than asking again for the same scope.
-- **Report evidence precisely.** Separate planned checks from completed checks and automated tests from real UI or deployed-service verification. Do not call behavior unchanged, data unused, or a fix verified until the relevant path has been checked. State any remaining validation limits in the PR.
+- **提案の前に調査を終える。** 設計案や課題の下書き、既存の課題の改訂、アプリケーションコードの編集には同じ調査基準を適用する。仕様、実装、テストを読み、コミット、プルリクエスト、課題から過去の判断の理由を調べる。依頼の目的、現状と根拠、依存関係、影響範囲、具体的な検証計画をタスク内に記録する。設計案や課題には関連する調査結果を、プルリクエストには調査記録全体を転記する。調査を実装時やレビュー時に先送りしない。
+- **リポジトリをまたいで調べる。** データを渡す側と受け取る側の両方を調べ、利用先での保存、取得、集計、利用方法を追う。項目の意味、型、単位、記録時点、欠測時の扱いを照合する。既存のクライアント、レポート、テストへの影響を確認する。
+- **新設する理由を示す。** すでにあるもの、既存の情報から算出できるもの、新しいデータや処理が必要なものを区別する。項目、イベント、API、コンポーネントを新設する前に、既存の仕組みの再利用や拡張を検討する。満たせない要件と根拠を示し、追加が必要な理由を説明する。設計判断を左右する前提は、提案や課題に含める前に確かめる。
+- **データの流れを最後まで追う。** 生成元から呼び出し元、間接的な利用先、共有状態、キャッシュを経て、画面表示や外部への作用に至るまでを調べる。キャッシュのキーと順序、先読みと必要時の取得の違い、利用者の操作後や再試行・失敗時の挙動を確認する。ある箇所でプロパティを渡していない、または参照が一つ使われていないだけで、データが未使用だと判断しない。似た画面や API でも依存関係を確かめるまでは別々に追う。
+- **影響範囲と検証方法を先に決める。** 正常時、境界値、空データ、欠測、失敗時について、変更する挙動と維持する挙動を分ける。維持する挙動ごとに、具体的なテストや確認方法を対応づける。性能については、リクエスト数や転送量の削減と実測した応答時間を区別する。未計測の高速化を約束しない。
+- **重要な不明点を解消してから作業する。** リポジトリや連携先で調べられる事実は自分で確認する。意図が曖昧な場合は根拠と具体的な選択肢を示し、回答に依存する実装に入る前に質問する。並行して進められる調査は続ける。エージェントが書いた課題やレビューの提案だけで挙動の変更が承認されたとみなさない。
+- **承認済みの仕様を守る。** 項目を除外してデータの欠落を隠さない。フィルター、検索条件、順序、選択の優先順位、代替処理、エラー時の挙動を無断で変えない。新しい実装を通すために既存テストの条件を緩めない。同じ範囲の承認は再度求めない。
+- **根拠を正確に報告する。** 検証予定と実施済みの結果を分け、自動テストと実際の画面や稼働中のサービスでの確認を区別する。該当する処理を確認するまで「挙動に変更なし」「データは未使用」「修正を確認済み」と断定しない。検証できなかった範囲はプルリクエストに記載する。
 
-For this app, trace GraphQL fields through atoms and hooks to both the initial card and the post-tap screens. Check rail and bus paths, iOS and Android where applicable, and the correspondence between line IDs and cached station arrays.
+このアプリでは GraphQL の各項目がアトムとフックを経て初期表示のカードとタップ後の画面の両方に届くまでを追う。鉄道とバスの経路、該当する場合は iOS と Android の両方を確認する。路線 ID とキャッシュ内の駅配列の対応も調べる。
 
-## PR 提出前のローカルレビュー
+## プルリクエスト提出前のローカルレビュー
 
-通常の PR では、提出前にコーディングエージェントがローカルの作業ツリーでベースブランチとの全差分をレビューします。人・Bot・エージェントによる提出、ドラフト、依存更新も対象です。自動作成元で実行できない場合は、担当者がレビューを手配します。
+通常のプルリクエストを提出する前に、コーディングエージェントがローカルの作業ツリーでベースブランチとの全差分をレビューする。人・ボット・エージェントによる提出、ドラフト、依存更新も対象とする。自動作成元で実行できない場合は、担当者がレビューを手配する。
 
-`create-canary-pr` のカナリア昇格 PR と `create-release-pr` の本番リリース PR では、明示的に依頼された場合のみローカルレビューを実施します。省略する場合は、PR 本文のレビュー記録も不要です。
+カナリア昇格（`create-canary-pr`）と本番リリース（`create-release-pr`）のプルリクエストでは、明示的に依頼された場合のみローカルレビューを実施する。省略する場合は、本文にもレビュー記録を残す必要はない。
 
-レビューを実施する場合は、要修正の指摘を解消し、最終差分を再レビューしてから提出します。新しいコミットを push した場合やベースブランチを変更した場合は再レビューし、本文の記録を更新します。テストや GitHub 上のレビューは別途、既存の要件に従います。
+レビューを実施する場合は、要修正の指摘を解消し、最終差分を再レビューしてから提出する。新しいコミットをプッシュした場合やベースブランチを変更した場合は再レビューし、本文の記録を更新する。テストや GitHub 上のレビューは別途、既存の要件に従う。
 
-PR 本文には確認内容と指摘への対応を記載し、次の形式の行を1つ添えます。SHA には `git rev-parse HEAD` の完全な値を使います。
+プルリクエストの本文には確認内容と指摘への対応を記載し、次の形式の行を一つ添える。SHA には `git rev-parse HEAD` の完全な値を使う。山括弧を含めて各項目を実際の値に置き換える。
 
 ```text
-Local-Agent-Review: PASS <head SHA> <base branch> by <agent name>
+Local-Agent-Review: PASS <対象コミットのSHA> <ベースブランチ名> by <エージェント名>
 ```
