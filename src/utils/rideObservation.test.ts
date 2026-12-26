@@ -109,32 +109,45 @@ test.each([false, true])(
   }
 );
 
-test.each([true, false])(
-  'a mismatched guidance acknowledgement retries only with uninterrupted consent (%s)',
-  async (revoke) => {
+test.each([
+  ['ride_guidance', 'session mismatch', true],
+  ['ride_guidance', 'session mismatch', false],
+  ['ride_guidance', 'storage error', true],
+  ['ride_guidance', 'storage error', false],
+  ['ride_observation', 'storage error', true],
+  ['ride_observation', 'storage error', false],
+] as const)(
+  '%s retries %s only with uninterrupted consent (revoke: %s)',
+  async (eventName, failure, revoke) => {
     jest.useFakeTimers();
     const store = createStore();
     const consent = (telemetryEnabled: boolean) =>
       store.set(tuningState, (s) => ({ ...s, telemetryEnabled }));
-    const fetch = jest.spyOn(global, 'fetch').mockImplementation(
-      async () =>
-        ({
-          ok: true,
-          json: async () => ({
-            data: {
-              sendInteractionEvent: {
-                sessionId:
-                  fetch.mock.calls.length === 1 ? 'unrelated' : 'test-ride',
-              },
-            },
-          }),
-        }) as Response
-    );
+    const warning = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetch = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () =>
+          failure === 'storage error'
+            ? {
+                data: null,
+                errors: [{ message: 'failed to persist ride event' }],
+              }
+            : { data: { sendInteractionEvent: { sessionId: 'unrelated' } } },
+      } as Response)
+      .mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          data: { sendInteractionEvent: { sessionId: 'test-ride' } },
+        }),
+      } as Response);
     try {
       consent(true);
       const result = sendRideEvent(
         store,
-        'ride_guidance',
+        eventName,
         42,
         { runId: 'a', sequence: 1 },
         'https://example.test',
@@ -151,6 +164,7 @@ test.each([true, false])(
       if (!revoke)
         expect(fetch.mock.calls[1][1]?.body).toBe(fetch.mock.calls[0][1]?.body);
     } finally {
+      warning.mockRestore();
       fetch.mockRestore();
       jest.useRealTimers();
     }
