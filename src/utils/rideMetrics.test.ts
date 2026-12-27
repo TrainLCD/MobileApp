@@ -7,6 +7,7 @@ import {
   sample,
 } from '~/lib/rideGuidance/measurements';
 import { guidanceTools } from '~/lib/rideGuidance/profile';
+import { decide } from '~/lib/rideGuidance/reference';
 import {
   latency,
   outputTime,
@@ -122,6 +123,7 @@ test('same-time switches, route changes and empty windows retain separate counte
   ]);
   expect(new Set(sent().map((e) => e.timestamp)).size).toBe(1);
   expect(new Set(sent().map((e) => e.runId)).size).toBe(1);
+  expect(sent()[1]).not.toHaveProperty('mismatchField');
   expect(JSON.stringify(sent())).not.toContain('latitude');
 });
 
@@ -147,7 +149,99 @@ test.each(['bridge_error', 'mismatch'])(
       { reason, op: 'nearestStop' },
       { events: 1, queries: 1, mode: 'typescript', final: true },
     ]);
+    if (reason === 'mismatch')
+      expect(sent()[1]).toHaveProperty('mismatchField', 'result');
+    else expect(sent()[1]).not.toHaveProperty('mismatchField');
     expect(JSON.stringify(sent())).not.toContain('secret');
+  }
+);
+
+test('compare counts only matches before rollback and reports a nested decision path', () => {
+  jest.spyOn(console, 'warn').mockImplementation(() => {});
+  const { store, engine, query } = setup();
+  engine.switchTo('compare');
+  mockSend.mockReturnValueOnce(-1);
+  query();
+  const before = engine.status;
+  const finish = measureRide(store);
+  mockSend.mockReturnValueOnce(-1);
+  query();
+  mockSend.mockImplementationOnce(({ previous, ...input }) =>
+    decide(previous, input)
+  );
+  engine.send({ op: 'restart' });
+  mockSend.mockImplementationOnce(({ previous, ...input }) => {
+    const result = decide(previous, input);
+    return {
+      ...result,
+      state: { ...result.state, position: { id: 99999, index: 0 } },
+    };
+  });
+  const position = { id: 11111, index: 0 };
+  const decision = engine.send({
+    op: 'route',
+    route: {
+      direction: 'INBOUND',
+      bound: position,
+      trainType: null,
+      trainGroup: null,
+    },
+    position,
+    arrived: true,
+  });
+  finish();
+  expect(decision.state.position).toEqual(position);
+  expect(engine.status.matches - before.matches).toBe(2);
+  expect(sent()).toMatchObject([
+    { mode: 'compare', events: 2, queries: 1, final: false },
+    { reason: 'mismatch', op: 'route', mismatchField: 'state.position.id' },
+    { mode: 'typescript', events: 1, queries: 0, final: true },
+  ]);
+  expect(JSON.stringify(sent())).not.toMatch(/:(11111|99999)[,}]/);
+});
+
+test('compares each query item without exposing the array index or distances', () => {
+  jest.spyOn(console, 'warn').mockImplementation(() => {});
+  const { store, engine } = setup();
+  engine.switchTo('compare');
+  const finish = measureRide(store);
+  const point = { latitude: 1, longitude: 2 };
+  mockSend.mockReturnValueOnce([{ index: 0, distance: 8 }]);
+  engine.query(
+    { op: 'coverage', point, accuracy: 10, stations: [point] },
+    () => [{ index: 0, distance: 9 }]
+  );
+  finish();
+  expect(sent()[1]).toMatchObject({
+    op: 'coverage',
+    reason: 'mismatch',
+    mismatchField: '[].distance',
+  });
+});
+
+test.each([
+  [{ notices: [{ kind: 'reverse' }] }, 'notices[]'],
+  [{ privateKey: 'sensitive' }, 'unknown'],
+] as const)(
+  'sanitizes bridge differences before logging and sending (%j)',
+  (extra, field) => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const { store, engine } = setup();
+    engine.switchTo('compare');
+    const finish = measureRide(store);
+    mockSend.mockImplementationOnce(({ previous, ...input }) => ({
+      ...decide(previous, input),
+      ...extra,
+    }));
+    engine.send({ op: 'restart' });
+    finish();
+    expect(sent()[1]).toMatchObject({
+      reason: 'mismatch',
+      mismatchField: field,
+    });
+    expect(JSON.stringify([sent(), warn.mock.calls])).not.toMatch(
+      /privateKey|sensitive/
+    );
   }
 );
 
