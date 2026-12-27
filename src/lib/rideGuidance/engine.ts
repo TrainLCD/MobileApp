@@ -78,7 +78,90 @@ export type ModeChange = {
   toMode: Mode;
   reason: 'manual' | 'bridge_error' | 'mismatch';
   op: Action['op'] | Query['op'] | null;
+  mismatchField?: string;
 };
+
+// Only publish known output paths. Native object keys can contain arbitrary data.
+const mismatchFields = new Set([
+  'result',
+  'unknown',
+  'state',
+  'state.epoch',
+  'state.route',
+  'state.route.direction',
+  'state.route.bound',
+  'state.route.bound.id',
+  'state.route.bound.index',
+  'state.route.trainType',
+  'state.route.trainGroup',
+  'state.position',
+  'state.position.id',
+  'state.position.index',
+  'state.arrived',
+  'state.approach',
+  'state.approach.id',
+  'state.approach.index',
+  'state.visit',
+  'state.visit.station',
+  'state.visit.station.id',
+  'state.visit.station.index',
+  'state.visit.origin',
+  'state.visit.origin.id',
+  'state.visit.origin.index',
+  'state.visit.timestamp',
+  'state.visit.source',
+  'state.departure',
+  'state.departure.target',
+  'state.departure.target.id',
+  'state.departure.target.index',
+  'state.departure.observedAt',
+  'state.departure.approaching',
+  'state.departure.ambiguous',
+  'state.manualAt',
+  'state.lastArrival',
+  'state.lastArrival.id',
+  'state.lastArrival.at',
+  'state.outside',
+  'state.outside.key',
+  'state.outside.timestamp',
+  'state.outside.distance',
+  'state.direction',
+  'state.direction.next',
+  'state.direction.previous',
+  'state.direction.nearest',
+  'state.direction.increases',
+  'state.direction.warning',
+  'state.notified',
+  'state.notified.approach',
+  'state.notified.arrival',
+  'state.notified.wrong',
+  'reason',
+  'notices',
+  'notices[]',
+  'notices[].kind',
+  'notices[].station',
+  'notices[].station.id',
+  'notices[].station.index',
+  'notices[].at',
+  'near',
+  'acceptFix',
+  'markEta',
+  'wakeAt',
+  'hold',
+  'nearest',
+  'nearest[]',
+  'current',
+  'recovered',
+  '[]',
+  '[].index',
+  '[].distance',
+]);
+
+function guidanceDifference(expected: unknown, actual: unknown) {
+  const field = imuDifference(expected, actual, 'result', true);
+  if (field === null) return null;
+  return mismatchFields.has(field) ? field : 'unknown';
+}
 
 export type Frame =
   | { kind: 'decision'; input: Input; output: Decision }
@@ -223,7 +306,8 @@ export class RideGuidance {
   private changeMode(
     mode: Mode,
     reason: ModeChange['reason'],
-    op: ModeChange['op']
+    op: ModeChange['op'],
+    mismatchField?: string
   ) {
     if (mode !== 'typescript' && mode !== 'rust' && mode !== 'compare')
       throw new Error('Invalid guidance mode');
@@ -232,7 +316,13 @@ export class RideGuidance {
     const fromMode = this.selected;
     this.selected = mode;
     this.generation++;
-    this.metrics?.switched({ fromMode, toMode: mode, reason, op });
+    this.metrics?.switched({
+      fromMode,
+      toMode: mode,
+      reason,
+      op,
+      ...(mismatchField ? { mismatchField } : {}),
+    });
   }
 
   private session() {
@@ -279,7 +369,7 @@ export class RideGuidance {
     }
     if (this.selected === 'rust') return answer;
     const expected = reference();
-    const diff = imuDifference(expected, answer);
+    const diff = guidanceDifference(expected, answer);
     if (diff) this.rollback(input.op, diff);
     else this.matches++;
     return expected;
@@ -287,7 +377,12 @@ export class RideGuidance {
 
   private rollback(op: NonNullable<ModeChange['op']>, field?: string) {
     this.failures++;
-    this.changeMode('typescript', field ? 'mismatch' : 'bridge_error', op);
+    this.changeMode(
+      'typescript',
+      field ? 'mismatch' : 'bridge_error',
+      op,
+      field
+    );
     // A native exception can include the serialized location input.
     console.warn('[Ride] Stopped Rust guidance', op, field ?? 'bridge');
   }
@@ -351,7 +446,7 @@ export class RideGuidance {
       else {
         result = decide(previous, input);
         if (rust) {
-          const diff = imuDifference(result, rust);
+          const diff = guidanceDifference(result, rust);
           if (diff) this.rollback(action.op, diff);
           else this.matches++;
         }
