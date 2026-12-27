@@ -83,7 +83,8 @@ const tolerance: Record<string, number> = {
 export function imuDifference(
   expected: unknown,
   actual: unknown,
-  key = 'result'
+  key = 'result',
+  includePath = false
 ): string | null {
   if (expected === actual) return null;
   if (
@@ -107,9 +108,14 @@ export function imuDifference(
     const diff = imuDifference(
       Reflect.get(expected, field),
       Reflect.get(actual, field),
-      field
+      includePath && Array.isArray(expected) ? '[]' : field,
+      includePath
     );
-    if (diff) return diff;
+    if (diff !== null) {
+      // Build the path only on a mismatch. Other comparisons use the leaf key.
+      if (!includePath || key === 'result') return diff;
+      return diff.startsWith('[]') ? key + diff : `${key}.${diff}`;
+    }
   }
   return null;
 }

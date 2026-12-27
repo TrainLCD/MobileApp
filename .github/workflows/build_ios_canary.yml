@@ -234,7 +234,7 @@ jobs:
         id: archive
         env:
           APP_VARIANT: "dev"
-          EXPO_PUBLIC_RIDE_GUIDANCE: "rust"
+          EXPO_PUBLIC_RIDE_GUIDANCE: "compare"
           EXPERIMENTAL_TELEMETRY_TOKEN: "${{ secrets.EXPERIMENTAL_TELEMETRY_TOKEN }}"
           API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}

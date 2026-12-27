@@ -10,7 +10,7 @@ iOS と Android で共通の [Rust ライブラリ](../rust/imu/src/guidance/mod
 ## 案内元を選ぶ
 
 [端末向けのビルド手順](imu-rust.md#端末向けにビルドする)に従ってネイティブモジュールを更新します。
-iOS と Android の開発版、Canary、本番版では、駅の確定に標準で Rust 版を使います。
+iOS と Android の開発版と本番版では、駅の確定に標準で Rust 版を使います。
 案内元を変更する場合は、JavaScript のバンドルを作成するときに `EXPO_PUBLIC_RIDE_GUIDANCE` を指定します。
 
 | 設定 | 駅を判定する実装 | 表示・通知・音声の更新に使う結果 |
@@ -24,7 +24,9 @@ Rust の呼び出しに失敗した場合は、最後に確定した乗車状態
 
 カナリア版では、[iOS のアーカイブ](../.github/workflows/build_ios_canary.yml)と
 [Android のビルド](../.github/workflows/build_android_canary.yml)で
-`EXPO_PUBLIC_RIDE_GUIDANCE=rust` を指定します。
+`EXPO_PUBLIC_RIDE_GUIDANCE=compare` を指定します。
+両実装で判定を照合し、案内には TypeScript 版の結果を使います。
+両実装を実行した時間は単独実行の性能比較から除外します。
 
 案内元や計測の設定を変更したら、Metro を起動し直すか、配布用のバンドルを再作成します。
 `EXPO_PUBLIC_RIDE_GUIDANCE` と `EXPO_PUBLIC_RIDE_PROFILE` の組み合わせごとに
@@ -209,6 +211,13 @@ Rust 版ではネイティブモジュールとの受け渡しを含めます。
 - `live` では乗車中に同じ `runId` を使います。実装や経路の版が変わると区間を閉じて `summary` を送り、次の `windowIndex` に進みます。終了時は `final=true` です。
 - 実装の変更時は変更前の区間番号で `switch` を送ります。手動変更は manual、呼び出し失敗は bridge_error、比較不一致は mismatch です。自動切り戻しの原因になった入力は新しい区間だけで数えます。
 - `replay` では記録開始時の乗車情報を使います。案内開始前に記録を始めた場合は、最初の計測区間に対応付けます。同じ記録の `inputSetId` を保ち、実行ごとに `runId` を変えます。実行順を入れ替え、入力・問い合わせ・通知対象の件数も照合します。
+
+実乗車の `compare` 区間で一致した件数は `events` で確認できます。問い合わせも含みます。
+不一致があれば比較を止め、`switch` に操作名 `op` と最初に異なった項目名 `mismatchField` を記録します。
+例えば現在位置の駅 ID は `state.position.id`、通知先の駅 ID は `notices[].station.id` と記録します。
+値そのものや配列の添字は送りません。戻り値全体の差は `result`、定義にない項目は `unknown` とします。
+手動変更や呼び出し失敗には項目名を付けません。先に受信側の THQ を更新してください。
+案内開始前の入力は乗車ごとの集計に含まれないため、端末の累積値 `ride.status().matches` とは範囲が異なります。
 
 CPU の計測には [ネイティブモジュールの再ビルド](imu-rust.md)が必要です。
 区間の始点と終点でプロセスと呼び出し元の JS スレッドの累積 CPU 時間を読み、差をミリ秒で記録します。
