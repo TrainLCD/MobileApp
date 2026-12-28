@@ -2,7 +2,7 @@ import { render } from '@testing-library/react-native';
 import { useAtomValue } from 'jotai';
 import type React from 'react';
 import { Text } from 'react-native';
-import { StopCondition } from '~/@types/graphql';
+import { StopCondition, TransportType } from '~/@types/graphql';
 import { createStation } from '~/utils/test/factories';
 import getIsPass from '../utils/isPass';
 import { useApproachingStation } from './useApproachingStation';
@@ -130,6 +130,74 @@ describe('useApproachingStation', () => {
     const { getByTestId } = render(<TestComponent />);
     const result = JSON.parse(getByTestId('station').props.children as string);
     expect(result.id).toBe(2);
+  });
+
+  it('同じ座標の接続駅で進行方向を変えると手前の路線も変わる', () => {
+    const coords = { latitude: 35, longitude: 139 };
+    const stop = (id: number) =>
+      createStation(id, {
+        ...coords,
+        groupId: 1,
+        line: { id, transportType: TransportType.Rail },
+      });
+    stations = [stop(1), stop(2)];
+    mockUseNextStation.mockReturnValue(undefined);
+    setLocation(coords, undefined, 'INBOUND');
+    const { getByTestId, rerender } = render(<TestComponent />);
+    const stationId = () =>
+      JSON.parse(getByTestId('station').props.children).id;
+    expect(stationId()).toBe(1);
+    setLocation(coords, undefined, 'OUTBOUND');
+    rerender(<TestComponent />);
+    expect(stationId()).toBe(2);
+  });
+
+  it.each<{
+    scenario: string;
+    overrides: Parameters<typeof createStation>[1];
+    revisit?: boolean;
+  }>([
+    { scenario: '片側が通過', overrides: { stopCondition: StopCondition.Not } },
+    { scenario: '片側の座標が欠損', overrides: { longitude: null } },
+    { scenario: 'ホームの座標が異なる', overrides: { latitude: 35.001 } },
+    { scenario: '別の駅グループ', overrides: { groupId: 2 } },
+    {
+      scenario: '同一路線',
+      overrides: { line: { id: 1, transportType: TransportType.Rail } },
+    },
+    {
+      scenario: 'バス停',
+      overrides: { line: { id: 2, transportType: TransportType.Bus } },
+    },
+    { scenario: '通過駅を挟んで再訪', overrides: {}, revisit: true },
+  ])('$scenario の場合は最寄りの停車駅を維持する', ({ overrides, revisit }) => {
+    const coords = { latitude: 35, longitude: 139 };
+    const stop = { ...coords, groupId: 1 };
+    stations = [
+      createStation(1, {
+        ...stop,
+        line: { id: 1, transportType: TransportType.Rail },
+      }),
+      createStation(2, {
+        ...stop,
+        line: { id: 2, transportType: TransportType.Rail },
+        ...overrides,
+      }),
+    ];
+    if (revisit) {
+      stations.splice(
+        1,
+        0,
+        createStation(3, { ...coords, stopCondition: StopCondition.Not })
+      );
+    }
+    mockGetIsPass.mockImplementation(
+      (s) => s?.stopCondition === StopCondition.Not
+    );
+    mockUseNextStation.mockReturnValue(undefined);
+    setLocation(coords, undefined, 'OUTBOUND');
+    const { getByTestId } = render(<TestComponent />);
+    expect(JSON.parse(getByTestId('station').props.children).id).toBe(1);
   });
 
   it('通過駅は接近判定の対象から除外する', () => {

@@ -25,7 +25,6 @@ import Typography from './Typography';
 
 interface Props {
   onPress: (station?: Station) => void;
-  station: Station;
 }
 
 const styles = StyleSheet.create({
@@ -68,7 +67,7 @@ const styles = StyleSheet.create({
   },
 });
 
-const TransfersYamanote: React.FC<Props> = ({ onPress, station }: Props) => {
+const TransfersYamanote: React.FC<Props> = ({ onPress }: Props) => {
   const getLineMarkFunc = useGetLineMark();
   const lines = useTransferLines();
   const dim = useLandscapeWindowDimensions();
@@ -83,12 +82,10 @@ const TransfersYamanote: React.FC<Props> = ({ onPress, station }: Props) => {
 
   const renderTransferLine = useCallback(
     ({ item: line }: { item: Line; index: number }) => {
-      if (!station) {
-        return null;
-      }
       const lineMark = getLineMarkFunc({
         line,
-        stationNumbers: station.stationNumbers,
+        // 同じ駅グループでも路線ごとに駅番号が異なるため、乗換先の駅を参照する。
+        stationNumbers: line.station?.stationNumbers,
       });
 
       const cjkLineName = [
@@ -170,7 +167,6 @@ const TransfersYamanote: React.FC<Props> = ({ onPress, station }: Props) => {
     [
       flexBasis,
       onPress,
-      station,
       getLineMarkFunc,
       lines,
       isJaEnabled,
