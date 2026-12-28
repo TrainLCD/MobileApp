@@ -1,7 +1,7 @@
 import findNearest from 'geolib/es/findNearest';
 import getDistance from 'geolib/es/getPreciseDistance';
 import { useAtomValue } from 'jotai';
-import type { Station } from '~/@types/graphql';
+import { type Station, TransportType } from '~/@types/graphql';
 import {
   point,
   type RideGuidance,
@@ -63,6 +63,8 @@ const computeNearestStop = memoizeLastCalls(
   (
     engine: RideGuidance,
     _revision: number,
+    stations: Station[],
+    direction: LineDirection | null,
     validStops: Station[],
     stopCoordinates: { latitude: number; longitude: number }[],
     latitude: number | undefined,
@@ -100,7 +102,27 @@ const computeNearestStop = memoizeLastCalls(
         { op: 'nearestStop', point: location, stops: stopCoordinates },
         reference
       ) ?? reference();
-    return validStops[index];
+    const nearest = validStops[index];
+    if (!direction || nearest?.groupId == null) return nearest;
+
+    // 同じ座標の接続駅では、通常の次駅案内と同じく到着前の路線を使う。
+    // 通過駅を除く前の駅列でも隣り合うことを確認し、再訪と区別する。
+    const stepBack = direction === 'INBOUND' ? -1 : 1;
+    const incoming = validStops[index + stepBack];
+    if (
+      incoming?.groupId === nearest.groupId &&
+      incoming.latitude === nearest.latitude &&
+      incoming.longitude === nearest.longitude &&
+      incoming.line?.transportType === TransportType.Rail &&
+      nearest.line?.transportType === TransportType.Rail &&
+      incoming.line.id != null &&
+      nearest.line.id != null &&
+      incoming.line.id !== nearest.line.id &&
+      stations[stations.indexOf(nearest) + stepBack] === incoming
+    ) {
+      return incoming;
+    }
+    return nearest;
   },
   4
 );
@@ -227,6 +249,8 @@ export const useApproachingStation = (): Station | undefined => {
   const nearestStop = computeNearestStop(
     engine,
     engine?.revision,
+    stations,
+    direction,
     validStops,
     stopCoordinates,
     latitude,
