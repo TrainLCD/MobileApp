@@ -808,12 +808,7 @@ const MainScreen: React.FC = () => {
           return null;
         }
         if (theme === APP_THEME.YAMANOTE || theme === APP_THEME.JO) {
-          return (
-            <TransfersYamanote
-              onPress={handleTransferPress}
-              station={transferStation}
-            />
-          );
+          return <TransfersYamanote onPress={handleTransferPress} />;
         }
 
         return <Transfers theme={theme} onPress={handleTransferPress} />;
