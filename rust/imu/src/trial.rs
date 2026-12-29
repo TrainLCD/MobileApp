@@ -98,7 +98,9 @@ struct PlatformRest {
 struct HandlingScore {
     time: f64,
     pressure_time: f64,
-    settled: bool,
+    range: f64,
+    short_range_settled: bool,
+    after_eta: bool,
     rotating: bool,
     quiet: bool,
     horizontal: f64,
@@ -130,9 +132,37 @@ impl HandlingStop {
         {
             return false;
         }
+        // The approach may still be in the 15 s range. Require two seconds
+        // on both sensor clocks before using the shorter window.
+        if last.pressure_time - scores[0].pressure_time >= BRAKE_WINDOW
+            && scores
+                .iter()
+                .all(|v| v.rotating && v.horizontal < SUSTAINED && v.short_range_settled)
+        {
+            if last.stop >= 0.5 && previous.stop >= 0.5 && scores.iter().all(|v| v.after_eta) {
+                return true;
+            }
+            // Before ETA both models must agree throughout a decline
+            // across the departure threshold.
+            if scores[0].range >= DEPARTURE_WAVE
+                && last.range < DEPARTURE_WAVE
+                && scores
+                    .iter()
+                    .all(|v| v.stop >= STOP_PROBABILITY && v.rest >= 0.7)
+                && scores
+                    .windows(2)
+                    .all(|w| w[0].pressure_time == w[1].pressure_time || w[1].range < w[0].range)
+            {
+                return true;
+            }
+        }
+        // Do not mix a wider range into the other handling paths.
+        if scores.iter().any(|v| v.range >= DEPARTURE_WAVE) {
+            return false;
+        }
         (last.quiet && previous.quiet && scores.iter().all(|v| v.horizontal < DEPARTURE_ACCEL))
             || (scores.iter().all(|v| v.rotating)
-                && (scores.iter().all(|v| v.settled)
+                && (scores.iter().all(|v| v.range <= SETTLED_RANGE)
                     || (scores.iter().all(|v| v.rest >= 0.7 && v.stop >= 0.5)
                         && scores.iter().map(|v| v.stop).sum::<f64>() / n as f64
                             >= STOP_PROBABILITY)))
@@ -144,6 +174,7 @@ impl Tunnel {
         &mut self,
         s: &Step,
         baro: Evidence,
+        pressure: &Pressure,
         context: &TunnelContext,
         field: f64,
         stop: f64,
@@ -177,7 +208,7 @@ impl Tunnel {
         let (Some(rest), Some(pressure_time), Some(range), Some(horizontal)) = (
             s.rest.filter(|r| *r > 0.2),
             baro.sample_sensor_ms,
-            baro.range_hpa.filter(|r| *r < DEPARTURE_WAVE),
+            baro.range_hpa.filter(|r| *r < PRESSURE_WAVE),
             context.horizontal.filter(|_| !s.sustained),
         ) else {
             scores.clear();
@@ -189,7 +220,12 @@ impl Tunnel {
         scores.push(HandlingScore {
             time: t,
             pressure_time,
-            settled: range <= SETTLED_RANGE,
+            range,
+            after_eta: s
+                .leg
+                .and_then(|l| l.eta_seconds)
+                .is_some_and(|eta| (pressure_time - departure) / 1000. >= eta),
+            short_range_settled: pressure.delivered.is_some_and(|r| r <= SETTLED_RANGE),
             rotating: context.rotating,
             quiet: field <= FIELD_CUTOFF,
             horizontal,
@@ -346,7 +382,7 @@ impl Tunnel {
             && context.magnetic
             && let (Some(field), Some(stop)) = (context.field, s.p)
         {
-            confirmed = self.handling_stop(s, baro, context, field, stop);
+            confirmed = self.handling_stop(s, baro, pressure, context, field, stop);
             if !confirmed
                 && ((context.rotating && field > FIELD_CUTOFF && field <= ROTATION_FIELD_CUTOFF)
                     || (s.quiet && stop >= 0.5 && pressure.below_wave()))
@@ -392,11 +428,18 @@ struct TunnelContext {
     complete_motion: bool,
 }
 
+struct FieldScore {
+    time: f64,
+    veto: Option<bool>,
+    active: bool,
+    weak_stop: bool,
+    vibrating: bool,
+}
+
 #[derive(Default)]
 struct Field {
     samples: Vec<(f64, f64)>,
-    scores: Vec<(f64, bool)>,
-    last_probability: Option<f64>,
+    scores: Vec<FieldScore>,
 }
 impl Field {
     fn deviation(&self, t: f64) -> Option<f64> {
@@ -411,12 +454,34 @@ impl Field {
         }
         Some(sd(&rows.iter().map(|r| r.1).collect::<Vec<_>>()))
     }
-    fn hold(&self, t: f64) -> bool {
-        self.scores.last().is_some_and(|s| t - s.0 <= 600.)
-            && t - self.scores[0].0 >= 10000. - 600.
-            && self.last_probability.is_some_and(|p| p < 0.5)
-            && self.scores.iter().all(|s| s.1)
-            && self.scores.windows(2).all(|w| w[1].0 - w[0].0 <= 600.)
+    fn hold(&self, step: &Step, handling: Option<&HandlingStop>) -> bool {
+        let t = step.sample.time_ms;
+        let [.., previous, last] = self.scores.as_slice() else {
+            return false;
+        };
+        if t - last.time > 600.
+            || t - self.scores[0].time < 10000. - 600.
+            || self.scores.iter().any(|s| s.veto.is_none())
+            || self.scores.windows(2).any(|w| w[1].time - w[0].time > 600.)
+        {
+            return false;
+        }
+        if self.scores.iter().all(|s| s.veto == Some(true)) {
+            return last.weak_stop;
+        }
+        // A turn or an isolated quiet reading can interrupt the veto.
+        // Only bridge it before ETA on the leg that saw the strong field.
+        let (Some(candidate), Some(leg)) = (handling, step.leg) else {
+            return false;
+        };
+        t - candidate.field_time <= BRAKE_MEMORY
+            && leg.eligible(t) == Some(candidate.departure)
+            && leg
+                .eta_seconds
+                .is_some_and(|eta| (t - candidate.departure) / 1000. < eta)
+            && last.vibrating
+            && previous.vibrating
+            && self.scores.windows(2).all(|w| w[0].active || w[1].active)
     }
 }
 
@@ -702,7 +767,7 @@ impl Trial {
                         due,
                         magnetic,
                         pressure_candidate: candidate,
-                        hold: magnetic && self.field.hold(t),
+                        hold: magnetic && self.field.hold(&step, self.tunnel.handling.as_ref()),
                         run_start: self.live().start(),
                         complete_motion: t - start >= BRAKE_MEMORY,
                     };
@@ -734,9 +799,16 @@ impl Trial {
         // Only preceding completed magnetic votes can veto the current pressure stop.
         if due {
             let scores = &mut self.field.scores;
-            scores.push((t, field_veto == Some(true)));
-            scores.drain(..scores.partition_point(|s| s.0 < t - 10000.));
-            self.field.last_probability = p;
+            scores.push(FieldScore {
+                time: t,
+                veto: field_veto,
+                active: step.magnetic_active,
+                weak_stop: p.is_some_and(|p| p < 0.5),
+                vibrating: step.magnetic_active
+                    && p.is_some_and(|p| p < STOP_PROBABILITY)
+                    && rest.is_some_and(|r| r < 0.5),
+            });
+            scores.drain(..scores.partition_point(|s| s.time < t - 10000.));
         }
         let effective = self.live().phase;
         let phase = self.guarded.phase;

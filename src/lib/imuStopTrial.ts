@@ -838,7 +838,9 @@ const TUNNEL_DEPARTURE_WAVE_HPA = 0.3;
 type HandlingScore = {
   timeMs: number;
   pressureMs: number;
-  settledPressure: boolean;
+  rangeHpa: number;
+  shortRangeSettled: boolean;
+  afterEta: boolean;
   rotating: boolean;
   lowFieldVariation: boolean;
   horizontalMean: number;
@@ -861,6 +863,45 @@ function corroboratesHandlingStop(scores: HandlingScore[]) {
   )
     return false;
 
+  // The 15 s range can still include the approach. Require two seconds
+  // on both clocks, not repeated scores against one pressure reading.
+  if (
+    last.pressureMs - scores[0].pressureMs >= BRAKE_WINDOW_MS &&
+    scores.every(
+      (s) =>
+        s.rotating &&
+        s.horizontalMean < SUSTAINED_ACCEL_MPS2 &&
+        s.shortRangeSettled
+    )
+  ) {
+    if (
+      last.stop >= 0.5 &&
+      previous.stop >= 0.5 &&
+      scores.every((s) => s.afterEta)
+    )
+      return true;
+
+    // Before ETA both models must agree throughout a decline across
+    // the departure threshold. The short window alone is insufficient.
+    if (
+      scores[0].rangeHpa >= TUNNEL_DEPARTURE_WAVE_HPA &&
+      last.rangeHpa < TUNNEL_DEPARTURE_WAVE_HPA &&
+      scores.every(
+        (s, i) =>
+          s.stop >= STOP_PROBABILITY &&
+          s.rest >= 0.7 &&
+          (i === 0 ||
+            s.pressureMs === scores[i - 1].pressureMs ||
+            s.rangeHpa < scores[i - 1].rangeHpa)
+      )
+    )
+      return true;
+  }
+
+  // All other handling paths still require the entire window below the
+  // departure threshold, even if only the first reading was above it.
+  if (scores.some((s) => s.rangeHpa >= TUNNEL_DEPARTURE_WAVE_HPA)) return false;
+
   // The field can settle late. Require two complete quiet field readings
   // and weak horizontal force throughout, including before the phone turned.
   if (
@@ -874,7 +915,7 @@ function corroboratesHandlingStop(scores: HandlingScore[]) {
   // settled tunnel pressure or both motion models to support the stop.
   return (
     scores.every((s) => s.rotating) &&
-    (scores.every((s) => s.settledPressure) ||
+    (scores.every((s) => s.rangeHpa <= TUNNEL_STOP_RANGE_HPA) ||
       (scores.every((s) => s.rest >= 0.7 && s.stop >= 0.5) &&
         mean(scores.map((s) => s.stop)) >= STOP_PROBABILITY))
   );
@@ -1725,25 +1766,45 @@ export class ImuStopTrial {
   private pressureSeries?: symbol;
   private tunnelPeakRangeHpa = 0;
   private tunnelStableSinceMs: number | null = null;
-  private magneticScores: { timeMs: number; veto: boolean }[] = [];
-  private lastMagneticStopProbability: number | null = null;
+  private magneticScores: {
+    timeMs: number;
+    veto: boolean | null;
+    active: boolean;
+    weakStop: boolean;
+    vibrating: boolean;
+  }[] = [];
 
   private shouldHoldPressureStop(t: number) {
     const scores = this.magneticScores;
     const last = scores.at(-1);
-    return (
-      last != null &&
-      t - last.timeMs <= MAGNETIC_VETO_MAX_GAP_MS &&
-      t - scores[0].timeMs >=
-        MAGNETIC_VETO_WINDOW_MS - MAGNETIC_VETO_MAX_GAP_MS &&
-      this.lastMagneticStopProbability != null &&
-      this.lastMagneticStopProbability < 0.5 &&
-      scores.every(
-        (score, i) =>
-          score.veto &&
-          (i === 0 ||
-            score.timeMs - scores[i - 1].timeMs <= MAGNETIC_VETO_MAX_GAP_MS)
+    if (
+      !last ||
+      t - last.timeMs > MAGNETIC_VETO_MAX_GAP_MS ||
+      t - scores[0].timeMs <
+        MAGNETIC_VETO_WINDOW_MS - MAGNETIC_VETO_MAX_GAP_MS ||
+      scores.some(
+        (s, i) =>
+          s.veto == null ||
+          (i > 0 && s.timeMs - scores[i - 1].timeMs > MAGNETIC_VETO_MAX_GAP_MS)
       )
+    )
+      return false;
+    if (scores.every((s) => s.veto)) return last.weakStop;
+
+    // A turn or an isolated quiet reading can interrupt the veto. Before
+    // ETA, require recent running evidence on this leg and no pair of
+    // quiet readings in the continuous magnetic history.
+    const candidate = this.handlingStop;
+    const leg = this.guidanceLeg;
+    return (
+      candidate != null &&
+      t - candidate.runningFieldMs <= BRAKE_MEMORY_MS &&
+      leg?.etaSeconds != null &&
+      eligibleDepartureSensorMs(leg, t) === candidate.departureMs &&
+      (t - candidate.departureMs) / 1000 < leg.etaSeconds &&
+      last.vibrating &&
+      scores.at(-2)?.vibrating === true &&
+      scores.every((s, i) => i === 0 || s.active || scores[i - 1].active)
     );
   }
 
@@ -1816,7 +1877,8 @@ export class ImuStopTrial {
     recent: Frame[] | null,
     stop: number,
     rest: number | null,
-    pressure: BarometerEvidence
+    pressure: BarometerEvidence,
+    pressureWindow: BarometerWindow | null | undefined
   ) {
     const evidence = this.handlingStop;
     if (!evidence && magneticSd <= ROTATION_FIELD_CUTOFF) return false;
@@ -1855,7 +1917,7 @@ export class ImuStopTrial {
       rest <= 0.2 ||
       pressure.sampleSensorMs == null ||
       pressure.rangeHpa == null ||
-      pressure.rangeHpa >= TUNNEL_DEPARTURE_WAVE_HPA
+      pressure.rangeHpa >= TUNNEL_PRESSURE_WAVE_HPA
     ) {
       scores.length = 0;
       return false;
@@ -1865,7 +1927,13 @@ export class ImuStopTrial {
     scores.push({
       timeMs: t,
       pressureMs: pressure.sampleSensorMs,
-      settledPressure: pressure.rangeHpa <= TUNNEL_STOP_RANGE_HPA,
+      rangeHpa: pressure.rangeHpa,
+      afterEta:
+        (pressure.sampleSensorMs - departureMs) / 1000 >=
+        (this.guidanceLeg?.etaSeconds ?? Number.POSITIVE_INFINITY),
+      shortRangeSettled:
+        (pressureWindow?.lastDeliveredRangeHpa(t) ??
+          Number.POSITIVE_INFINITY) <= TUNNEL_STOP_RANGE_HPA,
       rotating,
       lowFieldVariation: magneticSd <= FIELD_CUTOFF,
       horizontalMean: Math.hypot(...meanHorizontal(recent)),
@@ -2393,7 +2461,8 @@ export class ImuStopTrial {
           sustainedAccel ? null : handlingFrames,
           p,
           rest,
-          baroEvidence
+          baroEvidence,
+          pressureWindow
         );
       } else if (scoreDue || !useMagneticGuidance) {
         this.handlingStop = null;
@@ -2475,10 +2544,20 @@ export class ImuStopTrial {
     // Pressure confirmation uses the preceding completed scores, including
     // between model ticks. An unavailable field breaks the observed streak.
     if (scoreDue) {
-      this.magneticScores.push({ timeMs: t, veto: fieldVeto === true });
+      this.magneticScores.push({
+        timeMs: t,
+        veto: fieldVeto,
+        active: magneticActive,
+        weakStop: p != null && p < 0.5,
+        vibrating:
+          magneticActive &&
+          p != null &&
+          p < STOP_PROBABILITY &&
+          rest != null &&
+          rest < 0.5,
+      });
       while (this.magneticScores[0].timeMs < t - MAGNETIC_VETO_WINDOW_MS)
         this.magneticScores.shift();
-      this.lastMagneticStopProbability = p;
     }
     const effectivePhase = this.liveDetector.guidancePhase;
     const guardedPhase = this.guardedRestart.guidancePhase;
