@@ -98,13 +98,19 @@ export function processingTimes(
   queries: number,
   notices: number
 ) {
+  return {
+    events: durations.length,
+    queries,
+    notices,
+    ...durationStats(durations),
+  };
+}
+
+export function durationStats(durations: number[]) {
   const events = durations.length;
   const totalMs = durations.reduce((sum, ms) => sum + ms, 0);
   durations.sort((a, b) => a - b);
   return {
-    events,
-    queries,
-    notices,
     totalMs,
     p95Ms: events ? durations[Math.ceil(events * 0.95) - 1] : null,
   };
