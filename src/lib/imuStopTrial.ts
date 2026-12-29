@@ -1778,7 +1778,7 @@ export class ImuStopTrial {
   // Guidance may have advanced to a station that the reference never detected.
   // Retain that accepted trajectory as the fallback for subsequent live legs.
   private committedGuidance: GuidedStop | null = null;
-  private pressureSeries?: symbol;
+  private pressureSeries?: number;
   private tunnelPeakRangeHpa = 0;
   private tunnelStableSinceMs: number | null = null;
   private magneticScores: {

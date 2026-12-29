@@ -1,9 +1,17 @@
 import type { createStore } from 'jotai';
 import * as comparison from './imuComparisonHarness';
-import { captureLeg, capturePressure, followGuidance } from './imuHandoff';
+import {
+  captureLeg,
+  capturePressure,
+  followGuidance,
+  liveTargets,
+  nativeTargets,
+  streamed,
+} from './imuHandoff';
 import { timeEstimator, timeTrial } from './imuMetrics';
 import {
   guidance,
+  type ImuEvent,
   motionInput,
   pressureReader,
   type RideEstimator,
@@ -30,16 +38,21 @@ export function rideEstimator(
   receivedAtMs?: number,
   store?: Store
 ): RideEstimator {
-  const run = followGuidance<RideEstimator>(store, (mode, report) =>
-    mode === 'rust'
-      ? rustEstimator(leg, receivedAtMs)
-      : mode === 'compare'
-        ? comparison.rideEstimator(leg, receivedAtMs, report)
-        : new ImuShadowEstimator(leg, receivedAtMs)
+  const run = followGuidance<RideEstimator>(
+    store,
+    (mode, report) =>
+      mode === 'rust'
+        ? rustEstimator(leg, receivedAtMs)
+        : mode === 'compare'
+          ? comparison.rideEstimator(leg, receivedAtMs, report)
+          : new ImuShadowEstimator(leg, receivedAtMs),
+    (target, input) => {
+      if (input.kind === 'estimate') target.step(input.sample);
+    }
   );
   const update = (apply: (target: RideEstimator) => Estimate) =>
     run(apply, apply);
-  return timeEstimator(store, {
+  const owner = timeEstimator(store, {
     leg,
     snapshot: () => run((target) => target.snapshot()),
     step: (sample, at) => update((target) => target.step(sample, at)),
@@ -49,21 +62,69 @@ export function rideEstimator(
     snapshotForPeriodicObservation: (now) =>
       update((target) => target.snapshotForPeriodicObservation(now)),
   });
+  liveTargets.set(owner, run.native);
+  return owner;
+}
+
+function replayTrial(target: RideTrial, input: ImuEvent) {
+  switch (input.kind) {
+    case 'incompleteMotion':
+      target.noteIncompleteMotion(input.timeMs);
+      break;
+    case 'moving':
+      target.startFromMovingFix(input.timeMs);
+      break;
+    case 'field':
+      target.addField(input.timeMs, input.magnitude);
+      break;
+    case 'motion': {
+      const { leg, pressure } = input;
+      target.guidanceLeg = leg
+        ? {
+            ...segment(leg),
+            getDepartureSensorMs: leg.tracksDeparture
+              ? () => leg.departureMs
+              : undefined,
+          }
+        : undefined;
+      target.step(
+        input.sample,
+        input.magnetic,
+        undefined,
+        !pressure
+          ? undefined
+          : pressure.series === null
+            ? null
+            : {
+                seriesId: pressure.series,
+                observeClock() {},
+                evidence: () => pressure.evidence,
+                recentRangeHpa: () => pressure.recent,
+                lastDeliveredRangeHpa: () => pressure.delivered,
+              }
+      );
+      break;
+    }
+  }
 }
 
 export function rideTrial(
   diagnose?: (entry: StopScoreDiagnostic) => void,
   store?: Store
 ): RideTrial {
-  const run = followGuidance<RideTrial>(store, (mode, report) => {
-    if (mode === 'rust') return rustTrial();
-    const { ImuStopTrial } =
-      require('./imuStopTrial') as typeof import('./imuStopTrial');
-    const trial = new ImuStopTrial();
-    return mode === 'compare' ? comparison.rideTrial(trial, report) : trial;
-  });
+  const run = followGuidance<RideTrial>(
+    store,
+    (mode, report) => {
+      if (mode === 'rust') return rustTrial();
+      const { ImuStopTrial } =
+        require('./imuStopTrial') as typeof import('./imuStopTrial');
+      const trial = new ImuStopTrial();
+      return mode === 'compare' ? comparison.rideTrial(trial, report) : trial;
+    },
+    replayTrial
+  );
   const update = <T>(apply: (target: RideTrial) => T) => run(apply, apply);
-  return timeTrial(store, {
+  const owner: RideTrial = timeTrial(store, {
     get lastMotionTimeMs() {
       return run((target) => target.lastMotionTimeMs);
     },
@@ -99,12 +160,14 @@ export function rideTrial(
       );
     },
   });
+  liveTargets.set(owner, run.native);
+  return owner;
 }
 
 function rustEstimator(leg: Leg, receivedAtMs?: number): RideEstimator {
   const send = openRideSession();
   send({ kind: 'leg', leg: segment(leg), receivedAtMs });
-  return {
+  const target: RideEstimator = {
     leg,
     snapshot: () => send<Estimate>({ kind: 'snapshot' }),
     step: (sample, receivedAtMs) =>
@@ -119,23 +182,26 @@ function rustEstimator(leg: Leg, receivedAtMs?: number): RideEstimator {
     snapshotForPeriodicObservation: (nowMs) =>
       send<Estimate>({ kind: 'observe', nowMs, periodic: true }),
   };
+  if (send.session) nativeTargets.set(target, send.session);
+  return target;
 }
 
 function rustTrial(): RideTrial {
   const send = openRideSession();
-  const pressure = pressureReader();
+  const pressure = pressureReader(true);
   const status = () =>
     send<{
       phase: StopTrialPhase;
+      lastMotionTimeMs: number | null;
       aboveThresholdMs: number | null;
       restartLookbackMs: number;
     }>({ kind: 'trialStatus' });
   let calibrating = false;
   let last: number | null = null;
   let phase: StopTrialPhase = 'waiting';
-  return {
+  const target: RideTrial = {
     get lastMotionTimeMs() {
-      return last;
+      return streamed.has(send.session) ? status().lastMotionTimeMs : last;
     },
     get restartLookbackMs() {
       return status().restartLookbackMs;
@@ -234,6 +300,8 @@ function rustTrial(): RideTrial {
       return decision;
     },
   };
+  if (send.session) nativeTargets.set(target, send.session);
+  return target;
 }
 
 if (__DEV__ && process.env.EXPO_PUBLIC_IMU_PROFILE === '1') {

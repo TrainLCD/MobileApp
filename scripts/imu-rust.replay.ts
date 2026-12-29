@@ -514,6 +514,20 @@ if (process.env.IMU_VALIDATION_ROOT) {
       const run = replay();
       const trial = run.trial();
       const estimator = run.estimator(leg);
+      // Reconstruct the device packet from this recording's scalar rotation
+      // norm. Keep the trial across gaps, as on a background handoff.
+      const live = [
+        JSON.stringify({
+          kind: 'live',
+          input: {
+            op: 'configure',
+            magnetic: false,
+            keepGap: true,
+            moving: false,
+          },
+        }),
+      ];
+      const expected: ReturnType<typeof trial.step>[] = [];
       for (const [
         seconds,
         x,
@@ -530,11 +544,48 @@ if (process.env.IMU_VALIDATION_ROOT) {
           accelerationIncludingGravity: { x: x + gx, y: y + gy, z: z + gz },
           rotationDegPerSecond,
         };
-        trial.step(s);
+        expected.push(trial.step(s));
         estimator.step(s);
+        live.push(
+          JSON.stringify({
+            kind: 'live',
+            input: {
+              op: 'motion',
+              distance: false,
+              data: {
+                acceleration: { ...s.acceleration, timestamp: seconds },
+                accelerationIncludingGravity: {
+                  ...s.accelerationIncludingGravity,
+                  timestamp: seconds,
+                },
+                rotationRate: {
+                  alpha: rotationDegPerSecond,
+                  beta: 0,
+                  gamma: 0,
+                  timestamp: seconds,
+                },
+              },
+            },
+          })
+        );
       }
       const counts = run.verify();
       expect(counts.motion).toBe(samples.length);
+      const result = spawnSync(binary, [], {
+        input: live.join('\n') + '\n',
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      expect(result.status).toBe(0);
+      const updates = result.stdout.trimEnd().split('\n').slice(1);
+      expect(updates).toHaveLength(expected.length);
+      for (const [index, row] of updates.entries()) {
+        const field = imuDifference(
+          expected[index],
+          JSON.parse(row)?.decision ?? null
+        );
+        if (field) throw new Error(`live frame ${index} differs at ${field}`);
+      }
       // This diagnostic recording has only three short bursts (longest 1.07 s).
       if (name === 'recovery-diagnostic' && id === '89843682') {
         expect(samples).toHaveLength(24);

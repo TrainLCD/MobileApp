@@ -1,0 +1,431 @@
+//! Normal guidance consumes device events on the native sensor queue. Only
+//! control boundaries, decisions and distance transitions wake the JS owner.
+use super::*;
+use std::time::Instant;
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub(super) enum Input {
+    Configure {
+        leg: Option<Leg>,
+        magnetic: bool,
+        previous_ms: Option<f64>,
+        keep_gap: bool,
+        moving: bool,
+    },
+    Context {
+        leg: Option<Leg>,
+        keep_gap: bool,
+        wake_after_ms: Option<f64>,
+    },
+    Summary {
+        enabled: bool,
+    },
+    Pressure {
+        enabled: bool,
+        series: Option<u64>,
+        samples: Vec<Reading>,
+    },
+    Field {
+        time_ms: f64,
+        magnitude: f64,
+    },
+    Motion {
+        data: sensor::Measurement,
+        distance: bool,
+    },
+    Clock,
+    Cursor,
+    Take,
+    Metrics {
+        enabled: bool,
+    },
+}
+
+// The shared barometer owner computes the hysteresis and delivery lag once.
+// Age and range eligibility must still be evaluated at the actual sensor time.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Reading {
+    time_ms: f64,
+    pressure: f64,
+    range_hpa: Option<f64>,
+    stable: Option<bool>,
+    delivery_lag_ms: f64,
+    recent: Option<f64>,
+}
+
+#[derive(Default)]
+pub(super) struct Feed {
+    leg: Option<Leg>,
+    magnetic: bool,
+    keep_gap: bool,
+    moving: bool,
+    last: Option<f64>,
+    wake: Option<f64>,
+    pressure: Option<(Option<u64>, Vec<Reading>)>,
+    offset: usize,
+    history: Vec<Record>,
+    metrics: Option<Metrics>,
+    summary: Option<Counts>,
+    interrupted: bool,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Counts {
+    first: Option<f64>,
+    last: Option<f64>,
+    complete: u64,
+    incomplete: u64,
+    duplicate: u64,
+    past: u64,
+    invalid_gravity: u64,
+    invalid_while_turning: u64,
+    realigned: u64,
+}
+
+impl Counts {
+    fn observe(&mut self, sample: &Sample, total: Option<Vector>) {
+        self.first.get_or_insert(sample.time_ms);
+        self.last = Some(sample.time_ms);
+        self.complete += 1;
+        if let (Some(raw), Some(linear)) = (total, sample.acceleration)
+            && !(7. ..=12.).contains(&(raw - linear).norm())
+        {
+            self.invalid_gravity += 1;
+            if sample
+                .rotation_deg_per_second
+                .is_some_and(|v| v > MAX_ROTATION)
+            {
+                self.invalid_while_turning += 1;
+            }
+            if sample.horizontal().is_some() {
+                self.realigned += 1;
+            }
+        }
+    }
+}
+
+#[derive(Default, Serialize)]
+pub(super) struct Metrics {
+    durations: Vec<f64>,
+    decisions: Vec<f64>,
+}
+
+#[derive(Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum Record {
+    Field {
+        time_ms: f64,
+        magnitude: f64,
+    },
+    IncompleteMotion {
+        time_ms: Option<f64>,
+    },
+    Moving {
+        time_ms: f64,
+    },
+    ResetTrial,
+    Motion {
+        sample: Sample,
+        leg: Option<Leg>,
+        magnetic: bool,
+        pressure: Option<trial::Pressure>,
+    },
+    Estimate {
+        sample: Sample,
+    },
+}
+
+impl Feed {
+    fn evidence(&self, time: f64) -> Option<trial::Pressure> {
+        let (series, readings) = self.pressure.as_ref()?;
+        let sample = readings.iter().rev().find(|s| s.time_ms <= time);
+        let recent = sample
+            .filter(|s| time - s.time_ms <= 1000.)
+            .and_then(|s| s.recent);
+        let delivered = readings
+            .last()
+            .filter(|s| (0. ..=1500.).contains(&(time - (s.time_ms + s.delivery_lag_ms))))
+            .and_then(|s| s.recent);
+        Some(trial::Pressure::from_reading(
+            *series,
+            sample.map(|s| {
+                (
+                    s.time_ms,
+                    s.pressure,
+                    s.range_hpa,
+                    s.stable,
+                    time - s.time_ms > 3000. + s.delivery_lag_ms,
+                )
+            }),
+            recent,
+            delivered,
+        ))
+    }
+    fn measured(&mut self, start: Instant, decision: bool) {
+        if let Some(m) = &mut self.metrics {
+            let ms = start.elapsed().as_secs_f64() * 1000.;
+            m.durations.push(ms);
+            if decision {
+                m.decisions.push(ms)
+            }
+        }
+    }
+}
+
+impl Session {
+    pub(super) fn live_input(&mut self, input: Input, start: Instant) -> Result<String, String> {
+        use Input::*;
+        let feed = &mut self.live;
+        match input {
+            Configure {
+                leg,
+                magnetic,
+                previous_ms,
+                keep_gap,
+                moving,
+            } => {
+                feed.leg = leg;
+                feed.magnetic = magnetic;
+                feed.last = match (feed.last, previous_ms) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                };
+                feed.keep_gap = keep_gap;
+                feed.moving = moving;
+                feed.wake = None;
+            }
+            Context {
+                leg,
+                keep_gap,
+                wake_after_ms,
+            } => {
+                feed.leg = leg;
+                feed.keep_gap = keep_gap;
+                feed.wake = feed.last.zip(wake_after_ms).map(|(t, delay)| t + delay);
+            }
+            Pressure {
+                enabled,
+                series,
+                samples,
+            } => feed.pressure = enabled.then_some((series, samples)),
+            Summary { enabled } => {
+                let old = std::mem::replace(&mut feed.summary, enabled.then(Counts::default));
+                return serde_json::to_string(&old).map_err(|e| e.to_string());
+            }
+            Field { time_ms, magnitude } => {
+                if self.trial.field(time_ms, magnitude) {
+                    feed.history.push(Record::Field { time_ms, magnitude });
+                }
+            }
+            Clock => return Ok(serde_json::json!(feed.last).to_string()),
+            Cursor => return Ok((feed.offset + feed.history.len()).to_string()),
+            Take => {
+                let data = serde_json::to_string(&(feed.offset, &feed.history))
+                    .map_err(|e| e.to_string())?;
+                feed.history = Vec::new();
+                feed.offset = 0;
+                return Ok(data);
+            }
+            Metrics { enabled } => {
+                let old =
+                    std::mem::replace(&mut feed.metrics, enabled.then(self::Metrics::default));
+                return serde_json::to_string(&old).map_err(|e| e.to_string());
+            }
+            Motion { data, distance } => {
+                let total = data.total();
+                let time_ms = data.time();
+                let Some(sample) = data
+                    .sample()
+                    .filter(|s| s.rotation_deg_per_second.is_some())
+                else {
+                    if let Some(counts) = &mut feed.summary {
+                        counts.incomplete += 1;
+                    }
+                    if !distance
+                        && self
+                            .trial
+                            .last()
+                            .is_some_and(|last| time_ms.is_none_or(|t| t > last))
+                    {
+                        self.trial.incomplete_motion(time_ms);
+                        feed.history.push(Record::IncompleteMotion { time_ms });
+                    }
+                    return Ok("null".into());
+                };
+                let t = sample.time_ms;
+                if let Some(last) = feed.last
+                    && t <= last
+                {
+                    if let Some(counts) = &mut feed.summary {
+                        if t == last {
+                            counts.duplicate += 1;
+                        } else {
+                            counts.past += 1;
+                        }
+                    }
+                    return Ok("null".into());
+                }
+                if let Some(counts) = &mut feed.summary {
+                    counts.observe(&sample, total);
+                }
+                let previous = feed.last.replace(t);
+                let gap = previous.is_some_and(|last| t - last > GAP_MS);
+                if distance {
+                    // The owner invalidates distance on the trial gap event.
+                    // Never integrate over the gap or count detached inputs.
+                    feed.interrupted |= gap;
+                    if feed.interrupted {
+                        return Ok("null".into());
+                    }
+                    let state = self.estimator.as_mut().ok_or("missing leg")?;
+                    let phase = state.phase;
+                    state.step(&sample, None);
+                    let estimate = state.snapshot();
+                    feed.history.push(Record::Estimate { sample });
+                    feed.measured(start, false);
+                    if phase != state.phase || estimate.arrival_candidate {
+                        return Ok(serde_json::json!({"timeMs":t,"estimate":estimate}).to_string());
+                    }
+                } else {
+                    let reset = gap && !feed.keep_gap;
+                    if reset {
+                        self.trial = Trial::new();
+                        feed.offset += feed.history.len();
+                        feed.history.clear();
+                        feed.history.push(Record::ResetTrial);
+                        if let Some(leg) = &mut feed.leg {
+                            leg.departure_ms = None
+                        }
+                    }
+                    if std::mem::take(&mut feed.moving) {
+                        self.trial.moving(t);
+                        feed.history.push(Record::Moving { time_ms: t });
+                    }
+                    let pressure = feed.evidence(t);
+                    let calibrating = self.trial.calibrating();
+                    let before = self.trial.last();
+                    let decision = self.trial.step(sample, feed.magnetic, feed.leg, pressure);
+                    feed.history.push(Record::Motion {
+                        sample,
+                        leg: feed.leg,
+                        magnetic: feed.magnetic,
+                        pressure,
+                    });
+                    feed.measured(start, decision.is_some());
+                    let invalid = before.is_some() && self.trial.last().is_none();
+                    let wake = feed.wake.is_some_and(|deadline| t >= deadline);
+                    if wake {
+                        feed.wake = None
+                    }
+                    if previous.is_none()
+                        || gap
+                        || invalid
+                        || wake
+                        || decision.is_some()
+                        || calibrating != self.trial.calibrating()
+                    {
+                        return Ok(serde_json::json!({"timeMs":t,"decision":decision,"gap":gap,"reset":reset,"invalid":invalid,
+                            "calibrating":self.trial.calibrating(),"aboveThresholdMs":self.trial.status().1}).to_string());
+                    }
+                }
+            }
+        }
+        Ok("null".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+    fn send(session: &mut Session, input: Value) -> Value {
+        let event = json!({"kind":"live","input":input});
+        serde_json::from_str(&session.send(&event.to_string()).unwrap()).unwrap()
+    }
+    fn motion(t: f64) -> Value {
+        json!({"op":"motion","distance":false,"data":{
+            "acceleration":{"timestamp":t,"x":0,"y":0,"z":0},
+            "accelerationIncludingGravity":{"timestamp":t,"x":0,"y":0,"z":9.81},
+            "rotationRate":{"timestamp":t,"alpha":0,"beta":0,"gamma":0}
+        }})
+    }
+    #[test]
+    fn quiet_inputs_do_not_wake_js_or_hide_gaps_and_bad_timestamps() {
+        let s = &mut Session::default();
+        send(s, json!({"op":"summary","enabled":true}));
+        send(s, json!({"op":"metrics","enabled":true}));
+        assert_eq!(send(s, motion(1.))["timeMs"], 1000.);
+        for t in [1.1, 1.1, 1.] {
+            assert!(send(s, motion(t)).is_null());
+        }
+        let mut missing = motion(1.2);
+        missing["data"]["rotationRate"] = Value::Null;
+        assert!(send(s, missing).is_null());
+        assert_eq!(send(s, json!({"op":"clock"})), 1100.);
+        send(s, json!({"op":"context","keepGap":true,"wakeAfterMs":200}));
+        assert!(send(s, motion(1.2)).is_null());
+        assert_eq!(send(s, motion(1.3))["timeMs"], 1300.);
+        let counts = send(s, json!({"op":"summary","enabled":false}));
+        assert_eq!(counts["complete"], 4);
+        for key in ["duplicate", "past", "incomplete"] {
+            assert_eq!(counts[key], 1);
+        }
+        let result = send(s, motion(2.));
+        assert_eq!(result["gap"], true);
+        assert_eq!(result["reset"], false);
+        assert!(result.get("sample").is_none());
+        send(s, json!({"op":"context","keepGap":false}));
+        assert!(send(s, motion(2.5)).is_null());
+        let cursor = send(s, json!({"op":"cursor"}));
+        assert_eq!(send(s, motion(3.1))["reset"], true);
+        let history = send(s, json!({"op":"take"}));
+        assert_eq!(history[0], cursor);
+        assert_eq!(history[1][0]["kind"], "resetTrial");
+        assert_eq!(history[1].as_array().unwrap().len(), 2);
+        assert_eq!(
+            send(s, json!({"op":"metrics","enabled":false}))["durations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            7
+        );
+    }
+
+    #[test]
+    fn pressure_is_selected_by_sensor_clock_and_disabled_is_distinct_from_missing() {
+        let s = &mut Session::default();
+        send(s, json!({"op":"pressure","enabled":false,"samples":[]}));
+        send(s, motion(1.));
+        send(
+            s,
+            json!({"op":"pressure","enabled":true,"series":null,"samples":[]}),
+        );
+        send(s, motion(1.1));
+        send(
+            s,
+            json!({"op":"pressure","enabled":true,"series":42,"samples":[
+               {"timeMs":1200,"pressure":1010,"rangeHpa":0.04,"stable":true,"deliveryLagMs":100,"recent":0.02}
+            ]}),
+        );
+        for i in 12..=44 {
+            send(s, motion(i as f64 / 10.));
+        }
+        let records = send(s, json!({"op":"take"}));
+        let pressure = |i: usize| &records[1][i]["pressure"];
+        assert!(pressure(0).is_null());
+        assert!(pressure(1).is_object() && pressure(1)["series"].is_null());
+        assert_eq!(pressure(2)["evidence"]["status"], "STABLE");
+        assert!(pressure(2)["delivered"].is_null());
+        assert_eq!(pressure(3)["delivered"], 0.02);
+        assert!(pressure(13)["recent"].is_null());
+        assert_eq!(pressure(33)["evidence"]["status"], "STABLE");
+        assert_eq!(pressure(34)["evidence"]["status"], "STALE");
+    }
+}

@@ -543,7 +543,11 @@ test('IMU decisions retain their receipt and trial across station switches but n
   });
   jest
     .spyOn(bridge, 'openRideSession')
-    .mockReturnValue(send as ReturnType<typeof bridge.openRideSession>);
+    .mockReturnValue(
+      Object.assign(send, { session: { send: jest.fn() } }) as ReturnType<
+        typeof bridge.openRideSession
+      >
+    );
   const { rideTrial } =
     jest.requireActual<typeof import('~/lib/imuRust')>('~/lib/imuRust');
   const { onMotion } =
@@ -606,7 +610,9 @@ test('a Rust IMU bridge failure closes the old window and counts the retry only 
     .mockImplementationOnce(() => {
       throw new bridge.RideBridgeError();
     });
-  jest.spyOn(bridge, 'openRideSession').mockReturnValue(send);
+  jest
+    .spyOn(bridge, 'openRideSession')
+    .mockReturnValue(Object.assign(send, { session: { send: jest.fn() } }));
   const finish = measureRide(store);
   const diagnostic = jest.fn();
   const trial = rideTrial(diagnostic, store);

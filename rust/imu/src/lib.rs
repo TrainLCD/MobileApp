@@ -6,6 +6,7 @@ mod features;
 mod ffi;
 mod gps;
 mod guidance;
+mod live;
 mod profile;
 mod sensor;
 mod trial;
@@ -29,7 +30,7 @@ const BRAKE_MEMORY: f64 = 24_000.;
 const REST_WINDOW: f64 = 3000.;
 const SUSTAINED: f64 = 0.55;
 
-#[derive(Clone, Copy, Default, Deserialize, Debug)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize, Debug)]
 struct Vector {
     x: f64,
     y: f64,
@@ -83,7 +84,7 @@ impl Vector {
     }
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 struct Rotation {
     alpha: f64,
     beta: f64,
@@ -91,7 +92,7 @@ struct Rotation {
     timestamp: Option<f64>,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Sample {
     time_ms: f64,
@@ -119,7 +120,7 @@ impl Sample {
     }
 }
 
-#[derive(Default, Clone, Copy, Deserialize)]
+#[derive(Default, Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Leg {
     distance_m: Option<f64>,
@@ -150,6 +151,9 @@ struct Comparison {
     rename_all_fields = "camelCase"
 )]
 enum Event {
+    Live {
+        input: live::Input,
+    },
     Gps(gps::Input),
     DeviceMotion {
         data: sensor::Measurement,
@@ -206,6 +210,7 @@ enum Event {
 }
 
 pub struct Session {
+    live: live::Feed,
     gps: gps::Pipeline,
     guidance: Option<Box<guidance::History>>,
     trial: Trial,
@@ -217,6 +222,7 @@ pub struct Session {
 impl Default for Session {
     fn default() -> Self {
         Self {
+            live: live::Feed::default(),
             trial: Trial::new(),
             gps: gps::Pipeline::default(),
             guidance: None,
@@ -231,10 +237,12 @@ impl Session {
         if input.trim_start().starts_with('[') {
             return guidance::send(&mut self.guidance, input);
         }
+        let received = std::time::Instant::now();
         let event: Event = serde_json::from_str(input).map_err(|e| e.to_string())?;
         use Event::*;
         match event {
             Gps(input) => return self.gps.send(input),
+            Live { input } => return self.live_input(input, received),
             DeviceMotion {
                 data,
                 received_at_ms,
@@ -248,6 +256,7 @@ impl Session {
                 let (phase, above) = self.trial.status();
                 return Ok(serde_json::json!({
                     "phase": phase,
+                    "lastMotionTimeMs":self.trial.last(),
                     "aboveThresholdMs": above,
                     "restartLookbackMs": self.trial.lookback()
                 })

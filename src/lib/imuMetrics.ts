@@ -76,10 +76,49 @@ class ImuWindow {
 // Look up the current window at delivery, not at session creation. A trial
 // survives a change in consent or route and can be handed to another listener.
 const windows = new WeakMap<Store, ImuWindow>();
+// Native samples never cross the bridge for telemetry. Read the timings
+// only at consent, controller or measurement boundaries.
+type ReadTimes = (
+  enabled: boolean
+) => { durations: number[]; decisions: number[] } | null;
+const nativeReaders = new WeakMap<Store, Set<(enabled: boolean) => void>>();
+export function trackNativeImu(
+  store: Store,
+  read: ReadTimes,
+  distance: boolean
+) {
+  const readers =
+    nativeReaders.get(store) ?? new Set<(enabled: boolean) => void>();
+  nativeReaders.set(store, readers);
+  const drain = (enabled: boolean) => {
+    const current = windows.get(store);
+    try {
+      const times = read(enabled);
+      if (!times || !current) return;
+      for (const ms of times.durations) current.durations.push(ms);
+      if (distance) current.estimates += times.durations.length;
+      else {
+        current.decisions += times.decisions.length;
+        for (const ms of times.decisions) current.latencies.push(ms);
+      }
+    } catch {
+      if (current) current.errors++;
+    }
+  };
+  readers.add(drain);
+  drain(windows.has(store));
+  return () => {
+    readers.delete(drain);
+    drain(false);
+  };
+}
+
 export function startImuWindow(store: Store) {
   const window = new ImuWindow();
+  for (const read of nativeReaders.get(store) ?? []) read(true);
   windows.set(store, window);
   return () => {
+    for (const read of nativeReaders.get(store) ?? []) read(false);
     windows.delete(store);
     return window.summary();
   };

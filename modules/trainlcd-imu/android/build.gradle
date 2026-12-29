@@ -38,6 +38,7 @@ def buildRideEngine = tasks.register("buildRideEngine", Exec) {
 tasks.named("preBuild").configure { dependsOn buildRideEngine }
 
 dependencies {
+  implementation project(":expo-sensors")
   implementation project(":react-native-nitro-modules")
   implementation "com.facebook.react:react-android"
 }

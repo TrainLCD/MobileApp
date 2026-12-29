@@ -199,8 +199,8 @@ export function compareEstimator(
 
 // Pressure aggregation belongs to the shared OS sensor subscription. Give the
 // classifier the exact evidence visible at this callback, including series breaks.
-export function pressureReader() {
-  let last: symbol | undefined;
+export function pressureReader(preserveSeries = false) {
+  let last: number | undefined;
   let series = 0;
   return (
     window: TrialPressure | null | undefined,
@@ -213,7 +213,7 @@ export function pressureReader() {
       series++;
     }
     return {
-      series,
+      series: preserveSeries ? window.seriesId : series,
       evidence: window.evidence(timeMs),
       recent: window.recentRangeHpa(timeMs),
       delivered: window.lastDeliveredRangeHpa(timeMs),

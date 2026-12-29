@@ -43,9 +43,26 @@ export type TrialPressure = Pick<
   | 'lastDeliveredRangeHpa'
 >;
 
+let nextSeries = 0;
 export class BarometerWindow {
   private samples: Sample[] = [];
-  private series = Symbol();
+  private observer?: { clock: () => number | null; changed: () => void };
+
+  // The native ride reads the same series as the recorder. Preserve delivery
+  // lag and hysteresis when the sensor clock advances without a JS decision.
+  follow(observer: { clock: () => number | null; changed: () => void }) {
+    this.observer = observer;
+    return () => {
+      if (this.observer === observer) this.observer = undefined;
+    };
+  }
+  readings() {
+    return this.samples.map((sample) => ({
+      ...sample,
+      recent: this.recentRangeHpa(sample.timeMs),
+    }));
+  }
+  private series = ++nextSeries;
   private lastClockMs: number | null = null;
   private lastSampleClockMs: number | null = null;
 
@@ -57,7 +74,7 @@ export class BarometerWindow {
 
   private resetSamples() {
     this.samples = [];
-    this.series = Symbol();
+    this.series = ++nextSeries;
     this.lastSampleClockMs = null;
   }
 
@@ -71,6 +88,13 @@ export class BarometerWindow {
   }
 
   add(timeMs: number, pressure: number) {
+    const clock = this.observer?.clock();
+    if (clock != null) this.observeClock(clock);
+    this.append(timeMs, pressure);
+    this.observer?.changed();
+  }
+
+  private append(timeMs: number, pressure: number) {
     const previous = this.samples.at(-1);
     if (
       !Number.isFinite(timeMs) ||

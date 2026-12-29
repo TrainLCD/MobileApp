@@ -3,7 +3,8 @@ import type { GpsEvent } from './gpsRust';
 import type { ImuEvent } from './imuParity';
 
 type Event = GpsEvent | ImuEvent | { kind: 'snapshot' | 'trialStatus' };
-type Module = { ImuSession: new () => { send(event: string): string | null } };
+export type NativeSession = { send(event: string): string | null };
+type Module = { ImuSession: new () => NativeSession };
 
 export class RideBridgeError extends Error {}
 
@@ -15,7 +16,7 @@ export function openRideSession() {
   } catch {
     throw new RideBridgeError('Rust ride engine unavailable');
   }
-  return <T = void>(event: Event): T => {
+  const send = <T = void>(event: Event): T => {
     try {
       const output = session.send(JSON.stringify(event));
       // JSON null is a valid empty observation. A null bridge result is an error.
@@ -26,4 +27,5 @@ export function openRideSession() {
       throw new RideBridgeError(`Rust ride engine failed: ${event.kind}`);
     }
   };
+  return Object.assign(send, { session });
 }
