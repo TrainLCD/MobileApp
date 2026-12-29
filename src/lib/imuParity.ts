@@ -1,5 +1,5 @@
 import type { DeviceMotionMeasurement } from 'expo-sensors';
-import type { BarometerEvidence, BarometerWindow } from './barometerWindow';
+import type { BarometerEvidence, TrialPressure } from './barometerWindow';
 import type {
   Estimate,
   ImuShadowEstimator,
@@ -203,7 +203,7 @@ export function pressureReader() {
   let last: symbol | undefined;
   let series = 0;
   return (
-    window: BarometerWindow | null | undefined,
+    window: TrialPressure | null | undefined,
     timeMs: number
   ): Pressure | undefined => {
     if (window === undefined) return undefined;

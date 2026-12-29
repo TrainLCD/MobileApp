@@ -34,6 +34,15 @@ type Sample = {
   deliveryLagMs: number;
 };
 
+export type TrialPressure = Pick<
+  BarometerWindow,
+  | 'seriesId'
+  | 'observeClock'
+  | 'evidence'
+  | 'recentRangeHpa'
+  | 'lastDeliveredRangeHpa'
+>;
+
 export class BarometerWindow {
   private samples: Sample[] = [];
   private series = Symbol();

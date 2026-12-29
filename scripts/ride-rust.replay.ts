@@ -68,11 +68,12 @@ const fix = (
 });
 const runtime = globalThis as typeof globalThis & { __DEV__: boolean };
 const previous = runtime.__DEV__;
-const previousEngine = process.env.EXPO_PUBLIC_IMU_ENGINE;
+const previousEngine = process.env.EXPO_PUBLIC_RIDE_GUIDANCE;
 afterEach(() => {
   runtime.__DEV__ = previous;
-  if (previousEngine === undefined) delete process.env.EXPO_PUBLIC_IMU_ENGINE;
-  else process.env.EXPO_PUBLIC_IMU_ENGINE = previousEngine;
+  if (previousEngine === undefined)
+    delete process.env.EXPO_PUBLIC_RIDE_GUIDANCE;
+  else process.env.EXPO_PUBLIC_RIDE_GUIDANCE = previousEngine;
   operations.length = 0;
   jest.restoreAllMocks();
   jest.clearAllMocks();
@@ -82,7 +83,7 @@ test.each([true, false])(
   'mobile ride engine uses Rust with __DEV__=%s',
   (dev) => {
     runtime.__DEV__ = dev;
-    process.env.EXPO_PUBLIC_IMU_ENGINE = 'rust';
+    delete process.env.EXPO_PUBLIC_RIDE_GUIDANCE;
     jest.isolateModules(() => {
       const { ImuShadowEstimator } =
         require('~/lib/imuShadow') as typeof import('~/lib/imuShadow');
@@ -186,10 +187,10 @@ test.each([true, false])(
 );
 
 test.each([true, false])(
-  'default IMU publisher is TypeScript and comparison is development-only (__DEV__=%s)',
+  'explicit TypeScript and comparison builds share the station publisher (__DEV__=%s)',
   (dev) => {
     runtime.__DEV__ = dev;
-    delete process.env.EXPO_PUBLIC_IMU_ENGINE;
+    process.env.EXPO_PUBLIC_RIDE_GUIDANCE = dev ? 'compare' : 'typescript';
     jest.isolateModules(() => {
       const expo = require('expo') as typeof import('expo');
       jest
@@ -207,6 +208,11 @@ test.each([true, false])(
       const classify = jest.spyOn(ImuStopTrial.prototype, 'step');
       const estimate = jest.spyOn(ImuShadowEstimator.prototype, 'step');
       const store = createStore();
+      const { rideGuidanceAtom } =
+        require('~/lib/rideGuidance/engine') as typeof import('~/lib/rideGuidance/engine');
+      expect(store.get(rideGuidanceAtom).mode).toBe(
+        dev ? 'compare' : 'typescript'
+      );
       const finish = startImuWindow(store);
       const trial = rideTrial(undefined, store);
       const estimator = rideEstimator(
@@ -237,7 +243,6 @@ test.each([true, false])(
         dev ? ['resetTrial', 'leg', 'motion', 'estimate'] : []
       );
       expect(finish()).toMatchObject({
-        imuMode: dev ? 'compare' : 'typescript',
         imuTrials: 1,
         imuEstimates: 1,
         imuDecisions: 0,
@@ -250,6 +255,102 @@ test.each([true, false])(
   }
 );
 
+test('one ride mode hands off integrated distance, departure and pressure without replaying outputs', () => {
+  const expo = require('expo') as typeof import('expo');
+  const native = { available: true, ImuSession: CliSession };
+  jest.mocked(expo.requireNativeModule).mockReturnValue(native);
+  jest.mocked(expo.requireOptionalNativeModule).mockReturnValue(native);
+  const { createStore } = require('jotai') as typeof import('jotai');
+  const { rideGuidanceAtom } =
+    require('~/lib/rideGuidance/engine') as typeof import('~/lib/rideGuidance/engine');
+  const { rideEstimator, rideTrial } =
+    require('~/lib/imuRust') as typeof import('~/lib/imuRust');
+  const { startImuWindow } =
+    require('~/lib/imuMetrics') as typeof import('~/lib/imuMetrics');
+  const { BarometerWindow } =
+    require('~/lib/barometerWindow') as typeof import('~/lib/barometerWindow');
+  const { ImuStopTrial } =
+    require('~/lib/imuStopTrial') as typeof import('~/lib/imuStopTrial');
+  const { ImuShadowEstimator } =
+    require('~/lib/imuShadow') as typeof import('~/lib/imuShadow');
+  const { imuDifference } =
+    require('~/lib/imuParity') as typeof import('~/lib/imuParity');
+  const store = createStore();
+  const engine = store.get(rideGuidanceAtom);
+  engine.switchTo('typescript');
+  const finish = startImuWindow(store);
+  const leg = {
+    fromId: 1,
+    toId: 2,
+    distanceM: 300,
+    etaSeconds: 40,
+    missingPairs: [],
+  };
+  const expected = new ImuShadowEstimator(leg, 0);
+  const reference = new ImuStopTrial();
+  const estimator = rideEstimator(leg, 0, store);
+  const diagnostic = jest.fn();
+  const trial = rideTrial(diagnostic, store);
+  const pressure = new BarometerWindow();
+  const invalid = jest.fn();
+  let departure: number | null = null;
+  reference.guidanceLeg = { ...leg, getDepartureSensorMs: () => departure };
+  trial.guidanceLeg = { ...reference.guidanceLeg, onInvalidMotion: invalid };
+  const sample = (i: number) => ({
+    timeMs: i * 100,
+    acceleration: { x: i ? 1 : 0, y: 0, z: 0 },
+    accelerationIncludingGravity: { x: i ? 1 : 0, y: 0, z: 9.81 },
+    rotationDegPerSecond: 0,
+  });
+  for (let i = 0; i < 19; i++) {
+    if (i === 13) {
+      expect(operations).toEqual([]);
+      expect(estimator.snapshot().distanceM).toBeGreaterThan(0);
+      departure = 100;
+      engine.switchTo('rust');
+    }
+    if (i === 15) engine.switchTo('compare');
+    if (i === 17) engine.switchTo('typescript');
+    if (i % 10 === 0) pressure.add(i * 100, 1010 + i / 100);
+    const input = sample(i);
+    expect(trial.addField(input.timeMs, 42)).toBe(
+      reference.addField(input.timeMs, 42)
+    );
+    const actual = trial.step(input, true, undefined, pressure);
+    expect(
+      imuDifference(reference.step(input, true, undefined, pressure), actual)
+    ).toBeNull();
+    expect(
+      imuDifference(
+        expected.step(input, input.timeMs),
+        estimator.step(input, input.timeMs)
+      )
+    ).toBeNull();
+    expect(engine.status.failures).toBe(0);
+  }
+  expect(operations).toContain('motion');
+  expect(operations).toContain('estimate');
+  expect(operations).toContain('resetTrial');
+  expect(
+    diagnostic.mock.calls.filter(([entry]) => entry.reason === 'start')
+  ).toHaveLength(1);
+  expect(finish()).toMatchObject({
+    imuTrials: 19,
+    imuEstimates: 19,
+    imuMatches: 4,
+    imuMismatches: 0,
+    imuBridgeErrors: 0,
+  });
+  trial.step({ ...sample(19), acceleration: null });
+  trial.syncStopped(2000);
+  trial.noteIncompleteMotion(2100);
+  trial.markArrivalApplied();
+  engine.switchTo('rust');
+  expect(trial.lastMotionTimeMs).toBeNull();
+  expect(invalid).toHaveBeenCalledTimes(1);
+  expect(engine.mode).toBe('rust');
+});
+
 it('keeps Metro transforms separate for each ride publisher and the optional profiler', () => {
   const cacheVersion = (mode?: string, profile?: string, imu?: string) =>
     execFileSync(
@@ -261,7 +362,7 @@ it('keeps Metro transforms separate for each ride publisher and the optional pro
           ...process.env,
           EXPO_PUBLIC_RIDE_GUIDANCE: mode,
           EXPO_PUBLIC_RIDE_PROFILE: profile,
-          EXPO_PUBLIC_IMU_ENGINE: imu,
+          EXPO_PUBLIC_IMU_PROFILE: imu,
         },
       }
     );
@@ -270,7 +371,7 @@ it('keeps Metro transforms separate for each ride publisher and the optional pro
     cacheVersion('compare'),
     cacheVersion('rust'),
     cacheVersion('rust', '1'),
-    cacheVersion('rust', '1', 'rust'),
+    cacheVersion('rust', '1', '1'),
   ];
   expect(new Set(versions).size).toBe(5);
   expect(cacheVersion('rust')).toBe(versions[2]);

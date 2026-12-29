@@ -1,5 +1,4 @@
 import { requireOptionalNativeModule } from 'expo';
-import { isDevApp } from '~/utils/isDevApp';
 import { imuDifference } from './imuParity';
 
 type NativeModule = {
@@ -25,13 +24,10 @@ export function nativeComparison<E extends { kind: string }, R>(
     event: E,
     result: 'match' | 'mismatch' | 'error',
     field?: string
-  ) => void
+  ) => boolean
 ): ((event: E, expected: R) => void) | null {
-  if (
-    !(label === 'IMU' ? isDevApp : __DEV__) ||
-    process.env.EXPO_PUBLIC_IMU_ENGINE === 'typescript'
-  )
-    return null;
+  // Only the shared ride mode opens IMU comparisons.
+  if (label === 'GPS' && !__DEV__) return null;
   try {
     const module = requireOptionalNativeModule<NativeModule>('TrainLCDImu');
     if (!module?.available) {
@@ -60,8 +56,8 @@ export function nativeComparison<E extends { kind: string }, R>(
             time(event)
           );
         } else {
-          report?.(event, 'match');
-          if (totals) totals.matches++;
+          const counted = report?.(event, 'match');
+          if (totals && counted !== false) totals.matches++;
         }
       } catch {
         active = false;

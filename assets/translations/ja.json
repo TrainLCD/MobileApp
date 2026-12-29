@@ -370,7 +370,7 @@
   "rideGuidanceTitle": "乗車判定",
   "rideGuidanceDefault": "ビルドの既定",
   "rideGuidanceSelected": "選択中",
-  "rideGuidanceDescription": "鉄道とバスの駅・停留所の判定に使います。変更はすぐに反映され、次回の起動後も有効です。",
+  "rideGuidanceDescription": "駅・停留所の判定と、センサーによる発着判定・走行距離の推定に使います。変更はすぐに反映され、次回の起動後も有効です。",
   "remoteTTSOverrideTitle": "リモートTTSの強制切替",
   "remoteTTSOverrideDescription": "自動アナウンスの読み上げエンジンを、Remote Config の配信値を無視して固定します。「自動」は配信値に従います。「強制的に有効」はサーバー合成 (Google Cloud TTS) を、「強制的に無効」は端末内蔵の読み上げを必ず使います。Android で強制的に有効にすると文字数課金が発生するため、検証時のみ使用してください。",
   "remoteTTSOverrideAuto": "自動 (配信値に従う)",

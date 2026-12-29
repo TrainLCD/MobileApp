@@ -1,20 +1,7 @@
 import type { createStore } from 'jotai';
-import { isDevApp } from '~/utils/isDevApp';
 import type { ImuEvent, RideEstimator, RideTrial } from './imuParity';
 import { durationStats } from './rideGuidance/measurements';
 import { motionReceipt } from './rideGuidance/timing';
-
-// Keep both instances on the same implementation across leg changes and
-// recorder handoffs. The station publisher can change independently.
-export function selectImuMode(value: string | undefined, development: boolean) {
-  if (value === 'typescript' || value === 'rust') return value;
-  if (development && (!value || value === 'compare')) return 'compare';
-  return 'typescript';
-}
-export const imuMode = selectImuMode(
-  process.env.EXPO_PUBLIC_IMU_ENGINE,
-  isDevApp
-);
 
 type Store = ReturnType<typeof createStore>;
 const fields = new Set([
@@ -69,7 +56,6 @@ class ImuWindow {
   summary() {
     const { totalMs, p95Ms } = durationStats(this.durations);
     return {
-      imuMode,
       imuTrials: this.durations.length - this.estimates,
       imuEstimates: this.estimates,
       imuDecisions: this.decisions,
@@ -124,11 +110,12 @@ export function timeTrial(store: Store | undefined, trial: RideTrial) {
   if (!store) return trial;
   const step = trial.step.bind(trial);
   trial.step = (...args) => {
-    const current = windows.get(store);
-    if (!current) return step(...args);
+    if (!windows.has(store)) return step(...args);
     const start = performance.now();
     const decision = step(...args);
     const end = performance.now();
+    const current = windows.get(store);
+    if (!current) return decision;
     current.durations.push(end - start);
     if (decision) {
       current.decisions++;
@@ -147,10 +134,11 @@ export function timeEstimator(
   if (!store) return estimator;
   const step = estimator.step.bind(estimator);
   estimator.step = (sample, at) => {
-    const current = windows.get(store);
-    if (!current) return step(sample, at);
+    if (!windows.has(store)) return step(sample, at);
     const start = performance.now();
     const estimate = step(sample, at);
+    const current = windows.get(store);
+    if (!current) return estimate;
     current.durations.push(performance.now() - start);
     current.estimates++;
     return estimate;

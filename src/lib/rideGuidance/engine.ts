@@ -78,7 +78,7 @@ export type ModeChange = {
   fromMode: Mode;
   toMode: Mode;
   reason: 'manual' | 'bridge_error' | 'mismatch';
-  op: Action['op'] | Query['op'] | null;
+  op: Action['op'] | Query['op'] | 'imu' | null;
   mismatchField?: string;
 };
 
@@ -400,6 +400,12 @@ export class RideGuidance {
         this.metrics?.compared(rustMs, end - start);
     }
     return expected;
+  }
+
+  rollbackImu(reason: 'mismatch' | 'bridge_error') {
+    // The IMU summary already records the allowlisted field, if known.
+    this.failures++;
+    this.changeMode('typescript', reason, 'imu');
   }
 
   private rollback(op: NonNullable<ModeChange['op']>, field?: string) {

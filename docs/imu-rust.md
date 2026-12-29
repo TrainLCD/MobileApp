@@ -4,27 +4,20 @@
 
 [#7789](https://github.com/TrainLCD/MobileApp/issues/7789) の走行距離の推定と発車・停車判定では、
 iOS と Android で同じ設定を使います。通常案内と記録パネルの両方に適用します。
-[駅の確定と案内の切り替え](ride-guidance.md)とは独立しています。
+「設定 → その他 → 試験的機能 → 乗車判定」で[駅・停留所の判定](ride-guidance.md#案内元を選ぶ)と一緒に切り替えます。
+「ビルドの既定」では `EXPO_PUBLIC_RIDE_GUIDANCE` を使います。未指定・空文字列のときは Rust です。
 [#7791](https://github.com/TrainLCD/MobileApp/issues/7791) の GPS 前処理は引き続き Rust で実行します。
-
-| `EXPO_PUBLIC_IMU_ENGINE` | 開発版・Canary | 本番版 |
-| --- | --- | --- |
-| 未指定・空文字列・`compare` | 並行比較 | TypeScript 単独 |
-| `typescript`・未定義の値 | TypeScript 単独 | TypeScript 単独 |
-| `rust` | Rust 単独 | Rust 単独 |
 
 並行比較では TypeScript の結果だけを案内・診断に反映します。
 同じ入力を Rust にも渡し、判定がない場合も照合します。
-差異や呼び出し失敗があれば、該当する推定器または判定器の比較だけを停止します。
+差異や呼び出し失敗があれば駅判定と IMU をともに TypeScript に戻します。保存した選択は維持します。
 記録からバックグラウンドへ引き継ぐときは、同じ判定器を使います。
 
-開発時は次のように起動します。各回で Metro を起動し直し、案内開始前にアプリを再読み込みします。
-計測中は駅の確定処理と GPS の設定を固定します。駅の確定処理が並行比較中の区間は単独計測から除きます。
+開発版で次のように起動し、端末で「ビルドの既定」を選びます。
+単独で計測するときは乗車前に「TypeScript」または「Rust」を選び、終了まで維持します。
 
 ```bash
-EXPO_PUBLIC_IMU_ENGINE=compare EXPO_PUBLIC_IMU_PROFILE=1 npm run start
-EXPO_PUBLIC_IMU_ENGINE=typescript npm run start
-EXPO_PUBLIC_IMU_ENGINE=rust npm run start
+EXPO_PUBLIC_RIDE_GUIDANCE=compare EXPO_PUBLIC_IMU_PROFILE=1 npm run start
 ```
 
 開発版で `EXPO_PUBLIC_IMU_PROFILE=1` を指定すると、`globalThis.trainLCDImuStatus()` で
@@ -41,8 +34,12 @@ EXPO_PUBLIC_IMU_ENGINE=rust npm run start
 
 1. 同じ記録の再生と開発版の並行比較で、発車・停車の順序と時刻、数値の許容差を確認します。欠測、持ち替え、区間変更、画面ロックと復帰を含めます。
 2. iOS と Android で同じ端末・経路・方向・画面・給電条件をそろえ、実装を別々に動かします。OS、ビルド、区間と所要時間、判定件数、判定遅延、JS とプロセスの CPU 時間、消費電力の測定方法と結果を残します。[計測手順](ride-guidance.md)に従い、アプリ全体の電力に電池残量や JS 分の推定値を使いません。
-3. 判定の差異、案内の重複・欠落、性能の悪化、必要な実測の不足があれば TypeScript を維持します。両 OS で同等性と改善を確認後、対象ビルドを限定して `rust` を指定します。
-4. Rust 単独ではセンサー履歴を途中で TypeScript に移せません。異常時は検証を止め、`typescript` を指定したバンドルに戻して次の乗車から確認します。駅判定のスイッチでは IMU は切り替わりません。
+3. 判定の差異、案内の重複・欠落、性能の悪化があれば試験的機能で TypeScript に切り戻し、原因を記録します。実機の単独測定が不足する場合は移行の合否を判定しません。
+4. 切り戻しを含む乗車では、THQ の同じ `runId` で切り替え前後の `mode` と `windowIndex` を確認します。IMU による自動切り戻しは `op=imu` です。切り替えの契機となった入力は切り替え後の区間で一度数えます。
+
+駅判定の変更を次の入力で検出すると、距離推定器は現在の駅間、停車判定器はそのインスタンスの開始時点からの入力で状態を復元します。
+発車時刻や気圧の判定材料には当時の値を使います。復元用の入力はメモリ内に限り、各インスタンスの破棄とともに解放します。
+復元中に診断や案内を再送せず、THQ の入力件数にも加えません。長時間の乗車では保持量と復元時間が増えるため、切り替え時の負荷も実機で確認します。
 
 ## 端末を使わずに比較する
 

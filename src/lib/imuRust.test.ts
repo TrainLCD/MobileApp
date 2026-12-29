@@ -5,7 +5,9 @@ import { compareTrial, type ImuEvent, imuDifference } from './imuParity';
 import { ImuShadowEstimator, type Leg } from './imuShadow';
 import { ImuStopTrial } from './imuStopTrial';
 
-jest.mock('~/utils/isDevApp', () => ({ isDevApp: true }));
+jest.mock('expo-location', () => ({
+  Accuracy: { Highest: 6, High: 4, Balanced: 3 },
+}));
 jest.mock('expo', () => ({ requireOptionalNativeModule: jest.fn() }));
 jest.mock('./imuShadowRecording', () => ({
   getLastImuShadowRecording: jest.fn(),
@@ -25,27 +27,19 @@ const sample = {
   rotationDegPerSecond: 0,
 };
 
-const engine = process.env.EXPO_PUBLIC_IMU_ENGINE;
 beforeEach(() => {
-  delete process.env.EXPO_PUBLIC_IMU_ENGINE;
   jest.spyOn(console, 'warn').mockImplementation(() => {});
 });
 afterEach(() => {
-  if (engine === undefined) delete process.env.EXPO_PUBLIC_IMU_ENGINE;
-  else process.env.EXPO_PUBLIC_IMU_ENGINE = engine;
   jest.restoreAllMocks();
   jest.clearAllMocks();
 });
 
-test('missing binaries and explicit opt-out keep the original instances', () => {
+test('missing binaries keep the original instances', () => {
   lookup.mockReturnValue(null);
   const trial = new ImuStopTrial();
   expect(rideTrial(trial)).toBe(trial);
   expect(rideEstimator(leg)).toBeInstanceOf(ImuShadowEstimator);
-  process.env.EXPO_PUBLIC_IMU_ENGINE = 'typescript';
-  lookup.mockClear();
-  expect(rideTrial(trial)).toBe(trial);
-  expect(lookup).not.toHaveBeenCalled();
 });
 
 test('a conflicting Rust stop never reaches the caller or repeats diagnostics', () => {
@@ -263,20 +257,32 @@ test('the native profile sends one batch without station, GPS or wall clock meta
   await expect(profileLastRide('rust')).rejects.toThrow('Finish');
 });
 
-test('only development and Canary builds default to comparing IMU results', () => {
-  const { selectImuMode } =
-    require('./imuMetrics') as typeof import('./imuMetrics');
-  for (const development of [true, false]) {
-    expect(selectImuMode(undefined, development)).toBe(
-      development ? 'compare' : 'typescript'
-    );
-    expect(selectImuMode('compare', development)).toBe(
-      development ? 'compare' : 'typescript'
-    );
-    expect(selectImuMode('unknown', development)).toBe('typescript');
-    expect(selectImuMode('typescript', development)).toBe('typescript');
-    expect(selectImuMode('rust', development)).toBe('rust');
-  }
+test('reselecting comparison immediately after a failed open retries the same trial', () => {
+  const { createStore } = require('jotai') as typeof import('jotai');
+  const { rideGuidanceAtom } =
+    require('./rideGuidance/engine') as typeof import('./rideGuidance/engine');
+  const { rideTrial } =
+    jest.requireActual<typeof import('./imuRust')>('./imuRust');
+  const store = createStore();
+  const engine = store.get(rideGuidanceAtom);
+  engine.switchTo('compare');
+  lookup.mockReturnValueOnce(null);
+  const trial = rideTrial(undefined, store);
+  expect(engine.mode).toBe('typescript');
+  const send = jest
+    .fn()
+    .mockReturnValueOnce('null')
+    .mockReturnValueOnce('true');
+  lookup.mockReturnValue({
+    available: true,
+    ImuSession: class {
+      send = send;
+    },
+  });
+  engine.switchTo('compare');
+  expect(trial.addField(100, 42)).toBe(true);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(engine.mode).toBe('compare');
 });
 
 test('records stopped comparisons without publishing Rust output or native keys', () => {
@@ -284,6 +290,10 @@ test('records stopped comparisons without publishing Rust output or native keys'
   const { startImuWindow } =
     require('./imuMetrics') as typeof import('./imuMetrics');
   const store = createStore();
+  const { rideGuidanceAtom } =
+    require('./rideGuidance/engine') as typeof import('./rideGuidance/engine');
+  const engine = store.get(rideGuidanceAtom);
+  engine.switchTo('compare');
   const finish = startImuWindow(store);
   const send = jest
     .fn()
@@ -308,8 +318,11 @@ test('records stopped comparisons without publishing Rust output or native keys'
   expect(trial.step(sample)).toBeNull();
   expect(trial.step({ ...sample, timeMs: 200 })).toBeNull();
   expect(send).toHaveBeenCalledTimes(2);
+  expect(engine.mode).toBe('typescript');
+  engine.switchTo('compare');
   lookup.mockReturnValue(null);
   createEstimator(leg, undefined, store).step(sample);
+  expect(engine.mode).toBe('typescript');
   const summary = finish();
   expect(summary).toMatchObject({
     imuTrials: 2,
