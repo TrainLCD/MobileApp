@@ -209,11 +209,14 @@ impl Confirmed {
     }
 }
 
+const VIBRATION_STOP_EVIDENCE_MS: f64 = 2000.;
+
 #[derive(Default)]
 struct Evidence {
     vibrating: Option<f64>,
     stable_at: Option<f64>,
     rest: Option<f64>,
+    magnetic_run: Option<f64>,
     peak: Option<f64>,
     score: Streak,
     previous_veto: bool,
@@ -324,9 +327,17 @@ impl Guided {
             if favors_stop {
                 self.e.peak = Some(t)
             }
-            let vibrating = s
-                .rest
-                .is_some_and(|r| r <= 0.2 || (s.veto == Some(true) && p < 0.5 && r < 0.5));
+            let magnetic_run = s.veto == Some(true) && p < 0.5 && s.rest.is_some_and(|r| r < 0.5);
+            // Don't carry a stop peak into a smooth stretch after both motion
+            // models and the magnetic veto have confirmed continued travel.
+            if self.base.phase == Running && self.observed && magnetic_run {
+                if t - *self.e.magnetic_run.get_or_insert(t) >= VIBRATION_STOP_EVIDENCE_MS {
+                    self.e.peak = None;
+                }
+            } else {
+                self.e.magnetic_run = None;
+            }
+            let vibrating = s.rest.is_some_and(|r| r <= 0.2) || magnetic_run;
             let bridge = s.rest.is_some_and(|r| r < 0.5)
                 && p < 0.5
                 && s.magnetic_active
@@ -392,7 +403,10 @@ impl Guided {
         }
         let rest = self.phase == Running
             && self.observed
-            && self.e.rest.is_some_and(|start| t - start >= 2000.)
+            && self
+                .e
+                .rest
+                .is_some_and(|start| t - start >= VIBRATION_STOP_EVIDENCE_MS)
             && self.e.peak.is_some_and(|peak| t - peak <= 10000.)
             && s.veto != Some(true)
             && !s.suppressed

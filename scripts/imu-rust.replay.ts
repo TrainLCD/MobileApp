@@ -104,6 +104,30 @@ function sample(
   };
 }
 
+test('continued running invalidates the stop score before a smooth section', () => {
+  const run = replay();
+  const trial = run.trial();
+  const phases: string[] = [];
+  let vetoedPeak = false;
+  for (let i = 0; i <= 680; i++) {
+    // The first quiet patch raises the stop score. Vibration returns while
+    // the field still varies, then both settle without a new stop score.
+    const smooth = i >= 590 || (i >= 420 && i < 470);
+    const amplitude = smooth ? 0.01 : i < 420 ? 0.48 : 0.3;
+    const x = i < 10 ? 0 : i < 35 ? 0.6 : amplitude * Math.sin(i * 2.4);
+    const z = i < 40 ? 0 : (smooth ? 0.01 : 0.3) * Math.sin(i * 1.67);
+    trial.addField(i * 100, 40 + (i < 590 ? 10 * (i % 2) : 0));
+    const obs = trial.step(sample(i * 100, x, smooth ? 0.1 : 4, 0, z), true);
+    if (!obs) continue;
+    if (obs.vetoEvidence && (obs.stopProbability ?? 0) >= 0.5)
+      vetoedPeak = true;
+    if (obs.guardedRestart !== phases.at(-1)) phases.push(obs.guardedRestart);
+  }
+  expect(vetoedPeak).toBe(true);
+  expect(phases).toEqual(['running']);
+  run.verify();
+});
+
 test('departure, coast, braking, stop and a new leg preserve the classifier but restart integration', () => {
   const run = replay();
   const trial = run.trial();
