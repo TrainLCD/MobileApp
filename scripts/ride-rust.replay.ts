@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import type { LocationObject } from 'expo-location';
+import { Platform } from 'react-native';
 import type { VisitFix } from '~/lib/rideGuidance/queries';
 import type { Action, Decision, PositionInput } from '~/lib/rideGuidance/types';
 import { createStation } from '../src/utils/test/factories';
@@ -1021,6 +1022,7 @@ test.each([false, true])(
       ImuSession: CliSession,
       addListener,
       startRide,
+      pauseRide: jest.fn(),
       stopRide: jest.fn(),
       setRideStream: jest.fn(),
       motionClock: () => 155,
@@ -1064,6 +1066,7 @@ test.each([false, true])(
     const clock = jest.fn();
     const retry = jest.fn();
     const stream = startNativeRide({
+      owner: {},
       retry,
       store,
       trial,
@@ -1240,3 +1243,154 @@ test('an undelivered background departure survives the gap and replays the arriv
     step.mock.invocationCallOrder.at(-1) ?? 0
   );
 });
+
+test.each(['ios', 'android'] as const)(
+  '%s refresh delivers queued native decisions once and station changes retain the sensor',
+  (os) => {
+    const expo = require('expo') as typeof import('expo');
+    jest.replaceProperty(Platform, 'OS', os);
+    const native = {
+      ImuSession: CliSession,
+      addListener: jest.fn(
+        (_name: string, _listener: (packet: object) => void) => ({
+          remove: jest.fn(),
+        })
+      ),
+      startRide: jest.fn(),
+      pauseRide: jest.fn(),
+      stopRide: jest.fn(),
+      setRideStream: jest.fn(),
+      motionClock: () => 100,
+    };
+    jest.mocked(expo.requireNativeModule).mockReturnValue(native);
+    jest.mocked(expo.requireOptionalNativeModule).mockReturnValue(native);
+    const { createStore } = require('jotai') as typeof import('jotai');
+    const { rideGuidanceAtom } =
+      require('~/lib/rideGuidance/engine') as typeof import('~/lib/rideGuidance/engine');
+    const { rideTrial, rideEstimator } =
+      require('~/lib/imuRust') as typeof import('~/lib/imuRust');
+    const { startNativeRide } =
+      require('~/lib/nativeRideMotion') as typeof import('~/lib/nativeRideMotion');
+    const { liveCommand } =
+      require('~/lib/imuHandoff') as typeof import('~/lib/imuHandoff');
+    const store = createStore();
+    store.get(rideGuidanceAtom).switchTo('rust');
+    const trial = rideTrial(undefined, store);
+    const monitor = { attach: jest.fn(() => jest.fn()) };
+    const options = {
+      owner: {},
+      store,
+      trial,
+      distance: null,
+      leg: { distanceM: 300, etaSeconds: 40 },
+      magnetic: false,
+      previousMs: null,
+      moving: false,
+      startMidLeg: false,
+      current: () => true,
+      diagnostic: jest.fn(),
+      accept: jest.fn(),
+      clock: jest.fn(),
+      keepGap: () => false,
+      wakeAfterMs: () => null,
+      retry: jest.fn(),
+      monitor,
+    };
+    const original = startNativeRide(options);
+    const [id, session] = native.startRide.mock.calls[0];
+    const emit = native.addListener.mock.calls[0][1];
+    const queued: object[] = [];
+    for (let i = 0; i < 15; i++) {
+      const timestamp = i / 10;
+      const x = i ? 1 : 0;
+      const result = liveCommand(session, {
+        op: 'motion',
+        distance: false,
+        data: {
+          acceleration: { timestamp, x, y: 0, z: 0 },
+          accelerationIncludingGravity: { timestamp, x, y: 0, z: 9.81 },
+          rotationRate: { timestamp, alpha: 0, beta: 0, gamma: 0 },
+        },
+      });
+      if (result)
+        queued.push({ id, trial: JSON.stringify(result), distance: 'null' });
+    }
+    const accept = jest.fn();
+    original?.prepare?.(options.owner);
+    const refreshed = startNativeRide({ ...options, accept }, original);
+    expect(refreshed).toBe(original);
+    expect(native.startRide).toHaveBeenCalledTimes(1);
+    expect(native.pauseRide).not.toHaveBeenCalled();
+    expect(options.clock).not.toHaveBeenCalled();
+    // A newly available distance must start on the native clock, without
+    // skipping the earlier (still queued) trial decisions.
+    const distance = rideEstimator(
+      {
+        ...options.leg,
+        fromId: 1,
+        toId: 2,
+        missingPairs: [],
+      },
+      undefined,
+      store
+    );
+    expect(startNativeRide({ ...options, distance, accept }, refreshed)).toBe(
+      refreshed
+    );
+    const [updatedId, , estimator] = native.startRide.mock.calls[1];
+    expect(updatedId).toBe(id);
+    expect(liveCommand(estimator, { op: 'clock' })).toBe(1400);
+    expect(options.clock).not.toHaveBeenCalled();
+    emit({
+      id,
+      trial: 'null',
+      distance: JSON.stringify({
+        timeMs: 1400,
+        estimate: { arrivalCandidate: true },
+      }),
+    });
+    expect(accept).not.toHaveBeenCalled();
+    for (const packet of queued) {
+      emit(packet);
+      emit(packet);
+    }
+    expect(accept).toHaveBeenCalledTimes(queued.length);
+    expect(accept).toHaveBeenCalledWith(
+      expect.objectContaining({
+        decision: expect.objectContaining({ guardedRestart: 'running' }),
+      })
+    );
+    expect(options.accept).not.toHaveBeenCalled();
+    const nextOwner = {};
+    refreshed?.prepare?.(nextOwner);
+    expect(options.clock).toHaveBeenCalledWith(1400);
+    if (os === 'ios') expect(native.pauseRide).toHaveBeenCalledWith(id);
+    else expect(native.stopRide).toHaveBeenCalledWith(id);
+    expect(monitor.attach.mock.results[0].value).toHaveBeenCalledTimes(1);
+    const next = startNativeRide(
+      { ...options, owner: nextOwner, previousMs: 1400 },
+      refreshed
+    );
+    refreshed?.remove();
+    const nextId = native.startRide.mock.calls[2][0];
+    expect(nextId).not.toBe(id);
+    if (os === 'ios') expect(native.stopRide).not.toHaveBeenCalled();
+    else expect(native.setRideStream).not.toHaveBeenCalledWith('', false);
+    const late = {
+      id,
+      trial: JSON.stringify({
+        timeMs: 1500,
+        decision: { guardedRestart: 'stop' },
+      }),
+      distance: 'null',
+    };
+    emit(late);
+    native.addListener.mock.calls[1][1](late);
+    expect(accept).toHaveBeenCalledTimes(queued.length);
+    expect(options.accept).not.toHaveBeenCalled();
+    next?.remove();
+    expect(native.stopRide).toHaveBeenCalledWith(nextId);
+    if (os === 'android')
+      expect(native.setRideStream).toHaveBeenCalledWith('', false);
+  }
+);

@@ -40,7 +40,11 @@ import type {
   StopTrialObservation,
   StopTrialPhase,
 } from '~/lib/imuStopTrial';
-import { type NativeUpdate, startNativeRide } from '~/lib/nativeRideMotion';
+import {
+  type NativeUpdate,
+  type RideSubscription,
+  startNativeRide,
+} from '~/lib/nativeRideMotion';
 import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import { onMotion, received, withReceipt } from '~/lib/rideGuidance/timing';
 import { getTrackDistance } from '~/lib/trackDistances';
@@ -284,7 +288,7 @@ export const DevImuArrival = () => {
   const nativeSensor = useRef<{
     monitor?: ReturnType<typeof observeMotion>;
     motionModule: Awaited<ReturnType<typeof loadImuShadowSensor>> | null;
-    motionSub: { remove(): void; context?(): void } | null;
+    motionSub: RideSubscription | null;
     fieldSub: { remove(): void } | null;
     fieldStarting: boolean;
     fieldHandler: ((timeMs: number, magnitude: number) => void) | null;
@@ -430,10 +434,6 @@ export const DevImuArrival = () => {
     };
     reportLeg();
     const unsubscribeLeg = store.sub(telemetryEnabledAtom, reportLeg);
-    // Drain the native clock before arming the new station's restart guard.
-    // Quiet frames advance it without waking the previous JS listener.
-    if (nativeSensor.current.motionSub?.context)
-      nativeSensor.current.motionSub.remove();
     const saved = session.current;
     const sameRide =
       !!saved &&
@@ -452,6 +452,7 @@ export const DevImuArrival = () => {
       sameRouteStation(saved.station, origin) &&
       (saved.target == null || sameRouteStation(saved.target, target)) &&
       saved.correction === correction;
+    nativeSensor.current.motionSub?.prepare?.(canKeepRide ? saved : null);
     const carryTrial =
       !canKeepRide &&
       sameRide &&
@@ -1150,7 +1151,6 @@ export const DevImuArrival = () => {
       }
       ride.trial ??= rideTrial(undefined, store);
       const previousSub = nativeSensor.current.motionSub;
-      if (previousSub?.context) previousSub.remove();
       if (!previousSub) sensor.setUpdateInterval(100);
       // For raw inputs, add the next listener before removal so Expo's
       // native EventEmitter never drops to 0 listeners (avoiding stopObserving /
@@ -1302,67 +1302,75 @@ export const DevImuArrival = () => {
         }
       };
       nativeSensor.current.monitor ??= observeMotion(store, 'sensor');
-      const stream = startNativeRide({
-        monitor: nativeSensor.current.monitor,
-        store,
-        trial: ride.trial,
-        distance: ride.distanceEstimator,
-        leg: guidanceLeg,
-        magnetic: magneticGuidance,
-        previousMs: ride.timeMs,
-        moving: midLeg && movingDeparture() != null,
-        startMidLeg: canStartMidLeg(),
-        current,
-        diagnostic,
-        keepGap: () =>
-          ride.awaitingHandoffSample ||
-          (ride.phase === 'running' && AppState.currentState !== 'active'),
-        wakeAfterMs: () => {
-          // The first complete sample disarms the one-shot handoff exception,
-          // even if neither model reports a change of phase.
-          if (ride.awaitingHandoffSample) return 0;
-          const cached = etaDeadline.current;
-          const active = store.get(activeImuDepartureAtom);
-          if (!shadowEnabled || !active?.etaDeparture || active.etaApproaching)
-            return null;
-          if (cached?.departure !== active) return 0;
-          return cached.at == null
-            ? null
-            : Math.max(0, cached.at - monotonicNow());
-        },
-        retry: (data, completed) => {
-          if (completed === undefined) {
-            handleMotion(data);
-            return;
-          }
-          const sample = readMotionSample(data);
-          if (!sample || sample.rotationDegPerSecond == null) return;
-          if (completed?.invalid) guidanceLeg.onInvalidMotion();
-          processMotion(
-            sample.timeMs,
-            sample,
-            data,
-            completed ?? {
-              timeMs: sample.timeMs,
-              decision: null,
-              gap: false,
-              reset: false,
+      const stream = startNativeRide(
+        {
+          owner: ride,
+          monitor: nativeSensor.current.monitor,
+          store,
+          trial: ride.trial,
+          distance: ride.distanceEstimator,
+          leg: guidanceLeg,
+          magnetic: magneticGuidance,
+          previousMs: ride.timeMs,
+          moving: midLeg && movingDeparture() != null,
+          startMidLeg: canStartMidLeg(),
+          current,
+          diagnostic,
+          keepGap: () =>
+            ride.awaitingHandoffSample ||
+            (ride.phase === 'running' && AppState.currentState !== 'active'),
+          wakeAfterMs: () => {
+            // The first complete sample disarms the one-shot handoff exception,
+            // even if neither model reports a change of phase.
+            if (ride.awaitingHandoffSample) return 0;
+            const cached = etaDeadline.current;
+            const active = store.get(activeImuDepartureAtom);
+            if (
+              !shadowEnabled ||
+              !active?.etaDeparture ||
+              active.etaApproaching
+            )
+              return null;
+            if (cached?.departure !== active) return 0;
+            return cached.at == null
+              ? null
+              : Math.max(0, cached.at - monotonicNow());
+          },
+          retry: (data, completed) => {
+            if (completed === undefined) {
+              handleMotion(data);
+              return;
             }
-          );
+            const sample = readMotionSample(data);
+            if (!sample || sample.rotationDegPerSecond == null) return;
+            if (completed?.invalid) guidanceLeg.onInvalidMotion();
+            processMotion(
+              sample.timeMs,
+              sample,
+              data,
+              completed ?? {
+                timeMs: sample.timeMs,
+                decision: null,
+                gap: false,
+                reset: false,
+              }
+            );
+          },
+          accept: (update) =>
+            processMotion(update.timeMs, undefined, undefined, update),
+          clock: (time) => {
+            ride.timeMs = Math.max(time, ride.timeMs ?? time);
+          },
         },
-        accept: (update) =>
-          processMotion(update.timeMs, undefined, undefined, update),
-        clock: (time) => {
-          ride.timeMs = Math.max(time, ride.timeMs ?? time);
-        },
-      });
+        previousSub
+      );
       if (stream) stopFieldSensor();
       else ensureFieldSubscription();
       const nextSub =
         stream ?? sensor.addListener(onMotion(store, handleMotion));
       nativeSensor.current.motionModule = sensor;
       nativeSensor.current.motionSub = nextSub;
-      if (!previousSub?.context) previousSub?.remove();
+      if (previousSub !== nextSub) previousSub?.remove();
       recordStopScore('sensor', {
         kind: 'subscription',
         previousSensorMs: ride.timeMs,

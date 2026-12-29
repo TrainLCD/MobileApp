@@ -27,6 +27,7 @@ public final class TrainLCDImuModule: Module {
   private let subscriber = UUID()
   private let lock = NSLock()
   private var active: String?
+  private var handler: UUID?
 
   private func stop(_ id: String? = nil) {
     lock.lock()
@@ -45,6 +46,8 @@ public final class TrainLCDImuModule: Module {
     lock.lock()
     defer { lock.unlock() }
     active = id
+    let handler = UUID()
+    self.handler = handler
     let hub = SharedDeviceMotionHub.shared
     hub.setUpdateInterval(0.1, for: subscriber)
     hub.addSubscriber(id: subscriber) { [weak self] motion in
@@ -52,7 +55,7 @@ public final class TrainLCDImuModule: Module {
       guard let self else { return }
       self.lock.lock()
       defer { self.lock.unlock() }
-      guard self.active == id else { return }
+      guard self.active == id, self.handler == handler else { return }
       let t = motion.timestamp
       let a = motion.userAcceleration
       let g = motion.gravity
@@ -118,6 +121,11 @@ public final class TrainLCDImuModule: Module {
     Function("motionClock") { ProcessInfo.processInfo.systemUptime * 1000 }
     Function("startRide") { (id: String, trial: ImuSession, distance: ImuSession?, magnetic: Bool) in
       self.start(id, trial, distance, magnetic)
+    }
+    Function("pauseRide") { (id: String) in
+      self.lock.lock()
+      defer { self.lock.unlock() }
+      if self.active == id { self.handler = nil }
     }
     Function("stopRide") { (id: String) in self.stop(id) }
     OnDestroy { self.stop() }
