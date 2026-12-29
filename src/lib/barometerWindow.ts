@@ -129,8 +129,9 @@ export class BarometerWindow {
     };
   }
 
-  // Corroborate a past stop or a brake release after the scheduled run.
-  // Keep the strict sensor-clock cutoff for early short-window arrivals.
+  // For a past stop, a late brake release, or corroborating phone handling.
+  // Before ETA, handling also requires a falling 15 s range and both motion
+  // models. For early short-window stops without that trend use recentRangeHpa(t).
   lastDeliveredRangeHpa(timeMs: number): number | null {
     const latest = this.samples.at(-1);
     if (!latest) return null;
