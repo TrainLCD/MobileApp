@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import type { LocationObject } from 'expo-location';
+import { Platform } from 'react-native';
 import type { VisitFix } from '~/lib/rideGuidance/queries';
 import type { Action, Decision, PositionInput } from '~/lib/rideGuidance/types';
 import { createStation } from '../src/utils/test/factories';
@@ -9,7 +10,10 @@ import { mockEncodeUpdate } from './ride-guidance.transport';
 jest.unmock('~/lib/imuRust');
 jest.unmock('~/lib/gpsRust');
 jest.unmock('~/lib/rideGuidance/session');
-jest.mock('expo', () => ({ requireNativeModule: jest.fn() }));
+jest.mock('expo', () => ({
+  requireNativeModule: jest.fn(),
+  requireOptionalNativeModule: jest.fn(),
+}));
 jest.mock('react-native-nitro-modules', () => ({
   NitroModules: { createHybridObject: jest.fn() },
 }));
@@ -65,8 +69,12 @@ const fix = (
 });
 const runtime = globalThis as typeof globalThis & { __DEV__: boolean };
 const previous = runtime.__DEV__;
+const previousEngine = process.env.EXPO_PUBLIC_RIDE_GUIDANCE;
 afterEach(() => {
   runtime.__DEV__ = previous;
+  if (previousEngine === undefined)
+    delete process.env.EXPO_PUBLIC_RIDE_GUIDANCE;
+  else process.env.EXPO_PUBLIC_RIDE_GUIDANCE = previousEngine;
   operations.length = 0;
   jest.restoreAllMocks();
   jest.clearAllMocks();
@@ -76,6 +84,7 @@ test.each([true, false])(
   'mobile ride engine uses Rust with __DEV__=%s',
   (dev) => {
     runtime.__DEV__ = dev;
+    delete process.env.EXPO_PUBLIC_RIDE_GUIDANCE;
     jest.isolateModules(() => {
       const { ImuShadowEstimator } =
         require('~/lib/imuShadow') as typeof import('~/lib/imuShadow');
@@ -178,8 +187,173 @@ test.each([true, false])(
   }
 );
 
+test.each([true, false])(
+  'explicit TypeScript and comparison builds share the station publisher (__DEV__=%s)',
+  (dev) => {
+    runtime.__DEV__ = dev;
+    process.env.EXPO_PUBLIC_RIDE_GUIDANCE = dev ? 'compare' : 'typescript';
+    jest.isolateModules(() => {
+      const expo = require('expo') as typeof import('expo');
+      jest
+        .mocked(expo.requireOptionalNativeModule)
+        .mockReturnValue({ available: true, ImuSession: CliSession });
+      const { createStore } = require('jotai') as typeof import('jotai');
+      const { rideTrial, rideEstimator } =
+        require('~/lib/imuRust') as typeof import('~/lib/imuRust');
+      const { startImuWindow } =
+        require('~/lib/imuMetrics') as typeof import('~/lib/imuMetrics');
+      const { ImuStopTrial } =
+        require('~/lib/imuStopTrial') as typeof import('~/lib/imuStopTrial');
+      const { ImuShadowEstimator } =
+        require('~/lib/imuShadow') as typeof import('~/lib/imuShadow');
+      const classify = jest.spyOn(ImuStopTrial.prototype, 'step');
+      const estimate = jest.spyOn(ImuShadowEstimator.prototype, 'step');
+      const store = createStore();
+      const { rideGuidanceAtom } =
+        require('~/lib/rideGuidance/engine') as typeof import('~/lib/rideGuidance/engine');
+      expect(store.get(rideGuidanceAtom).mode).toBe(
+        dev ? 'compare' : 'typescript'
+      );
+      const finish = startImuWindow(store);
+      const trial = rideTrial(undefined, store);
+      const estimator = rideEstimator(
+        {
+          fromId: 1,
+          toId: 2,
+          distanceM: 300,
+          etaSeconds: 40,
+          missingPairs: [],
+        },
+        undefined,
+        store
+      );
+      const sample = {
+        timeMs: 100,
+        acceleration: { x: 0, y: 0, z: 0 },
+        accelerationIncludingGravity: { x: 0, y: 0, z: 9.81 },
+        rotationDegPerSecond: 0,
+      };
+      expect(trial.step(sample)).toBeNull();
+      // Three departure detectors also integrate acceleration inside the trial.
+      expect(estimate).toHaveBeenCalledTimes(3);
+      estimate.mockClear();
+      expect(estimator.step(sample)).toEqual(estimator.snapshot());
+      expect(classify).toHaveBeenCalledTimes(1);
+      expect(estimate).toHaveBeenCalledTimes(1);
+      expect(operations).toEqual(
+        dev ? ['resetTrial', 'leg', 'motion', 'estimate'] : []
+      );
+      expect(finish()).toMatchObject({
+        imuTrials: 1,
+        imuEstimates: 1,
+        imuDecisions: 0,
+        imuMatches: dev ? 2 : 0,
+        imuMismatches: 0,
+        imuBridgeErrors: 0,
+        imuDecisionP95Ms: null,
+      });
+    });
+  }
+);
+
+test('one ride mode hands off integrated distance, departure and pressure without replaying outputs', () => {
+  const expo = require('expo') as typeof import('expo');
+  const native = { available: true, ImuSession: CliSession };
+  jest.mocked(expo.requireNativeModule).mockReturnValue(native);
+  jest.mocked(expo.requireOptionalNativeModule).mockReturnValue(native);
+  const { createStore } = require('jotai') as typeof import('jotai');
+  const { rideGuidanceAtom } =
+    require('~/lib/rideGuidance/engine') as typeof import('~/lib/rideGuidance/engine');
+  const { rideEstimator, rideTrial } =
+    require('~/lib/imuRust') as typeof import('~/lib/imuRust');
+  const { startImuWindow } =
+    require('~/lib/imuMetrics') as typeof import('~/lib/imuMetrics');
+  const { BarometerWindow } =
+    require('~/lib/barometerWindow') as typeof import('~/lib/barometerWindow');
+  const { ImuStopTrial } =
+    require('~/lib/imuStopTrial') as typeof import('~/lib/imuStopTrial');
+  const { ImuShadowEstimator } =
+    require('~/lib/imuShadow') as typeof import('~/lib/imuShadow');
+  const { imuDifference } =
+    require('~/lib/imuParity') as typeof import('~/lib/imuParity');
+  const store = createStore();
+  const engine = store.get(rideGuidanceAtom);
+  engine.switchTo('typescript');
+  const finish = startImuWindow(store);
+  const leg = {
+    fromId: 1,
+    toId: 2,
+    distanceM: 300,
+    etaSeconds: 40,
+    missingPairs: [],
+  };
+  const expected = new ImuShadowEstimator(leg, 0);
+  const reference = new ImuStopTrial();
+  const estimator = rideEstimator(leg, 0, store);
+  const diagnostic = jest.fn();
+  const trial = rideTrial(diagnostic, store);
+  const pressure = new BarometerWindow();
+  const invalid = jest.fn();
+  let departure: number | null = null;
+  reference.guidanceLeg = { ...leg, getDepartureSensorMs: () => departure };
+  trial.guidanceLeg = { ...reference.guidanceLeg, onInvalidMotion: invalid };
+  const sample = (i: number) => ({
+    timeMs: i * 100,
+    acceleration: { x: i ? 1 : 0, y: 0, z: 0 },
+    accelerationIncludingGravity: { x: i ? 1 : 0, y: 0, z: 9.81 },
+    rotationDegPerSecond: 0,
+  });
+  for (let i = 0; i < 19; i++) {
+    if (i === 13) {
+      expect(operations).toEqual([]);
+      expect(estimator.snapshot().distanceM).toBeGreaterThan(0);
+      departure = 100;
+      engine.switchTo('rust');
+    }
+    if (i === 15) engine.switchTo('compare');
+    if (i === 17) engine.switchTo('typescript');
+    if (i % 10 === 0) pressure.add(i * 100, 1010 + i / 100);
+    const input = sample(i);
+    expect(trial.addField(input.timeMs, 42)).toBe(
+      reference.addField(input.timeMs, 42)
+    );
+    const actual = trial.step(input, true, undefined, pressure);
+    expect(
+      imuDifference(reference.step(input, true, undefined, pressure), actual)
+    ).toBeNull();
+    expect(
+      imuDifference(
+        expected.step(input, input.timeMs),
+        estimator.step(input, input.timeMs)
+      )
+    ).toBeNull();
+    expect(engine.status.failures).toBe(0);
+  }
+  expect(operations).toContain('motion');
+  expect(operations).toContain('estimate');
+  expect(operations).toContain('resetTrial');
+  expect(
+    diagnostic.mock.calls.filter(([entry]) => entry.reason === 'start')
+  ).toHaveLength(1);
+  expect(finish()).toMatchObject({
+    imuTrials: 19,
+    imuEstimates: 19,
+    imuMatches: 4,
+    imuMismatches: 0,
+    imuBridgeErrors: 0,
+  });
+  trial.step({ ...sample(19), acceleration: null });
+  trial.syncStopped(2000);
+  trial.noteIncompleteMotion(2100);
+  trial.markArrivalApplied();
+  engine.switchTo('rust');
+  expect(trial.lastMotionTimeMs).toBeNull();
+  expect(invalid).toHaveBeenCalledTimes(1);
+  expect(engine.mode).toBe('rust');
+});
+
 it('keeps Metro transforms separate for each ride publisher and the optional profiler', () => {
-  const cacheVersion = (mode?: string, profile?: string) =>
+  const cacheVersion = (mode?: string, profile?: string, imu?: string) =>
     execFileSync(
       process.execPath,
       ['-e', "process.stdout.write(require('./metro.config.js').cacheVersion)"],
@@ -189,6 +363,7 @@ it('keeps Metro transforms separate for each ride publisher and the optional pro
           ...process.env,
           EXPO_PUBLIC_RIDE_GUIDANCE: mode,
           EXPO_PUBLIC_RIDE_PROFILE: profile,
+          EXPO_PUBLIC_IMU_PROFILE: imu,
         },
       }
     );
@@ -197,8 +372,9 @@ it('keeps Metro transforms separate for each ride publisher and the optional pro
     cacheVersion('compare'),
     cacheVersion('rust'),
     cacheVersion('rust', '1'),
+    cacheVersion('rust', '1', '1'),
   ];
-  expect(new Set(versions).size).toBe(4);
+  expect(new Set(versions).size).toBe(5);
   expect(cacheVersion('rust')).toBe(versions[2]);
 });
 
@@ -834,3 +1010,497 @@ describe('ride guidance checkpoints', () => {
     expect(ride.status).toMatchObject({ mode: 'compare', failures: 0 });
   });
 });
+
+test.each([false, true])(
+  'native ride filters quiet events and retains both histories on handoff (failure=%s)',
+  (failure) => {
+    const expo = require('expo') as typeof import('expo');
+    const startRide = jest.fn();
+    const addListener = jest.fn(() => ({ remove: jest.fn() }));
+    const native = {
+      available: true,
+      ImuSession: CliSession,
+      addListener,
+      startRide,
+      pauseRide: jest.fn(),
+      stopRide: jest.fn(),
+      setRideStream: jest.fn(),
+      motionClock: () => 155,
+    };
+    jest.mocked(expo.requireNativeModule).mockReturnValue(native);
+    jest.mocked(expo.requireOptionalNativeModule).mockReturnValue(native);
+    const { createStore } = require('jotai') as typeof import('jotai');
+    const { rideGuidanceAtom } =
+      require('~/lib/rideGuidance/engine') as typeof import('~/lib/rideGuidance/engine');
+    const { rideEstimator, rideTrial } =
+      require('~/lib/imuRust') as typeof import('~/lib/imuRust');
+    const { startImuWindow } =
+      require('~/lib/imuMetrics') as typeof import('~/lib/imuMetrics');
+    const { startNativeRide } =
+      require('~/lib/nativeRideMotion') as typeof import('~/lib/nativeRideMotion');
+    const { liveCommand } =
+      require('~/lib/imuHandoff') as typeof import('~/lib/imuHandoff');
+    const { ImuShadowEstimator } =
+      require('~/lib/imuShadow') as typeof import('~/lib/imuShadow');
+    const store = createStore();
+    const engine = store.get(rideGuidanceAtom);
+    engine.switchTo('rust');
+    const finish = startImuWindow(store);
+    const leg = {
+      fromId: 1,
+      toId: 2,
+      distanceM: 300,
+      etaSeconds: 40,
+      missingPairs: [],
+    };
+    const expected = new ImuShadowEstimator(leg);
+    const distance = rideEstimator(leg, undefined, store);
+    const trial = rideTrial(undefined, store);
+    const { trackWindow, motionReceipt } =
+      require('~/lib/rideGuidance/timing') as typeof import('~/lib/rideGuidance/timing');
+    trackWindow(store, 'native', 1);
+    const accept = jest.fn(
+      () =>
+        performance.now() - (motionReceipt(store) ?? Number.POSITIVE_INFINITY)
+    );
+    const clock = jest.fn();
+    const retry = jest.fn();
+    const stream = startNativeRide({
+      owner: {},
+      retry,
+      store,
+      trial,
+      distance,
+      leg,
+      magnetic: false,
+      previousMs: null,
+      moving: false,
+      startMidLeg: false,
+      current: () => true,
+      diagnostic: jest.fn(),
+      accept,
+      clock,
+      keepGap: () => false,
+      wakeAfterMs: () => null,
+    });
+    expect(stream).toBeDefined();
+    const [id, t, d] = startRide.mock.calls[0];
+    const [, emit] = (addListener as jest.Mock).mock.calls[0];
+    const step = jest.spyOn(trial, 'step');
+    for (let i = 0; i < 15; i++) {
+      const timestamp = i / 10;
+      const acceleration = { x: i ? 1 : 0, y: 0, z: 0, timestamp };
+      const accelerationIncludingGravity = { ...acceleration, z: 9.81 };
+      expected.step({
+        timeMs: i * 100,
+        acceleration,
+        accelerationIncludingGravity,
+        rotationDegPerSecond: 0,
+      });
+      const data = {
+        acceleration,
+        accelerationIncludingGravity,
+        rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp },
+      };
+      const a = liveCommand(t, { op: 'motion', distance: false, data });
+      const b = liveCommand(d, { op: 'motion', distance: true, data });
+      if (a || b)
+        emit({
+          id,
+          receivedMs: 100,
+          trial: JSON.stringify(a),
+          distance: JSON.stringify(b),
+        });
+    }
+    expect(accept).toHaveBeenCalled();
+    expect(accept.mock.results[0].value).toBeGreaterThanOrEqual(55);
+    expect(accept.mock.calls.length).toBeLessThan(15);
+    expect(step).not.toHaveBeenCalled();
+    expect(distance.snapshot().distanceM).toBeGreaterThan(0);
+    if (failure) {
+      const data = { acceleration: { x: 1, y: 0, z: 0, timestamp: 1.5 } };
+      emit({ id, failed: true, retry: JSON.stringify(data) });
+      expect(retry).toHaveBeenCalledWith(data, undefined);
+      expect(retry).toHaveBeenCalledTimes(1);
+    } else engine.switchTo('typescript');
+    stream?.remove();
+    expect(engine.mode).toBe('typescript');
+    expect(clock).toHaveBeenCalledWith(1400);
+    expect(trial.lastMotionTimeMs).toBe(1400);
+    expect(distance.snapshot()).toEqual(expected.snapshot());
+    expect(finish()).toMatchObject({
+      imuTrials: 15,
+      imuEstimates: 15,
+      imuBridgeErrors: Number(failure),
+    });
+  }
+);
+
+test('an undelivered background departure survives the gap and replays the arrival before the next motion', () => {
+  const expo = require('expo') as typeof import('expo');
+  jest
+    .mocked(expo.requireNativeModule)
+    .mockReturnValue({ ImuSession: CliSession });
+  const { createStore } = require('jotai') as typeof import('jotai');
+  const { rideGuidanceAtom } =
+    require('~/lib/rideGuidance/engine') as typeof import('~/lib/rideGuidance/engine');
+  const { rideTrial } =
+    require('~/lib/imuRust') as typeof import('~/lib/imuRust');
+  const { liveTargets, liveCommand } =
+    require('~/lib/imuHandoff') as typeof import('~/lib/imuHandoff');
+  const { ImuStopTrial } =
+    require('~/lib/imuStopTrial') as typeof import('~/lib/imuStopTrial');
+  const store = createStore();
+  const engine = store.get(rideGuidanceAtom);
+  engine.switchTo('rust');
+  const trial = rideTrial(undefined, store);
+  const reference = new ImuStopTrial();
+  const session = liveTargets.get(trial)?.();
+  if (!session) throw new Error('Expected a native session');
+  liveCommand(session, {
+    op: 'configure',
+    magnetic: false,
+    moving: false,
+    keepGap: false,
+    background: true,
+    startMidLeg: true,
+    leg: { distanceM: 1000, etaSeconds: 120, tracksDeparture: true },
+  });
+  reference.guidanceLeg = {
+    distanceM: 1000,
+    etaSeconds: 120,
+    getMidLegStartMs: () => 0,
+    getDepartureSensorMs: () => null,
+  };
+  function frame(i: number, x: number) {
+    const timestamp = i / 10;
+    return {
+      acceleration: { timestamp, x, y: 0, z: 0 },
+      accelerationIncludingGravity: { timestamp, x, y: 0, z: 9.81 },
+      rotationRate: { timestamp, alpha: 0, beta: 0, gamma: 0 },
+    };
+  }
+  const motion = (i: number, x: number) =>
+    liveCommand<{
+      decision: ReturnType<typeof reference.step>;
+      reset: boolean;
+      gap: boolean;
+    } | null>(session, { op: 'motion', distance: false, data: frame(i, x) });
+  let i = 0;
+  for (; i < 20; i++) {
+    const x = i ? 1 : 0;
+    const decision = reference.step({
+      ...frame(i, x),
+      timeMs: i * 100,
+      rotationDegPerSecond: 0,
+    });
+    const actual = motion(i, x);
+    expect(actual?.decision?.guardedRestart).toBe(decision?.guardedRestart);
+    if (decision?.guardedRestart === 'running') break;
+  }
+  expect(i).toBeLessThan(20);
+  // Do not acknowledge the running decision until after the 600 ms gap.
+  i += 6;
+  reference.guidanceLeg.getMidLegStartMs = () => null;
+  const afterGap = reference.step({
+    ...frame(i, 0),
+    timeMs: i * 100,
+    rotationDegPerSecond: 0,
+  });
+  const result = motion(i, 0);
+  expect(result).toMatchObject({ gap: true, reset: false });
+  expect(result?.decision?.guardedRestart).toBe(afterGap?.guardedRestart);
+  const comparison = { observedMs: i * 100, acceptedMs: i * 100 };
+  const send = session.send.bind(session);
+  jest.spyOn(session, 'send').mockImplementation((input) => {
+    const output = send(input);
+    // Simulate a sensor callback immediately after Rust releases its lock.
+    if (JSON.parse(input).kind === 'applied') motion(i + 1, 0);
+    return output;
+  });
+  trial.markArrivalApplied(comparison);
+  const applied = jest.spyOn(ImuStopTrial.prototype, 'markArrivalApplied');
+  const starts: (number | null | undefined)[] = [];
+  const original = ImuStopTrial.prototype.step;
+  const step = jest
+    .spyOn(ImuStopTrial.prototype, 'step')
+    .mockImplementation(function (
+      this: InstanceType<typeof ImuStopTrial>,
+      ...args
+    ) {
+      starts.push(this.guidanceLeg?.getMidLegStartMs?.());
+      return original.apply(this, args);
+    });
+  engine.switchTo('typescript');
+  expect(trial.lastMotionTimeMs).toBe((i + 1) * 100);
+  expect(starts).toEqual([...Array(i - 5).fill(0), null, null]);
+  expect(applied).toHaveBeenCalledTimes(1);
+  expect(applied).toHaveBeenCalledWith(comparison);
+  expect(applied.mock.invocationCallOrder[0]).toBeGreaterThan(
+    step.mock.invocationCallOrder.at(-2) ?? Number.POSITIVE_INFINITY
+  );
+  expect(applied.mock.invocationCallOrder[0]).toBeLessThan(
+    step.mock.invocationCallOrder.at(-1) ?? 0
+  );
+});
+
+test.each(['ios', 'android'] as const)(
+  '%s refresh delivers queued native decisions once and station changes retain the sensor',
+  (os) => {
+    const expo = require('expo') as typeof import('expo');
+    jest.replaceProperty(Platform, 'OS', os);
+    const native = {
+      ImuSession: CliSession,
+      addListener: jest.fn(
+        (_name: string, _listener: (packet: object) => void) => ({
+          remove: jest.fn(),
+        })
+      ),
+      startRide: jest.fn(),
+      pauseRide: jest.fn(),
+      stopRide: jest.fn(),
+      setRideStream: jest.fn(),
+      motionClock: () => 100,
+    };
+    jest.mocked(expo.requireNativeModule).mockReturnValue(native);
+    jest.mocked(expo.requireOptionalNativeModule).mockReturnValue(native);
+    const { createStore } = require('jotai') as typeof import('jotai');
+    const { rideGuidanceAtom } =
+      require('~/lib/rideGuidance/engine') as typeof import('~/lib/rideGuidance/engine');
+    const { rideTrial, rideEstimator } =
+      require('~/lib/imuRust') as typeof import('~/lib/imuRust');
+    const { startNativeRide } =
+      require('~/lib/nativeRideMotion') as typeof import('~/lib/nativeRideMotion');
+    const { liveCommand } =
+      require('~/lib/imuHandoff') as typeof import('~/lib/imuHandoff');
+    const store = createStore();
+    store.get(rideGuidanceAtom).switchTo('rust');
+    const trial = rideTrial(undefined, store);
+    const monitor = { attach: jest.fn(() => jest.fn()) };
+    const options = {
+      owner: {},
+      store,
+      trial,
+      distance: null,
+      leg: { distanceM: 300, etaSeconds: 40 },
+      magnetic: false,
+      previousMs: null,
+      moving: false,
+      startMidLeg: false,
+      current: () => true,
+      diagnostic: jest.fn(),
+      accept: jest.fn(),
+      clock: jest.fn(),
+      keepGap: () => false,
+      wakeAfterMs: () => null,
+      retry: jest.fn(),
+      monitor,
+    };
+    const original = startNativeRide(options);
+    const [id, session] = native.startRide.mock.calls[0];
+    const emit = native.addListener.mock.calls[0][1];
+    const queued: object[] = [];
+    for (let i = 0; i < 15; i++) {
+      const timestamp = i / 10;
+      const x = i ? 1 : 0;
+      const result = liveCommand(session, {
+        op: 'motion',
+        distance: false,
+        data: {
+          acceleration: { timestamp, x, y: 0, z: 0 },
+          accelerationIncludingGravity: { timestamp, x, y: 0, z: 9.81 },
+          rotationRate: { timestamp, alpha: 0, beta: 0, gamma: 0 },
+        },
+      });
+      if (result)
+        queued.push({ id, trial: JSON.stringify(result), distance: 'null' });
+    }
+    const accept = jest.fn();
+    original?.prepare?.(options.owner);
+    const refreshed = startNativeRide({ ...options, accept }, original);
+    expect(refreshed).toBe(original);
+    expect(native.startRide).toHaveBeenCalledTimes(1);
+    expect(native.pauseRide).not.toHaveBeenCalled();
+    expect(options.clock).not.toHaveBeenCalled();
+    // A newly available distance must start on the native clock, without
+    // skipping the earlier (still queued) trial decisions.
+    const distance = rideEstimator(
+      {
+        ...options.leg,
+        fromId: 1,
+        toId: 2,
+        missingPairs: [],
+      },
+      undefined,
+      store
+    );
+    expect(startNativeRide({ ...options, distance, accept }, refreshed)).toBe(
+      refreshed
+    );
+    const [updatedId, , estimator] = native.startRide.mock.calls[1];
+    expect(updatedId).toBe(id);
+    expect(liveCommand(estimator, { op: 'clock' })).toBe(1400);
+    expect(options.clock).not.toHaveBeenCalled();
+    emit({
+      id,
+      trial: 'null',
+      distance: JSON.stringify({
+        timeMs: 1400,
+        estimate: { arrivalCandidate: true },
+      }),
+    });
+    expect(accept).not.toHaveBeenCalled();
+    for (const packet of queued) {
+      emit(packet);
+      emit(packet);
+    }
+    expect(accept).toHaveBeenCalledTimes(queued.length);
+    expect(accept).toHaveBeenCalledWith(
+      expect.objectContaining({
+        decision: expect.objectContaining({ guardedRestart: 'running' }),
+      })
+    );
+    expect(options.accept).not.toHaveBeenCalled();
+    const nextOwner = {};
+    refreshed?.prepare?.(nextOwner);
+    expect(options.clock).toHaveBeenCalledWith(1400);
+    if (os === 'ios') expect(native.pauseRide).toHaveBeenCalledWith(id);
+    else expect(native.stopRide).toHaveBeenCalledWith(id);
+    expect(monitor.attach.mock.results[0].value).toHaveBeenCalledTimes(1);
+    const next = startNativeRide(
+      { ...options, owner: nextOwner, previousMs: 1400 },
+      refreshed
+    );
+    refreshed?.remove();
+    const nextId = native.startRide.mock.calls[2][0];
+    expect(nextId).not.toBe(id);
+    if (os === 'ios') expect(native.stopRide).not.toHaveBeenCalled();
+    else expect(native.setRideStream).not.toHaveBeenCalledWith('', false);
+    const late = {
+      id,
+      trial: JSON.stringify({
+        timeMs: 1500,
+        decision: { guardedRestart: 'stop' },
+      }),
+      distance: 'null',
+    };
+    emit(late);
+    native.addListener.mock.calls[1][1](late);
+    expect(accept).toHaveBeenCalledTimes(queued.length);
+    expect(options.accept).not.toHaveBeenCalled();
+    next?.remove();
+    expect(native.stopRide).toHaveBeenCalledWith(nextId);
+    if (os === 'android')
+      expect(native.setRideStream).toHaveBeenCalledWith('', false);
+  }
+);
+
+test.each([
+  { timeMs: 1300, decision: true, retry: false },
+  { timeMs: 1400, decision: true, retry: false },
+  { timeMs: 1400, decision: false, retry: false },
+  { timeMs: 1500, decision: true, retry: true },
+])(
+  'distance failure at $timeMs (decision=$decision) after replacing the estimator at 1400',
+  ({ timeMs, decision, retry }) => {
+    const expo = require('expo') as typeof import('expo');
+    const native = {
+      ImuSession: CliSession,
+      startRide: jest.fn(),
+      stopRide: jest.fn(),
+      pauseRide: jest.fn(),
+      setRideStream: jest.fn(),
+      motionClock: () => 100,
+      addListener: jest.fn(
+        (_name: string, _listener: (packet: object) => void) => ({
+          remove: jest.fn(),
+        })
+      ),
+    };
+    jest.mocked(expo.requireNativeModule).mockReturnValue(native);
+    jest.mocked(expo.requireOptionalNativeModule).mockReturnValue(native);
+    const { createStore } = require('jotai') as typeof import('jotai');
+    const { rideGuidanceAtom } =
+      require('~/lib/rideGuidance/engine') as typeof import('~/lib/rideGuidance/engine');
+    const { rideEstimator, rideTrial } =
+      require('~/lib/imuRust') as typeof import('~/lib/imuRust');
+    const { startNativeRide } =
+      require('~/lib/nativeRideMotion') as typeof import('~/lib/nativeRideMotion');
+    const store = createStore();
+    const engine = store.get(rideGuidanceAtom);
+    engine.switchTo('rust');
+    const leg = {
+      distanceM: 300,
+      etaSeconds: 40,
+      fromId: 1,
+      toId: 2,
+      missingPairs: [],
+    };
+    const options = {
+      store,
+      owner: {},
+      trial: rideTrial(undefined, store),
+      leg,
+      distance: rideEstimator(leg, undefined, store),
+      magnetic: false,
+      previousMs: 1000,
+      moving: false,
+      startMidLeg: false,
+      current: () => true,
+      diagnostic: jest.fn(),
+      accept: jest.fn(),
+      clock: jest.fn(),
+      keepGap: () => false,
+      wakeAfterMs: () => null,
+      retry: jest.fn(),
+    };
+    const stream = startNativeRide(options);
+    const [id, session] = native.startRide.mock.calls[0];
+    const emit = native.addListener.mock.calls[0][1];
+    const { liveCommand } =
+      require('~/lib/imuHandoff') as typeof import('~/lib/imuHandoff');
+    const data = (timestamp: number) => ({
+      acceleration: { timestamp, x: 0, y: 0, z: 0 },
+      accelerationIncludingGravity: { timestamp, x: 0, y: 0, z: 9.81 },
+      rotationRate: { timestamp, alpha: 0, beta: 0, gamma: 0 },
+    });
+    liveCommand(session, { op: 'motion', distance: false, data: data(1.4) });
+    const nextLeg = { ...leg, distanceM: 310 };
+    const next = {
+      ...options,
+      leg: nextLeg,
+      distance: rideEstimator(nextLeg, undefined, store),
+      retry: jest.fn(),
+      accept: jest.fn(),
+    };
+    expect(startNativeRide(next, stream)).toBe(stream);
+    const completed = decision
+      ? {
+          timeMs,
+          decision: { guardedRestart: 'running' },
+          gap: false,
+          reset: false,
+        }
+      : null;
+    const input = data(timeMs / 1000);
+    const packet = {
+      id,
+      failed: true,
+      trial: JSON.stringify(completed),
+      retry: JSON.stringify(input),
+    };
+    emit(packet);
+    emit(packet);
+    expect(engine.mode).toBe('typescript');
+    expect(next.retry).toHaveBeenCalledTimes(Number(retry));
+    if (retry) expect(next.retry).toHaveBeenCalledWith(input, completed);
+    expect(next.accept).toHaveBeenCalledTimes(Number(decision && !retry));
+    if (decision && !retry)
+      expect(next.accept).toHaveBeenCalledWith(
+        expect.objectContaining({ ...completed, estimate: undefined })
+      );
+    expect(options.retry).not.toHaveBeenCalled();
+    expect(options.accept).not.toHaveBeenCalled();
+    stream?.remove();
+  }
+);

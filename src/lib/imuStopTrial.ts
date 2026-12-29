@@ -1,5 +1,5 @@
 import forest from '../../assets/imu/stop-forest.json';
-import type { BarometerEvidence, BarometerWindow } from './barometerWindow';
+import type { BarometerEvidence, TrialPressure } from './barometerWindow';
 import {
   DEPARTURE_ACCEL,
   DEPARTURE_SECONDS,
@@ -2414,7 +2414,7 @@ export class ImuStopTrial {
   // Guidance may have advanced to a station that the reference never detected.
   // Retain that accepted trajectory as the fallback for subsequent live legs.
   private committedGuidance: GuidedStop | null = null;
-  private pressureSeries?: symbol;
+  private pressureSeries?: number;
   private tunnelPeakRangeHpa = 0;
   private tunnelStableSinceMs: number | null = null;
   private magneticScores: {
@@ -2529,7 +2529,7 @@ export class ImuStopTrial {
     stop: number,
     rest: number | null,
     pressure: BarometerEvidence,
-    pressureWindow: BarometerWindow | null | undefined
+    pressureWindow: TrialPressure | null | undefined
   ) {
     const evidence = this.handlingStop;
     if (!evidence && magneticSd <= ROTATION_FIELD_CUTOFF) return false;
@@ -2723,7 +2723,7 @@ export class ImuStopTrial {
     sample: MotionSample,
     useMagneticGuidance = false,
     diagnose = this.diagnose,
-    pressureWindow?: BarometerWindow | null
+    pressureWindow?: TrialPressure | null
   ): StopTrialObservation | null {
     const t = sample.timeMs;
     if (!Number.isFinite(t) || (this.previous && t <= this.previous.timeMs))

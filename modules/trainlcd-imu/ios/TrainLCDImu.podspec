@@ -10,6 +10,7 @@ Pod::Spec.new do |s|
   s.swift_version = '5.9'
   s.static_framework = true
   s.dependency 'ExpoModulesCore'
+  s.dependency 'ExpoSensors'
   s.dependency 'NitroModules'
   s.source_files = '*.{swift,mm}'
   s.vendored_frameworks = 'TrainLCDImuCore.xcframework'

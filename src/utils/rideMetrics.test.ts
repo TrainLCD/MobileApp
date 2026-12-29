@@ -526,3 +526,129 @@ test('a recording finished before boarding cannot inherit another ride', () => {
   tools.clear();
   finish();
 });
+
+test('IMU decisions retain their receipt and trial across station switches but never cross consent windows', () => {
+  const { store, engine, consent } = setup();
+  // Exercise the Rust wire contract under a fake clock. The CLI replay tests
+  // cover the same handoff with the real native model.
+  const bridge =
+    require('~/lib/rideSession') as typeof import('~/lib/rideSession');
+  const { ImuStopTrial } =
+    require('~/lib/imuStopTrial') as typeof import('~/lib/imuStopTrial');
+  const model = new ImuStopTrial();
+  const send = jest.fn((event: import('~/lib/imuParity').ImuEvent) => {
+    if (event.kind !== 'motion') throw new Error(event.kind);
+    const decision = model.step(event.sample);
+    return { decision, lastMotionTimeMs: model.lastMotionTimeMs };
+  });
+  jest
+    .spyOn(bridge, 'openRideSession')
+    .mockReturnValue(
+      Object.assign(send, { session: { send: jest.fn() } }) as ReturnType<
+        typeof bridge.openRideSession
+      >
+    );
+  const { rideTrial } =
+    jest.requireActual<typeof import('~/lib/imuRust')>('~/lib/imuRust');
+  const { onMotion } =
+    require('~/lib/rideGuidance/timing') as typeof import('~/lib/rideGuidance/timing');
+  const finish = measureRide(store);
+  const trial = rideTrial(undefined, store);
+  const accept = onMotion(store, (i: number) => {
+    jest.advanceTimersByTime(4);
+    const x = i ? 1 : 0;
+    return trial.step({
+      timeMs: i * 100,
+      acceleration: { x, y: 0, z: 0 },
+      accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+      rotationDegPerSecond: 0,
+    });
+  });
+  for (let i = 0; i <= 11; i++) accept(i);
+  engine.switchTo('typescript');
+  accept(12);
+  expect(send).toHaveBeenCalledTimes(12);
+  finish();
+  expect(sent()[0]).toMatchObject({
+    mode: 'rust',
+    imuTrials: 12,
+    imuEstimates: 0,
+    imuDecisions: 1,
+    imuP95Ms: 0,
+    imuDecisionP95Ms: 4,
+    imuTotalMs: 0,
+  });
+  expect(sent()[1]).not.toHaveProperty('imuTrials');
+  expect(sent()[2]).toMatchObject({
+    mode: 'typescript',
+    imuTrials: 1,
+    imuEstimates: 0,
+  });
+  const withdraw = measureRide(store);
+  accept(13);
+  consent(false);
+  withdraw();
+  expect(sent()).toHaveLength(3);
+  consent(true);
+  measureRide(store)();
+  expect(sent()[3]).toMatchObject({
+    imuTrials: 0,
+    imuP95Ms: null,
+    imuDecisionP95Ms: null,
+  });
+});
+
+test('a Rust IMU bridge failure closes the old window and counts the retry only once', () => {
+  const { store, engine } = setup();
+  const bridge =
+    require('~/lib/rideSession') as typeof import('~/lib/rideSession');
+  const { rideTrial, rideEstimator } =
+    jest.requireActual<typeof import('~/lib/imuRust')>('~/lib/imuRust');
+  const send = jest
+    .fn()
+    .mockReturnValueOnce({ decision: null, lastMotionTimeMs: 100 })
+    .mockImplementationOnce(() => {
+      throw new bridge.RideBridgeError();
+    });
+  jest
+    .spyOn(bridge, 'openRideSession')
+    .mockReturnValue(Object.assign(send, { session: { send: jest.fn() } }));
+  const finish = measureRide(store);
+  const diagnostic = jest.fn();
+  const trial = rideTrial(diagnostic, store);
+  const sample = {
+    timeMs: 100,
+    acceleration: { x: 0, y: 0, z: 0 },
+    accelerationIncludingGravity: { x: 0, y: 0, z: 9.81 },
+    rotationDegPerSecond: 0,
+  };
+  trial.step(sample);
+  trial.step({ ...sample, timeMs: 200 });
+  expect(engine.status).toMatchObject({ mode: 'typescript', failures: 1 });
+  expect(trial.lastMotionTimeMs).toBe(200);
+  expect(diagnostic).toHaveBeenCalledTimes(1);
+  rideEstimator(
+    { fromId: 1, toId: 2, distanceM: 300, etaSeconds: 40, missingPairs: [] },
+    undefined,
+    store
+  ).step(sample);
+  expect(send).toHaveBeenCalledTimes(2);
+  finish();
+  expect(sent()).toMatchObject([
+    { kind: 'summary', mode: 'rust', imuTrials: 1, imuBridgeErrors: 1 },
+    {
+      kind: 'switch',
+      op: 'imu',
+      reason: 'bridge_error',
+      fromMode: 'rust',
+      toMode: 'typescript',
+    },
+    {
+      kind: 'summary',
+      mode: 'typescript',
+      imuTrials: 1,
+      imuEstimates: 1,
+      imuBridgeErrors: 0,
+    },
+  ]);
+});

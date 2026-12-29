@@ -3,6 +3,7 @@ import { motionInput } from './imuParity';
 import { ImuShadowEstimator } from './imuShadow';
 import type { Recording } from './imuShadowRecording';
 import { ImuStopTrial, type StopTrialPhase } from './imuStopTrial';
+import type { EnergyMeter } from './rideGuidance/measurements';
 
 type Profile = {
   samples: number;
@@ -94,7 +95,10 @@ export function profileTypeScript(
 }
 
 let profiling = false;
-export async function profileLastRide(engine: 'rust' | 'typescript') {
+export async function profileLastRide(
+  engine: 'rust' | 'typescript',
+  meter?: EnergyMeter
+) {
   if (!__DEV__ || profiling || (engine !== 'rust' && engine !== 'typescript'))
     throw new Error('Unavailable IMU profile');
   const { getLastImuShadowRecording } =
@@ -104,6 +108,9 @@ export async function profileLastRide(engine: 'rust' | 'typescript') {
     throw new Error('Finish an IMU recording first');
   profiling = true;
   try {
+    const { sample, interval } =
+      require('./rideGuidance/measurements') as typeof import('./rideGuidance/measurements');
+    const started = sample(meter);
     const start = performance.now();
     const input = profileInput(recording);
     let report: Profile;
@@ -120,7 +127,12 @@ export async function profileLastRide(engine: 'rust' | 'typescript') {
       if (!output) throw new Error('Native IMU replay failed');
       report = JSON.parse(output);
     }
-    return { engine, ...report, totalMs: performance.now() - start };
+    return {
+      engine,
+      ...report,
+      totalMs: performance.now() - start,
+      ...interval(started, sample(meter)),
+    };
   } finally {
     profiling = false;
   }

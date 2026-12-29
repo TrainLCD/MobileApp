@@ -26,7 +26,17 @@ fn millis(timestamp: Option<f64>) -> Option<f64> {
 }
 
 impl Measurement {
-    fn sample(self) -> Option<Sample> {
+    pub(super) fn total(&self) -> Option<Vector> {
+        self.acceleration_including_gravity
+            .as_ref()
+            .map(|raw| raw.value)
+    }
+
+    pub(super) fn time(&self) -> Option<f64> {
+        millis(self.acceleration.as_ref()?.timestamp)
+    }
+
+    pub(super) fn sample(self) -> Option<Sample> {
         let acceleration = self.acceleration?;
         let time_ms = millis(acceleration.timestamp)?;
         let within =

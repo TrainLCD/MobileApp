@@ -28,7 +28,7 @@ struct Evidence {
 }
 
 // Missing evidence with assistance enabled is distinct from disabling assistance.
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Serialize, Default, Clone, Copy)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Pressure {
     series: Option<u64>,
@@ -36,7 +36,44 @@ pub(super) struct Pressure {
     recent: Option<f64>,
     delivered: Option<f64>,
 }
+type PressureReading = (f64, f64, Option<f64>, Option<bool>, bool);
 impl Pressure {
+    pub(super) fn from_reading(
+        series: Option<u64>,
+        reading: Option<PressureReading>,
+        recent: Option<f64>,
+        delivered: Option<f64>,
+    ) -> Self {
+        let evidence = series.map(|_| match reading {
+            Some((t, p, range, stable, stale)) => Evidence {
+                status: if stale {
+                    Stale
+                } else {
+                    match stable {
+                        None => Warming,
+                        Some(true) => Stable,
+                        Some(false) => Variable,
+                    }
+                },
+                sample_sensor_ms: Some(t),
+                pressure_hpa: Some(p),
+                range_hpa: range,
+            },
+            None => Evidence {
+                status: Missing,
+                sample_sensor_ms: None,
+                pressure_hpa: None,
+                range_hpa: None,
+            },
+        });
+        Self {
+            series,
+            evidence,
+            recent,
+            delivered,
+        }
+    }
+
     fn variable(&self) -> bool {
         self.evidence.is_some_and(|e| e.status == Variable)
     }
@@ -562,6 +599,9 @@ impl Trial {
         if self.assisted.as_ref().is_some_and(|a| a.phase == Stop) {
             self.committed = self.assisted.take()
         }
+    }
+    pub(super) fn running(&self) -> bool {
+        self.live().phase == Running
     }
     pub fn calibrating(&self) -> bool {
         self.live().calibrating()

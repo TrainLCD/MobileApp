@@ -78,7 +78,7 @@ export type ModeChange = {
   fromMode: Mode;
   toMode: Mode;
   reason: 'manual' | 'bridge_error' | 'mismatch';
-  op: Action['op'] | Query['op'] | null;
+  op: Action['op'] | Query['op'] | 'imu' | null;
   mismatchField?: string;
 };
 
@@ -187,6 +187,13 @@ export class RideGuidance {
   private native?: ReturnType<typeof openGuidanceSession>;
   private history = emptyHistory();
   private selected: Mode;
+  private readonly modeListeners = new Set<() => void>();
+  onModeChange(listener: () => void) {
+    this.modeListeners.add(listener);
+    return () => {
+      this.modeListeners.delete(listener);
+    };
+  }
   private matches = 0;
   private failures = 0;
   private generation = 0;
@@ -329,6 +336,7 @@ export class RideGuidance {
       op,
       ...(mismatchField ? { mismatchField } : {}),
     });
+    for (const listener of [...this.modeListeners]) listener();
   }
 
   private session() {
@@ -400,6 +408,12 @@ export class RideGuidance {
         this.metrics?.compared(rustMs, end - start);
     }
     return expected;
+  }
+
+  rollbackImu(reason: 'mismatch' | 'bridge_error') {
+    // The IMU summary already records the allowlisted field, if known.
+    this.failures++;
+    this.changeMode('typescript', reason, 'imu');
   }
 
   private rollback(op: NonNullable<ModeChange['op']>, field?: string) {
