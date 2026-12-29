@@ -1,4 +1,4 @@
-import { fireEvent, render } from '@testing-library/react-native';
+import { act, fireEvent, render } from '@testing-library/react-native';
 import { createStore, Provider } from 'jotai';
 import { Platform } from 'react-native';
 import { STORAGE_KEYS } from '~/constants';
@@ -7,6 +7,7 @@ import {
   REMOTE_TTS_OVERRIDE,
   resetRemoteTTSOverrideForTests,
 } from '~/lib/remoteTTSOverride';
+import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import { storage } from '~/lib/storage';
 import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
@@ -23,6 +24,8 @@ import {
   resetDialogPresentationForTests,
 } from '~/utils/dialogPresentation';
 import * as appVariant from '~/utils/isDevApp';
+import { measureRide } from '~/utils/rideMetrics';
+import * as observations from '~/utils/rideObservation';
 import * as telemetryConfig from '~/utils/telemetryConfig';
 import ExperimentalSettingsScreen from './ExperimentalSettings';
 
@@ -40,6 +43,13 @@ jest.mock('react-native-app-clip', () => ({
   isClip: () => mockIsClip,
 }));
 
+jest.mock('~/lib/rideGuidance/session', () => ({
+  configuredMode: 'compare',
+  openGuidanceSession: () => {
+    throw new Error('unavailable');
+  },
+}));
+
 jest.mock('~/utils/telemetryConfig', () => ({
   __esModule: true,
   isTelemetryEnabledByBuild: true,
@@ -51,7 +61,9 @@ jest.mock('~/components/SettingsHeader', () => ({
 }));
 jest.mock('~/components/Button', () => () => null);
 jest.mock('~/translation', () => ({
-  translate: jest.fn((key: string) => key),
+  translate: jest.fn((key: string, params?: { mode: string }) =>
+    params?.mode ? `${key}:${params.mode}` : key
+  ),
   isJapanese: false,
 }));
 
@@ -87,6 +99,110 @@ describe('ExperimentalSettingsScreen', () => {
     jest.restoreAllMocks();
     resetDialogPresentationForTests();
     resetRemoteTTSOverrideForTests();
+    storage.remove(STORAGE_KEYS.RIDE_GUIDANCE_MODE);
+  });
+
+  it.each(['ios', 'android'] as const)(
+    'switches the same ride immediately on %s and restores the saved option',
+    (os) => {
+      jest.replaceProperty(Platform, 'OS', os);
+      jest.replaceProperty(appVariant, 'isDevApp', os === 'ios');
+      const screen = renderWithStore();
+      const engine = screen.store.get(rideGuidanceAtom);
+      const send = jest
+        .spyOn(observations, 'sendRideEvent')
+        .mockResolvedValue(true);
+      const finish = measureRide(screen.store);
+      const press = (label: string) =>
+        fireEvent.press(screen.getByLabelText(label));
+      expect(
+        screen.getByText(/rideGuidanceActive:rideGuidanceCompare/)
+      ).toBeTruthy();
+      press('TypeScript');
+      expect(engine.mode).toBe('typescript');
+      expect(createStore().get(rideGuidanceAtom).mode).toBe('typescript');
+      expect(
+        screen.getByLabelText('TypeScript').props.accessibilityState.checked
+      ).toBe(true);
+      press('Rust');
+      press('Rust');
+      expect(screen.store.get(rideGuidanceAtom)).toBe(engine);
+      expect(engine.mode).toBe('rust');
+      expect(createStore().get(rideGuidanceAtom).mode).toBe('rust');
+      expect(screen.getByText(/rideGuidanceActive:Rust/)).toBeTruthy();
+      press('rideGuidanceDefault');
+      expect(engine.mode).toBe('compare');
+      expect(createStore().get(rideGuidanceAtom).mode).toBe('compare');
+      finish();
+      const switches = send.mock.calls
+        .map(([, , , event]) => event)
+        .filter((event) => event.kind === 'switch');
+      expect(switches).toMatchObject([
+        {
+          fromMode: 'compare',
+          toMode: 'typescript',
+          reason: 'manual',
+          op: null,
+        },
+        { fromMode: 'typescript', toMode: 'rust', reason: 'manual', op: null },
+        { fromMode: 'rust', toMode: 'compare', reason: 'manual', op: null },
+      ]);
+      expect(screen.store.get(tuningState).telemetryEnabled).toBe(false);
+    }
+  );
+
+  it('shows the actual mode after rollback and only retries on explicit selection', () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    storage.set(STORAGE_KEYS.RIDE_GUIDANCE_MODE, 'rust');
+    const screen = renderWithStore();
+    const engine = screen.store.get(rideGuidanceAtom);
+    expect(engine.mode).toBe('rust');
+    act(() => {
+      engine.send({ op: 'restart' });
+    });
+    expect(screen.getByText(/rideGuidanceActive:TypeScript/)).toBeTruthy();
+    expect(screen.getByLabelText('Rust').props.accessibilityState.checked).toBe(
+      true
+    );
+    expect(storage.getString(STORAGE_KEYS.RIDE_GUIDANCE_MODE)).toBe('rust');
+    fireEvent.press(screen.getByLabelText('Rust'));
+    expect(engine.mode).toBe('rust');
+  });
+
+  it('keeps the build default on invalid settings and failed writes', () => {
+    storage.set(STORAGE_KEYS.RIDE_GUIDANCE_MODE, 'invalid');
+    const screen = renderWithStore();
+    const engine = screen.store.get(rideGuidanceAtom);
+    expect(engine.mode).toBe('compare');
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(storage, 'set').mockImplementationOnce(() => {
+      throw new Error('storage failure');
+    });
+    fireEvent.press(screen.getByLabelText('Rust'));
+    expect(engine.mode).toBe('compare');
+    expect(
+      screen.getByLabelText('rideGuidanceDefault').props.accessibilityState
+        .checked
+    ).toBe(true);
+    expect(getDialogPresentationSnapshot().request?.message).toBe(
+      'failedToSavePreference'
+    );
+  });
+
+  it('uses the build default if reading the preference fails', () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(storage, 'getString').mockImplementationOnce(() => {
+      throw new Error('storage failure');
+    });
+    expect(createStore().get(rideGuidanceAtom).mode).toBe('compare');
+  });
+
+  it('does not offer a native engine override on web', () => {
+    jest.replaceProperty(Platform, 'OS', 'web');
+    storage.set(STORAGE_KEYS.RIDE_GUIDANCE_MODE, 'rust');
+    const screen = renderWithStore();
+    expect(screen.queryByText('rideGuidanceTitle')).toBeNull();
+    expect(screen.store.get(rideGuidanceAtom).mode).toBe('compare');
   });
 
   it('uses the existing telemetry setting for waveforms on native Canary', () => {

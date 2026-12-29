@@ -1,6 +1,7 @@
 import type { LocationObject } from 'expo-location';
 import { atom } from 'jotai';
 import type { Station } from '~/@types/graphql';
+import { initialRideGuidancePreferenceAtom } from '~/store/atoms/rideGuidance';
 import { memoizeWeak } from '~/utils/memoizeLastCalls';
 import { imuDifference } from '../imuParity';
 import type { EnergyMeter } from './measurements';
@@ -70,7 +71,7 @@ export type Mode = 'typescript' | 'compare' | 'rust';
 // The iOS archive cache treats an empty setting as unset. Keep the
 // TypeScript fallback for unrecognized non-empty values.
 const configured = configuredMode || 'rust';
-const initialMode: Mode =
+export const buildGuidanceMode: Mode =
   configured === 'rust' || configured === 'compare' ? configured : 'typescript';
 
 export type ModeChange = {
@@ -185,7 +186,9 @@ type QueuedNotice = {
 export class RideGuidance {
   private native?: ReturnType<typeof openGuidanceSession>;
   private history = emptyHistory();
-  private selected: Mode = initialMode;
+  private selected: Mode;
+  private readonly modeListeners = new Set<() => void>();
+
   private matches = 0;
   private failures = 0;
   private generation = 0;
@@ -197,6 +200,15 @@ export class RideGuidance {
     measured(elapsed: number, notices: number | null): void;
   };
   observer?: (frame: Frame, previous: History) => void;
+
+  constructor(mode: Mode = buildGuidanceMode) {
+    this.selected = mode;
+  }
+
+  subscribeMode = (listener: () => void) => {
+    this.modeListeners.add(listener);
+    return () => this.modeListeners.delete(listener);
+  };
 
   get mode() {
     return this.selected;
@@ -323,6 +335,7 @@ export class RideGuidance {
       op,
       ...(mismatchField ? { mismatchField } : {}),
     });
+    for (const listener of this.modeListeners) listener();
   }
 
   private session() {
@@ -462,5 +475,9 @@ export class RideGuidance {
   }
 }
 
-// Derived without dependencies so different Jotai stores never share a ride.
-export const rideGuidanceAtom = atom(() => new RideGuidance());
+export const rideGuidanceAtom = atom((get) => {
+  const preference = get(initialRideGuidancePreferenceAtom);
+  return new RideGuidance(
+    preference === 'default' ? buildGuidanceMode : preference
+  );
+});

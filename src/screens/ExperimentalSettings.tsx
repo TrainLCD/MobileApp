@@ -1,6 +1,11 @@
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useAtom, useAtomValue } from 'jotai';
-import React, { useCallback, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import {
   Platform,
   Pressable,
@@ -21,8 +26,14 @@ import {
   type RemoteTTSOverride,
   setRemoteTTSOverride,
 } from '~/lib/remoteTTSOverride';
+import { buildGuidanceMode, rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import { useAppColors } from '~/providers/AppColorsProvider';
 import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
+import {
+  type RideGuidancePreference,
+  rideGuidancePreferenceAtom,
+  supportsRideGuidanceSelection,
+} from '~/store/atoms/rideGuidance';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
 import {
   consoleLogOptInAtom,
@@ -117,12 +128,14 @@ const ChoiceItem = ({
   isFirst,
   isLast,
   onSelect,
+  checkedText = translate('inUse'),
 }: {
   title: string;
   state: boolean;
   isFirst: boolean;
   isLast: boolean;
   onSelect: () => void;
+  checkedText?: string;
 }) => {
   const isLEDTheme = useAtomValue(isLEDThemeAtom);
   const colors = useAppColors();
@@ -151,10 +164,63 @@ const ChoiceItem = ({
 
       <StatePanel
         state={state}
-        onText={translate('inUse')}
+        onText={checkedText}
         offText={translate('select')}
       />
     </Pressable>
+  );
+};
+
+const RideGuidanceSettings = () => {
+  const colors = useAppColors();
+  const engine = useAtomValue(rideGuidanceAtom);
+  const [preference, save] = useAtom(rideGuidancePreferenceAtom);
+  const active = useSyncExternalStore(engine.subscribeMode, () => engine.mode);
+  const select = (value: RideGuidancePreference) => {
+    try {
+      save(value);
+    } catch (error) {
+      console.error('Failed to save ride guidance mode', error);
+      showDialog(translate('errorTitle'), translate('failedToSavePreference'));
+      return;
+    }
+    engine.switchTo(value === 'default' ? buildGuidanceMode : value);
+  };
+
+  const labels = {
+    typescript: 'TypeScript',
+    rust: 'Rust',
+    compare: translate('rideGuidanceCompare'),
+  };
+  return (
+    <>
+      <Typography style={styles.sectionTitle}>
+        {translate('rideGuidanceTitle')}
+      </Typography>
+      {(['default', 'typescript', 'rust'] as const).map((value) => (
+        <ChoiceItem
+          key={value}
+          title={
+            value === 'default'
+              ? translate('rideGuidanceDefault')
+              : labels[value]
+          }
+          state={preference === value}
+          checkedText={translate('rideGuidanceSelected')}
+          isFirst={value === 'default'}
+          isLast={value === 'rust'}
+          onSelect={() => select(value)}
+        />
+      ))}
+      <Typography
+        style={[styles.description, { color: colors.secondaryText }]}
+        accessibilityLiveRegion="polite"
+      >
+        {translate('rideGuidanceActive', { mode: labels[active] })}
+        {'\n'}
+        {translate('rideGuidanceDescription')}
+      </Typography>
+    </>
   );
 };
 
@@ -379,6 +445,7 @@ const ExperimentalSettingsScreen: React.FC = () => {
                 </Typography>
               </>
             )}
+          {supportsRideGuidanceSelection() && <RideGuidanceSettings />}
           <Typography style={styles.sectionTitle}>
             {translate('remoteTTSOverrideTitle')}
           </Typography>

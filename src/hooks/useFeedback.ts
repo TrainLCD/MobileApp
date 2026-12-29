@@ -7,8 +7,13 @@ import { useCallback } from 'react';
 import { Platform } from 'react-native';
 import { isClip } from 'react-native-app-clip';
 import { getRemoteTTSOverride } from '~/lib/remoteTTSOverride';
+import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
+import {
+  rideGuidancePreferenceAtom,
+  supportsRideGuidanceSelection,
+} from '~/store/atoms/rideGuidance';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
 import { consoleLogOptInAtom } from '~/store/atoms/telemetry';
 import tuningState from '~/store/atoms/tuning';
@@ -142,6 +147,11 @@ export const useFeedback = (
                 translate('trainMotionDetectionTitle'),
                 store.get(imuShadowEnabledAtom)
               )
+            );
+          }
+          if (supportsRideGuidanceSelection()) {
+            settings.push(
+              `${translate('rideGuidanceTitle')}: ${store.get(rideGuidancePreferenceAtom)} (${store.get(rideGuidanceAtom).mode})`
             );
           }
           settings.push(
