@@ -10,7 +10,7 @@ iOS と Android で共通の [Rust ライブラリ](../rust/imu/src/guidance/mod
 ## 案内元を選ぶ
 
 [端末向けのビルド手順](imu-rust.md#端末向けにビルドする)に従ってネイティブモジュールを更新します。
-iOS と Android の開発版、Canary、本番版では、駅の確定に標準で Rust 版を使います。
+iOS と Android の開発版と本番版では、駅の確定に標準で Rust 版を使います。
 案内元を変更する場合は、JavaScript のバンドルを作成するときに `EXPO_PUBLIC_RIDE_GUIDANCE` を指定します。
 
 | 設定 | 駅を判定する実装 | 表示・通知・音声の更新に使う結果 |
@@ -21,6 +21,12 @@ iOS と Android の開発版、Canary、本番版では、駅の確定に標準�
 
 上記以外の値を指定した場合は、従来どおり TypeScript 版を使います。
 Rust の呼び出しに失敗した場合は、最後に確定した乗車状態を引き継いで [TypeScript 版に切り戻します](#乗車中に切り戻す)。
+
+カナリア版では、[iOS のアーカイブ](../.github/workflows/build_ios_canary.yml)と
+[Android のビルド](../.github/workflows/build_android_canary.yml)で
+`EXPO_PUBLIC_RIDE_GUIDANCE=compare` を指定します。
+両実装で判定を照合し、案内には TypeScript 版の結果を使います。
+両実装を実行した時間は単独実行の性能比較から除外します。
 
 案内元や計測の設定を変更したら、Metro を起動し直すか、配布用のバンドルを再作成します。
 `EXPO_PUBLIC_RIDE_GUIDANCE` と `EXPO_PUBLIC_RIDE_PROFILE` の組み合わせごとに
