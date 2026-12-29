@@ -362,6 +362,9 @@ async function replayMidLeg(
     null,
     targetId,
   ]);
+  // A platform control can display the target before departure and keep
+  // displaying it through arrival without any change during the run.
+  expect(score.firstOffsetMs).toBeGreaterThanOrEqual(0);
   expect(score.currentStartedDuringRun).toBe(false);
   expect(score.duringDwell).toBe(true);
   return { delay, ...score };

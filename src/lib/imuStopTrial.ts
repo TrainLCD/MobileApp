@@ -1375,6 +1375,8 @@ function resumeHighScore(
 // Only the first unlocated run may use these additional observations.
 // This is the replay reference for rust/imu/src/mid_leg.rs.
 class MidLeg {
+  private partialAt: number | null = null;
+  private historyStart: number | null = null;
   private quietSince: number | null = null;
   private lastRest: number | null = null;
   private lastScore = Number.NEGATIVE_INFINITY;
@@ -1385,6 +1387,12 @@ class MidLeg {
   private handling = false;
 
   constructor(readonly start: number) {}
+
+  // A full sample can complete repeated callbacks for one known timestamp.
+  notePartial(timeMs: number | null, first: boolean) {
+    if (first) this.partialAt = timeMs;
+    else if (this.partialAt !== timeMs) this.partialAt = null;
+  }
 
   observe(
     frames: Frame[],
@@ -1415,6 +1423,11 @@ class MidLeg {
     }
   ): MidLegEvidence {
     const elapsed = t - this.start;
+    if (completeMs === 0) {
+      if (this.partialAt !== t || gapMs > MAX_GAP_SECONDS * 1000)
+        this.historyStart = t;
+      this.partialAt = null;
+    }
     if (
       previous === 'waiting' &&
       elapsed >= REST_WINDOW_MS &&
@@ -1461,7 +1474,18 @@ class MidLeg {
       }
       return {};
     }
-    if (completeMs < BRAKE_MEMORY_MS) return {};
+    // Allow a completed sample in the 24 s history only with a fresh
+    // 16 s rest vote and a brake reversal. Handling evidence stays reset.
+    const repaired = completeMs < BRAKE_MEMORY_MS;
+    if (
+      repaired &&
+      (this.historyStart == null ||
+        t - this.historyStart < BRAKE_MEMORY_MS ||
+        p < 0.5 ||
+        rest == null ||
+        rest < 0.5)
+    )
+      return {};
     const atRest =
       this.lastRest != null && departure - this.lastRest < VIBRATION_CONFIRM_MS;
     const first = atRest ? departure : (this.lastRest ?? this.start);
@@ -1538,7 +1562,7 @@ class MidLeg {
     const lasting = this.vote != null && t - this.vote >= 1000;
     const brake = midLegBrake(frames, now, p, lasting, scored);
     evidence.rebound = brake === 'rebound';
-    if (atRest) return evidence;
+    if (atRest || repaired) return evidence;
     const quiet =
       Math.hypot(
         ...meanHorizontal(frames.filter((f) => f.seconds >= now - brakeWidth))
@@ -2554,6 +2578,7 @@ export class ImuStopTrial {
   noteIncompleteMotion(timeMs: number | null) {
     if (!this.previous || (timeMs != null && timeMs <= this.previous.timeMs))
       return;
+    this.midLeg?.notePartial(timeMs, this.handlingFieldStartMs != null);
     this.resetHandlingMotion();
   }
 

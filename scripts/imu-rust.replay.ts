@@ -104,6 +104,42 @@ function sample(
   };
 }
 
+// A completed observation at 5.4 s can support the first vote at 29 s.
+// After a real loss, 24 s of full samples are available at the 29.5 s vote.
+const partialMotion = new Map<
+  string,
+  {
+    timestamps: (number | null)[];
+    skipSample?: boolean;
+    nextPartialMs?: number;
+    stopMs: number;
+  }
+>([
+  [
+    'complete window after partial input',
+    { timestamps: [5400], skipSample: true, stopMs: 29500 },
+  ],
+  ['completed at the same timestamp', { timestamps: [5400], stopMs: 29000 }],
+  [
+    'repeated partial at the same timestamp',
+    { timestamps: [5400, 5400], stopMs: 29000 },
+  ],
+  [
+    'two distinct partial timestamps',
+    { timestamps: [5350, 5400], stopMs: 29500 },
+  ],
+  ['missing partial timestamp', { timestamps: [null], stopMs: 29500 }],
+  [
+    'matched after a real loss',
+    {
+      timestamps: [5400],
+      skipSample: true,
+      nextPartialMs: 6000,
+      stopMs: 29500,
+    },
+  ],
+]);
+
 test.each([
   'release',
   'station start',
@@ -120,12 +156,14 @@ test.each([
   'phone turn',
   'turn without attitude',
   'motion interrupted',
+  ...partialMotion.keys(),
   'active field',
   'tunnel wave',
 ])('mid-leg braking after a missed departure (%s)', (scenario) => {
   const run = replay();
   const trial = run.trial();
   const pressure = new BarometerWindow();
+  const partial = partialMotion.get(scenario);
   let departure: number | null = null;
   const initiallyStill =
     scenario === 'waiting at rest' || scenario === 'departed after rest';
@@ -168,6 +206,11 @@ test.each([
     }
     if (scenario === 'motion interrupted' && i === 170)
       trial.noteIncompleteMotion(t);
+    if (partial && t === 5400) {
+      for (const stamp of partial.timestamps) trial.noteIncompleteMotion(stamp);
+      if (partial.skipSample) continue;
+    }
+    if (t === partial?.nextPartialMs) trial.noteIncompleteMotion(t);
     if (scenario === 'active field') trial.addField(t, 40 + 8 * (i % 2));
     if (i % 10 === 0 && scenario === 'tunnel wave')
       pressure.add(t, i < 220 ? 1020 : 1020.5);
@@ -178,11 +221,17 @@ test.each([
     if (decision) last = decision;
   }
   expect(departure).toBeGreaterThan(0);
-  expect(releases).toEqual(
-    ['release', 'before window', 'quiet stretch while coasting'].includes(scenario)
-      ? [29000]
-      : []
-  );
+  if (partial) {
+    expect(releases).toEqual([partial.stopMs]);
+  } else {
+    expect(releases).toEqual(
+      ['release', 'before window', 'quiet stretch while coasting'].includes(
+        scenario
+      )
+        ? [29000]
+        : []
+    );
+  }
   if (scenario === 'release') expect(last?.assistedPhase).toBe('stop');
   if (scenario === 'departed after rest') {
     expect(last?.brakeReleaseConfirmed).toBe(true);

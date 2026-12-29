@@ -464,6 +464,10 @@ it.each([
         if (midLeg === 'gap') {
           lastTimeMs += 1000;
           await send('running', lastTimeMs + 100);
+          expect(leg?.getMidLegStartMs?.()).toBeNull();
+          // A full model window after the gap cannot restore the exception.
+          await send('running', lastTimeMs + 24000);
+          expect(leg?.getMidLegStartMs?.()).toBeNull();
         }
         if (midLeg === 'invalid') leg?.onInvalidMotion?.();
         if (midLeg.endsWith(' fix')) {
@@ -486,12 +490,12 @@ it.each([
             } as LocationObject)
           );
         }
-        // 25 s of observation, including only 12.9 s after the first
-        // acceleration, is below 60% of this one-minute leg.
-        await send(
-          'stop',
-          ['rebound', 'at station', 'score'].includes(midLeg) ? 36900 : 25900
-        );
+        // All cases are below 60% of this one-minute leg when measured
+        // from the first acceleration or the restart after the gap.
+        const at = ['rebound', 'at station', 'score'].includes(midLeg)
+          ? 36900
+          : 25900;
+        await send('stop', Math.max(at, lastTimeMs + 100));
         const arrived = [
           'rebound',
           'at station',

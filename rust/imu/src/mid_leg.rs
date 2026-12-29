@@ -21,6 +21,8 @@ pub(super) struct Evidence {
 #[derive(Default)]
 pub(super) struct MidLeg {
     start: Option<f64>,
+    partial_at: Option<f64>,
+    history_start: Option<f64>,
     quiet_since: Option<f64>,
     last_rest: Option<f64>,
     last_score: Option<f64>,
@@ -32,6 +34,16 @@ pub(super) struct MidLeg {
 }
 
 impl MidLeg {
+    // Android may send the same acceleration again with the missing gyro.
+    // A full sample cannot resolve two different or unknown timestamps.
+    pub fn note_partial(&mut self, time: Option<f64>, first: bool) {
+        if first {
+            self.partial_at = time;
+        } else if self.partial_at != time {
+            self.partial_at = None;
+        }
+    }
+
     pub fn observe(
         &mut self,
         s: &Step,
@@ -51,6 +63,9 @@ impl MidLeg {
             return Evidence::default();
         };
         let t = s.sample.time_ms;
+        if complete_ms == 0. && (self.partial_at.take() != Some(t) || s.gap > GAP_MS) {
+            self.history_start = Some(t);
+        }
         // Quiet at subscription can be a platform wait. Later, a smooth
         // stretch of track alone is not evidence that we stopped.
         if previous == Phase::Waiting
@@ -101,7 +116,15 @@ impl MidLeg {
             }
             return Evidence::default();
         };
-        if complete_ms < BRAKE_MEMORY {
+        // The 24 s history can cross a partial callback only if the same
+        // sample was completed. Still require a fresh 16 s rest vote and
+        // the brake reversal, independent of any phone-handling evidence.
+        let repaired = complete_ms < BRAKE_MEMORY;
+        if repaired
+            && (self.history_start.is_none_or(|at| t - at < BRAKE_MEMORY)
+                || p < 0.5
+                || s.rest < Some(0.5))
+        {
             return Evidence::default();
         }
         let at_rest = self
@@ -203,7 +226,7 @@ impl MidLeg {
         let lasting = self.vote.is_some_and(|at| t - at >= 1000.);
         let brake = mid_leg_brake(s.frames, now, p, lasting, scored, BRAKE_MEMORY / 1000.);
         evidence.rebound = brake == MidLegBrake::Rebound;
-        if at_rest {
+        if at_rest || repaired {
             return evidence;
         }
         let quiet =

@@ -595,6 +595,8 @@ impl Trial {
             .last()
             .is_some_and(|last| time.is_none_or(|t| t > last))
         {
+            self.mid_leg
+                .note_partial(time, self.handling_start.is_some());
             self.handling_start = None;
             self.held_shake = None;
             self.tunnel.handling = None;
