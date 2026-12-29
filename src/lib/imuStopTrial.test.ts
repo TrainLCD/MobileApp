@@ -2713,6 +2713,8 @@ describe('pressure-assisted stops and restarts', () => {
     ['before ETA', false],
     ['pressure clock before ETA', false],
     ['falling range before ETA', true],
+    ['falling range before arrival window', false],
+    ['falling range with excessive delivery lag', false],
     ['falling range with weak release', false],
     ['falling range with weak stop', false],
     ['falling range then plateau', false],
@@ -2749,17 +2751,27 @@ describe('pressure-assisted stops and restarts', () => {
       const pressure = new BarometerWindow();
       trial.startFromMovingFix(0);
       let departure = 0;
-      const lag =
+      const delayed =
         scenario === 'delayed pressure' ||
-        scenario === 'pressure clock before ETA'
-          ? 2700
-          : 0;
+        scenario === 'pressure clock before ETA';
+      // The last motion clock is 100 ms behind delivery. A 3.2 s delay
+      // exceeds the maximum 3 s compensation even after that offset.
+      const lag =
+        scenario === 'falling range with excessive delivery lag'
+          ? 3200
+          : delayed
+            ? 2700
+            : 0;
       const falling = scenario.startsWith('falling range');
+      const fallingEta =
+        scenario === 'falling range before arrival window' ? 60 : 40;
       const early =
         scenario === 'before ETA' || scenario === 'pressure clock before ETA';
       trial.guidanceLeg = {
         distanceM: null,
-        etaSeconds: falling ? 40 : (33_000 - lag + (early ? 1 : 0)) / 1000,
+        etaSeconds: falling
+          ? fallingEta
+          : (33_000 - lag + (early ? 1 : 0)) / 1000,
         getDepartureSensorMs: () => departure,
       };
       const stops: number[] = [];

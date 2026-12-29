@@ -49,7 +49,7 @@ it('tracks steady hardware delivery lag on interleaved streams without excusing 
   // Just before the next 1 Hz tick (~3.7 s behind motion) stays STABLE.
   expect(live.evidence(19_700).status).toBe('STABLE');
   expect(live.recentRangeHpa(19_700)).toBeNull();
-  // The delivered window can only corroborate a completed motion stop.
+  // The delivered window is valid only from delivery through the next 1.5 s.
   expect(live.lastDeliveredRangeHpa(15_999)).toBeNull();
   expect(live.lastDeliveredRangeHpa(18_699)).toBeNull();
   expect(live.lastDeliveredRangeHpa(18_700)).toBe(0);
