@@ -251,6 +251,8 @@ const VIBRATION_STOP_EVIDENCE_MS = 2000;
 const BRAKE_WINDOW_MS = 2000;
 const BRAKE_MEMORY_MS = 24_000;
 const REST_WINDOW_MS = 3000;
+const RELEASE_WINDOW_MS = 16_000;
+const RELEASE_INTERVAL_MS = 500;
 // A slow phone tilt (< 15 deg/s) leaks gravity into linear acceleration.
 // Reject a departure candidate if gravity direction shifts by >= 10 deg.
 const MAX_DEPARTURE_TILT_COS = Math.cos((10 * Math.PI) / 180);
@@ -1145,6 +1147,28 @@ function brakeWindow(frames: Frame[], end: number, width = brakeWidth) {
   return frames.filter((f) => f.seconds > end - width && f.seconds <= end);
 }
 
+// Look for aligned force and track vibration in the same two seconds
+// even when individual samples fall below the departure threshold.
+function hasPriorRun(frames: Frame[], now: number) {
+  for (let dt = 0; dt < VIBRATION_CONFIRM_MS / 1000; dt += brakeWidth) {
+    const rows = brakeWindow(frames, now - dt);
+    if (rows.length < 8) continue;
+    const force = Math.hypot(...meanHorizontal(rows));
+    if (
+      force >= DEPARTURE_ACCEL &&
+      force >= SUSTAINED_ACCEL_COHERENCE * meanForce(rows) &&
+      rows.every(
+        (f) =>
+          f.signals[2] <= MAX_ROTATION_DEG_PER_SECOND &&
+          f.signals[0] <= MAX_HORIZONTAL_ACCEL
+      ) &&
+      sd(rows.map((f) => f.vertical)) >= LOW_VIBRATION
+    )
+      return true;
+  }
+  return false;
+}
+
 function smoothAcceleration(frames: Frame[], now: number, tracking: boolean) {
   const rows = brakeWindow(frames, now);
   if (rows.length < 8) return false;
@@ -1156,8 +1180,8 @@ function smoothAcceleration(frames: Frame[], now: number, tracking: boolean) {
   );
 }
 
-// Shaking can hide a departure in one window. The train can still
-// be accelerating in the same direction across two disjoint windows.
+// Shaking can hide a continuous acceleration. The first two seconds
+// may only reach departure strength before the force becomes sustained.
 function continuingAcceleration(frames: Frame[], now: number) {
   const recent = meanHorizontal(brakeWindow(frames, now));
   const force = Math.hypot(...recent);
@@ -1165,7 +1189,7 @@ function continuingAcceleration(frames: Frame[], now: number) {
   const previous = meanHorizontal(brakeWindow(frames, now - brakeWidth));
   const prior = Math.hypot(...previous);
   return (
-    prior >= SUSTAINED_ACCEL_MPS2 &&
+    prior >= DEPARTURE_ACCEL &&
     dot(previous, recent) >= SUSTAINED_ACCEL_COHERENCE * prior * force
   );
 }
@@ -1199,7 +1223,7 @@ function hasPriorAcceleration(frames: Frame[], now: number) {
 function midLegBrake(
   frames: Frame[],
   now: number,
-  p: number,
+  primary: number | null,
   lasting: boolean,
   scored: boolean,
   seconds = BRAKE_MEMORY_MS / 1000
@@ -1220,7 +1244,10 @@ function midLegBrake(
   const window = (end: number) => brakeWindow(frames, now - end, block);
   const width = scored ? brakeWidth / 2 : brakeWidth;
   const recent = brakeWindow(frames, now - width);
-  const warm = seconds < BRAKE_MEMORY_MS / 1000;
+  // Between primary scores, run the release model only when the motion
+  // itself shows a brake and a fading rebound.
+  const auxiliary = primary == null;
+  const weak = primary != null && primary < 0.5;
   // A late subscription may only see one second of braking or the
   // initial impulse. Still require a separate fading tail.
   const onset = brakeWindow(
@@ -1229,9 +1256,9 @@ function midLegBrake(
     DEPARTURE_SECONDS
   );
   const peak =
-    warm && Math.hypot(...meanHorizontal(onset)) >= SUSTAINED_ACCEL_MPS2
+    auxiliary && Math.hypot(...meanHorizontal(onset)) >= SUSTAINED_ACCEL_MPS2
       ? onset
-      : p < 0.5 &&
+      : weak &&
           Math.hypot(...meanHorizontal(window(width))) >
             Math.hypot(...meanHorizontal(recent))
         ? window(width)
@@ -1249,10 +1276,9 @@ function midLegBrake(
     end >= SUSTAINED_ACCEL_MPS2 ||
     end > force * 0.85 ||
     dot(impulse, residual) < SUSTAINED_ACCEL_COHERENCE * force * end ||
-    (warm ? !steady(peak) || !steady(tail) : !steady(window(0))) ||
+    (auxiliary ? !steady(peak) || !steady(tail) : !steady(window(0))) ||
     force < Math.SQRT1_2 * meanForce(peak) ||
-    (end < Math.SQRT1_2 * tailForce &&
-      (p < 0.5 || tailForce >= DEPARTURE_ACCEL))
+    (end < Math.SQRT1_2 * tailForce && (weak || tailForce >= DEPARTURE_ACCEL))
   )
     return null;
 
@@ -1281,8 +1307,17 @@ function midLegBrake(
   const brakeEnd = BRAKE_MEMORY_MS / 1000 - block;
   const brake = window(brakeEnd);
   const before = along(window(2 * block));
-  if (warm) {
-    return p >= 0.5 &&
+  if (auxiliary) {
+    // A weak, smooth impulse cannot confirm an earlier primary vote
+    // between score ticks.
+    const peakVibration = sd(peak.map((f) => f.vertical)) >= LOW_VIBRATION;
+    if (
+      seconds >= BRAKE_MEMORY_MS / 1000 &&
+      force < SUSTAINED_ACCEL_MPS2 &&
+      !peakVibration
+    )
+      return null;
+    const reversal =
       before < DEPARTURE_ACCEL &&
       [brakeWidth, DEPARTURE_SECONDS].some((span) => {
         const initial = brakeWindow(frames, now - seconds + span, span);
@@ -1296,12 +1331,24 @@ function midLegBrake(
           opposes(initial, minimum) &&
           sd(initial.map((f) => f.vertical)) >= LOW_VIBRATION
         );
-      })
-      ? 'rebound'
-      : null;
+      }) &&
+      (releaseProbability(frames) ?? 0) >= 0.5;
+    if (!reversal) return null;
+    // A smooth deceleration can resemble a rebound. With over half
+    // the peak remaining, defer to the primary score unless there
+    // was a distinct impact.
+    if (
+      smoothAcceleration(frames, now, true) &&
+      end > force / 2 &&
+      (end >= DEPARTURE_ACCEL ||
+        sd(peak.map((f) => f.signals[0])) < LOW_VIBRATION) &&
+      !peakVibration
+    )
+      return 'fading';
+    return 'rebound';
   }
   if (
-    p >= 0.5 &&
+    primary >= 0.5 &&
     (lasting || scored || end < DEPARTURE_ACCEL) &&
     (scored || before < DEPARTURE_ACCEL / 2) &&
     (opposes(brake, DEPARTURE_ACCEL) ||
@@ -1352,6 +1399,7 @@ function midLegBrake(
 
 type MidLegEvidence = {
   hold?: boolean;
+  moving?: boolean;
   deferred?: boolean;
   longer?: boolean;
   fading?: boolean;
@@ -1383,6 +1431,7 @@ class MidLeg {
   private vote: number | null = null;
   private prior = false;
   private acceleratingPeak: number | null = null;
+  private heldRebound: number | null = null;
   private smoothPeak: { since: number; last: number } | null = null;
   private handling = false;
 
@@ -1409,6 +1458,7 @@ class MidLeg {
       sustained,
       veto,
       magneticActive,
+      movingField,
     }: {
       previous: StopTrialPhase;
       p: number | null;
@@ -1420,18 +1470,23 @@ class MidLeg {
       sustained: boolean;
       veto: boolean | null;
       magneticActive: boolean;
+      movingField: () => boolean;
     }
   ): MidLegEvidence {
     const elapsed = t - this.start;
     if (completeMs === 0) {
+      this.heldRebound = null;
       if (this.partialAt !== t || gapMs > MAX_GAP_SECONDS * 1000)
         this.historyStart = t;
       this.partialAt = null;
     }
+    // Evaluate [start, start + 3 s) once, before the first sample
+    // rolls out. A later quiet stretch can be coasting.
     if (
       previous === 'waiting' &&
       elapsed >= REST_WINDOW_MS &&
-      (elapsed <= REST_WINDOW_MS + MAX_GAP_SECONDS * 1000 ||
+      ((elapsed - gapMs < REST_WINDOW_MS &&
+        hasLowVibration(frames.slice(0, -1))) ||
         this.quietSince != null ||
         this.lastRest != null ||
         (due && p != null && p >= 0.5)) &&
@@ -1446,31 +1501,61 @@ class MidLeg {
       this.quietSince = null;
     }
     if (
-      previous !== 'running' ||
       leg?.etaSeconds == null ||
       leg.etaSeconds <= 0 ||
-      completeMs < 16_000
+      completeMs < RELEASE_WINDOW_MS ||
+      elapsed < RELEASE_WINDOW_MS
     )
       return {};
     const departure = leg.getDepartureSensorMs?.();
-    if (departure == null || this.start > departure || departure > t) return {};
     const now = t / 1000;
+    if (departure == null) {
+      // Until the primary model starts at 24 s, sample the release
+      // model at half-second intervals, only while waiting.
+      const checkRun =
+        elapsed < BRAKE_MEMORY_MS
+          ? Math.floor(elapsed / RELEASE_INTERVAL_MS) >
+            Math.floor((elapsed - gapMs) / RELEASE_INTERVAL_MS)
+          : p != null && p < 0.5;
+      return {
+        moving:
+          previous === 'waiting' &&
+          this.lastRest == null &&
+          checkRun &&
+          hasPriorRun(frames, now) &&
+          (rest ?? releaseProbability(frames) ?? 1) <= 0.2,
+      };
+    }
+    if (previous !== 'running' || this.start > departure || departure > t)
+      return {};
     if (p == null) {
-      // The release forest uses 16 seconds. Do not query the primary
-      // forest until the full 24 seconds are available.
+      // A short reversal can fall between score ticks. After warm-up
+      // require a current primary stop vote as well as the release.
+      const betweenScores =
+        completeMs >= BRAKE_MEMORY_MS &&
+        !due &&
+        this.vote != null &&
+        t - this.lastScore <= RELEASE_INTERVAL_MS;
       if (
-        elapsed >= 16_000 &&
-        elapsed < BRAKE_MEMORY_MS &&
-        this.lastRest == null &&
-        Math.floor(elapsed / 500) > Math.floor((elapsed - gapMs) / 500)
+        (elapsed < BRAKE_MEMORY_MS || betweenScores) &&
+        this.lastRest == null
       ) {
-        const score = releaseProbability(frames);
-        if (
-          score != null &&
-          midLegBrake(frames, now, score, false, false, elapsed / 1000) ===
-            'rebound'
-        )
-          return { rebound: true };
+        // Only a completed sample can retain the earlier braking impulse.
+        const first = Math.max(this.historyStart ?? this.start, this.start);
+        const brake = midLegBrake(
+          frames[0].seconds < first / 1000
+            ? frames.filter((frame) => frame.seconds >= first / 1000)
+            : frames,
+          now,
+          null,
+          false,
+          false,
+          Math.min(t - first, BRAKE_MEMORY_MS) / 1000
+        );
+        if (brake && !movingField()) {
+          if (brake === 'fading') this.heldRebound = t;
+          return { rebound: brake === 'rebound' };
+        }
       }
       return {};
     }
@@ -1502,7 +1587,7 @@ class MidLeg {
     const afterHandling =
       this.handling && !shaking && rest != null && rest >= 0.7 && veto == null;
     this.handling = shaking;
-    if (p < 0.5 || shaking) this.vote = null;
+    if (p < 0.5 || shaking || magneticActive) this.vote = null;
     else this.vote ??= t;
 
     if (
@@ -1524,8 +1609,24 @@ class MidLeg {
       (this.smoothPeak && t - this.smoothPeak.last > REST_WINDOW_MS)
     )
       this.smoothPeak = null;
+    // Retain a deferred reversal for at most its peak and tail windows.
+    if (
+      this.heldRebound != null &&
+      (t - this.heldRebound > 2 * BRAKE_WINDOW_MS ||
+        p < 0.5 ||
+        shaking ||
+        sustained ||
+        veto != null ||
+        repaired)
+    )
+      this.heldRebound = null;
     const smooth =
-      veto == null && smoothAcceleration(frames, now, !!this.smoothPeak);
+      veto == null &&
+      smoothAcceleration(
+        frames,
+        now,
+        !!this.smoothPeak || this.heldRebound != null
+      );
     if (smooth && !shaking && !sustained && p >= STOP_PROBABILITY) {
       this.smoothPeak ??= { since: t, last: t };
       if (t - this.smoothPeak.last > MAX_SCORE_GAP_MS)
@@ -1533,7 +1634,9 @@ class MidLeg {
       this.smoothPeak.last = t;
     }
     const deferred =
-      !!this.smoothPeak && this.smoothPeak.last - this.smoothPeak.since >= 1000;
+      this.heldRebound != null ||
+      (!!this.smoothPeak &&
+        this.smoothPeak.last - this.smoothPeak.since >= 1000);
     const continuing = continuingAcceleration(frames, now);
     const hold = shaking || smooth || continuing;
     const scored = this.acceleratingPeak != null && p >= 0.5;
@@ -2188,6 +2291,10 @@ class GuidedStop extends ConfirmedStop {
       this.clearEvidence();
       return;
     }
+    if (this.guidancePhase === 'waiting' && mid?.moving) {
+      this.syncRunning(t);
+      return;
+    }
     if (
       motion != null &&
       this.runningVibrationSince != null &&
@@ -2799,15 +2906,14 @@ export class ImuStopTrial {
       sustained: sustainedAccel,
       veto: fieldVeto,
       magneticActive,
+      movingField: () => {
+        const field = useMagneticGuidance ? this.recentField(t) : null;
+        return (
+          baroTunnelRunning ||
+          (field != null && sd(field.map((f) => f.magnitude)) > FIELD_CUTOFF)
+        );
+      },
     });
-    if (midLeg?.rebound && !scoreDue) {
-      const field = useMagneticGuidance ? this.recentField(t) : null;
-      if (
-        baroTunnelRunning ||
-        (field && sd(field.map((f) => f.magnitude)) > FIELD_CUTOFF)
-      )
-        midLeg.rebound = false;
-    }
     // Ordinary legs keep the 60% requirement. Strong handling without
     // a magnetic observation can itself resemble a stop.
     const eligible =

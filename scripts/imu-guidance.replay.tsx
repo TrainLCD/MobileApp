@@ -32,9 +32,10 @@ import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
 import katakanaToHiragana from '~/utils/kanaToHiragana';
 import { createStation } from '~/utils/test/factories';
 
-const { curatedRecording } = require('../utils/imu-replay/curated-recording.cjs') as {
-  curatedRecording: (recording: Recording) => Promise<Recording>;
-};
+const { curatedRecording } =
+  require('../utils/imu-replay/curated-recording.cjs') as {
+    curatedRecording: (recording: Recording) => Promise<Recording>;
+  };
 
 let mockRoute: { stops: RouteStop[] };
 let mockNext: Map<number, Station>;
@@ -322,8 +323,11 @@ it('excludes an early header lost before arrival and a header first shown after 
   });
 });
 
-// The departure mark selects the first input only. A fresh store and
-// detector see neither the elapsed travel time nor the arrival mark.
+// Leave a full 24 s primary window and a margin for sample alignment.
+// The marks select the replay range only. A fresh store and detector
+// see neither the elapsed travel time nor the arrival mark.
+const lateStart = (travelSeconds: number) => Math.floor(travelSeconds) - 25;
+
 async function replayMidLeg(
   stops: Station[],
   motion: Parameters<typeof replay>[1],
@@ -456,7 +460,8 @@ it.each(
         const nextDeparture = data.marks[2 * i + 2];
         // Only start a platform control inside the preceding dwell.
         // A shaky departure must not advance the header as the train speeds up.
-        const delays = [0.2, 5, 14, 15, 30, 45];
+        const travel = data.marks[2 * i + 1] - data.marks[2 * i];
+        const delays = [0.2, 5, 14, 15, 30, 45, lateStart(travel)];
         if (i > 0) {
           const dwell = data.marks[2 * i] - data.marks[2 * i - 1];
           for (const seconds of [15, 20]) {
@@ -617,7 +622,8 @@ it.each([
   { useDistances: true, delay: null, through: false },
   { useDistances: false, delay: null, through: false },
   { useDistances: true, delay: 15, through: true },
-  ...[5, 15, 30, 35].map((delay) => ({
+  // Shift the brief rebound across score ticks and the 24 s boundary.
+  ...[5, 15, 30, 33.5, 34.5, 35, 'late' as const].map((delay) => ({
     useDistances: true,
     delay,
     through: false,
@@ -666,8 +672,8 @@ it.each([
         'bound station'
       );
       if (delay != null && !through) {
-        // These recordings carry IMU departure events, not manual
-        // departure taps. The arrival taps are used only for scoring.
+        // These recordings carry IMU departure events. For the late
+        // start, measure the available replay range from the arrival tap.
         const results = [];
         for (const event of scored.events) {
           if (event.kind !== 'arrival') continue;
@@ -686,7 +692,9 @@ it.each([
               departure.atMs,
               event.atMs,
               departures.find((d) => d.atMs > departure.atMs)?.atMs,
-              delay
+              delay === 'late'
+                ? lateStart((event.atMs - departure.atMs) / 1000)
+                : delay
             )
           );
         }
@@ -696,7 +704,8 @@ it.each([
         );
         continue;
       }
-      const start = delay == null ? null : departures[0].atMs + delay * 1000;
+      const start =
+        typeof delay === 'number' ? departures[0].atMs + delay * 1000 : null;
       const { updates, currentChanges } = await replay(
         stops,
         start == null

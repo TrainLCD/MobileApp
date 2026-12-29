@@ -736,15 +736,12 @@ impl Trial {
             check_brake: false,
             ..step
         };
+        // Between normal score ticks, check the field only for an actual reversal.
         let mut mid_leg = self
             .mid_leg
-            .observe(&step, previous, due, strong, t - start);
-        if mid_leg.rebound
-            && !due
-            && (tunnel_running || (magnetic && self.field.deviation(t) > Some(FIELD_CUTOFF)))
-        {
-            mid_leg.rebound = false;
-        }
+            .observe(&step, previous, due, strong, t - start, || {
+                tunnel_running || (magnetic && self.field.deviation(t) > Some(FIELD_CUTOFF))
+            });
         // Strong handling can look like a stop with no field samples.
         // Ordinary legs still require the original 60% arrival window.
         let eligible = leg
@@ -798,8 +795,14 @@ impl Trial {
             } else if self.held_shake.is_some()
                 && !strong
                 && t - start >= BRAKE_MEMORY
-                && mid_leg_brake(&self.frames, now, score, false, false, BRAKE_MEMORY / 1000.)
-                    == MidLegBrake::Rebound
+                && mid_leg_brake(
+                    &self.frames,
+                    now,
+                    Some(score),
+                    false,
+                    false,
+                    BRAKE_MEMORY / 1000.,
+                ) == MidLegBrake::Rebound
             {
                 release = true;
                 self.held_shake = None;

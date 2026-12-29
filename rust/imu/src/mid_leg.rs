@@ -7,9 +7,13 @@ use super::{
     *,
 };
 
+const RELEASE_WINDOW: f64 = 16_000.;
+const RELEASE_INTERVAL: f64 = 500.;
+
 #[derive(Default, Clone, Copy)]
 pub(super) struct Evidence {
     pub hold: bool,
+    pub moving: bool,
     pub deferred: bool,
     pub longer: bool,
     pub fading: bool,
@@ -29,6 +33,7 @@ pub(super) struct MidLeg {
     vote: Option<f64>,
     prior: bool,
     accelerating_peak: Option<f64>,
+    held_rebound: Option<f64>,
     smooth_peak: Option<(f64, f64)>,
     handling: bool,
 }
@@ -51,6 +56,7 @@ impl MidLeg {
         due: bool,
         shaking: bool,
         complete_ms: f64,
+        moving_field: impl FnOnce() -> bool,
     ) -> Evidence {
         let start = s.leg.and_then(|leg| leg.mid_leg_start_ms);
         if start != self.start {
@@ -63,14 +69,18 @@ impl MidLeg {
             return Evidence::default();
         };
         let t = s.sample.time_ms;
-        if complete_ms == 0. && (self.partial_at.take() != Some(t) || s.gap > GAP_MS) {
-            self.history_start = Some(t);
+        let elapsed = t - start;
+        if complete_ms == 0. {
+            self.held_rebound = None;
+            if self.partial_at.take() != Some(t) || s.gap > GAP_MS {
+                self.history_start = Some(t);
+            }
         }
-        // Quiet at subscription can be a platform wait. Later, a smooth
-        // stretch of track alone is not evidence that we stopped.
+        // Evaluate [start, start + 3 s) once, before the first sample
+        // rolls out. A later quiet stretch can be coasting.
         if previous == Phase::Waiting
-            && t - start >= REST_WINDOW
-            && (t - start <= REST_WINDOW + GAP_MS
+            && elapsed >= REST_WINDOW
+            && ((elapsed - s.gap < REST_WINDOW && low_vibration(&s.frames[..s.frames.len() - 1]))
                 || self.quiet_since.is_some()
                 || self.last_rest.is_some()
                 || (due && s.p >= Some(0.5)))
@@ -85,34 +95,64 @@ impl MidLeg {
         } else if previous == Phase::Waiting {
             self.quiet_since = None;
         }
-        let Some(departure) = leg.departure_ms else {
-            return Evidence::default();
-        };
-        if previous != Phase::Running
-            || leg.eta_seconds <= Some(0.)
-            || start > departure
-            || departure > t
-            || complete_ms < 16000.
-        {
+        if leg.eta_seconds <= Some(0.) || complete_ms < RELEASE_WINDOW || elapsed < RELEASE_WINDOW {
             return Evidence::default();
         }
         let now = t / 1000.;
-        let Some(p) = s.p else {
-            let elapsed = t - start;
-            // The release forest uses 16 seconds. Never query the primary
-            // model with a partial 24-second history.
-            if (16000. ..BRAKE_MEMORY).contains(&elapsed)
+        let Some(departure) = leg.departure_ms else {
+            // The primary model starts at 24 s. Until then, check for
+            // motion on the same half-second cadence, only while waiting.
+            let check_run = if elapsed < BRAKE_MEMORY {
+                (elapsed / RELEASE_INTERVAL).floor()
+                    > ((elapsed - s.gap) / RELEASE_INTERVAL).floor()
+            } else {
+                s.p.is_some_and(|p| p < 0.5)
+            };
+            let moving = previous == Phase::Waiting
                 && self.last_rest.is_none()
-                && (elapsed / 500.).floor() > ((elapsed - s.gap) / 500.).floor()
-                && release_probability(s.frames).is_some_and(|rest| {
-                    mid_leg_brake(s.frames, now, rest, false, false, elapsed / 1000.)
-                        == MidLegBrake::Rebound
-                })
-            {
-                return Evidence {
-                    rebound: true,
-                    ..Evidence::default()
-                };
+                && check_run
+                && prior_run(s.frames, now)
+                && s.rest
+                    .or_else(|| release_probability(s.frames))
+                    .is_some_and(|r| r <= 0.2);
+            return Evidence {
+                moving,
+                ..Evidence::default()
+            };
+        };
+        if previous != Phase::Running || start > departure || departure > t {
+            return Evidence::default();
+        }
+        let Some(p) = s.p else {
+            // A short reversal can fall between score ticks. After warm-up
+            // require a current primary stop vote as well as the release.
+            let between_scores = complete_ms >= BRAKE_MEMORY
+                && !due
+                && self.vote.is_some()
+                && self
+                    .last_score
+                    .is_some_and(|last| t - last <= RELEASE_INTERVAL);
+            if (elapsed < BRAKE_MEMORY || between_scores) && self.last_rest.is_none() {
+                // Before the first primary score, a lost sample can still
+                // leave 16 s of valid motion. Look for braking only there.
+                let first = self.history_start.unwrap_or(start).max(start);
+                let brake = mid_leg_brake(
+                    since(s.frames, first / 1000.),
+                    now,
+                    None,
+                    false,
+                    false,
+                    (t - first).min(BRAKE_MEMORY) / 1000.,
+                );
+                if brake != MidLegBrake::None && !moving_field() {
+                    if brake == MidLegBrake::Fading {
+                        self.held_rebound = Some(t);
+                    }
+                    return Evidence {
+                        rebound: brake == MidLegBrake::Rebound,
+                        ..Evidence::default()
+                    };
+                }
             }
             return Evidence::default();
         };
@@ -149,7 +189,7 @@ impl MidLeg {
         }
         let after_handling = self.handling && !shaking && s.rest >= Some(0.7) && s.veto.is_none();
         self.handling = shaking;
-        if p < 0.5 || shaking {
+        if p < 0.5 || shaking || s.magnetic_active {
             self.vote = None;
         } else {
             self.vote.get_or_insert(t);
@@ -176,8 +216,22 @@ impl MidLeg {
         {
             self.smooth_peak = None;
         }
-        let smooth =
-            s.veto.is_none() && smooth_acceleration(s.frames, now, self.smooth_peak.is_some());
+        // Keep a deferred reversal for at most the peak and tail windows.
+        // The stop vote must continue after the force subsides.
+        self.held_rebound = self.held_rebound.filter(|at| {
+            t - at <= 2. * BRAKE_WINDOW
+                && p >= 0.5
+                && !shaking
+                && !s.sustained
+                && s.veto.is_none()
+                && !repaired
+        });
+        let smooth = s.veto.is_none()
+            && smooth_acceleration(
+                s.frames,
+                now,
+                self.smooth_peak.is_some() || self.held_rebound.is_some(),
+            );
         if smooth && !shaking && !s.sustained && p >= STOP_PROBABILITY {
             let (since, last) = self.smooth_peak.get_or_insert((t, t));
             if t - *last > SCORE_GAP {
@@ -185,9 +239,10 @@ impl MidLeg {
             }
             *last = t;
         }
-        let deferred = self
-            .smooth_peak
-            .is_some_and(|(first, last)| last - first >= 1000.);
+        let deferred = self.held_rebound.is_some()
+            || self
+                .smooth_peak
+                .is_some_and(|(first, last)| last - first >= 1000.);
         let continuing = continuing_acceleration(s.frames, now);
         let hold = shaking || smooth || continuing;
         let scored = self.accelerating_peak.is_some() && p >= 0.5;
@@ -224,7 +279,14 @@ impl MidLeg {
         }
 
         let lasting = self.vote.is_some_and(|at| t - at >= 1000.);
-        let brake = mid_leg_brake(s.frames, now, p, lasting, scored, BRAKE_MEMORY / 1000.);
+        let brake = mid_leg_brake(
+            s.frames,
+            now,
+            Some(p),
+            lasting,
+            scored,
+            BRAKE_MEMORY / 1000.,
+        );
         evidence.rebound = brake == MidLegBrake::Rebound;
         if at_rest || repaired {
             return evidence;

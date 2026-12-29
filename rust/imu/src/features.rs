@@ -249,6 +249,26 @@ pub(super) fn sustained(frames: &[Frame], now: f64) -> Option<bool> {
     (rows.len() >= 8).then(|| coherent(rows))
 }
 
+// A run may lack an uninterrupted departure impulse. Require a
+// complete two-second window of aligned force and track vibration
+// within the existing vibration-confirmation period.
+pub(super) fn prior_run(frames: &[Frame], now: f64) -> bool {
+    let width = BRAKE_WINDOW / 1000.;
+    (0..(VIBRATION_MS / BRAKE_WINDOW) as usize).any(|i| {
+        let rows = interval(frames, now - i as f64 * width, width);
+        if rows.len() < 8 {
+            return false;
+        }
+        let force = horizontal(rows).norm();
+        force >= DEPARTURE_ACCEL
+            && force >= COHERENCE * mean_force(rows)
+            && rows
+                .iter()
+                .all(|f| f.signals[2] <= MAX_ROTATION && f.signals[0] <= MAX_ACCEL)
+            && sd(&rows.iter().map(|f| f.vertical).collect::<Vec<_>>()) >= LOW_VIBRATION
+    })
+}
+
 // A smooth, one-directional force can fool both forests. Follow the
 // falling tail down to half the departure threshold once identified.
 pub(super) fn smooth_acceleration(frames: &[Frame], now: f64, tracking: bool) -> bool {
@@ -315,8 +335,8 @@ pub(super) fn dwell_vibration(frames: &[Frame], now: f64) -> bool {
         && last < first / 2.
 }
 
-// During departure, shaking can make a single two-second window look
-// incoherent even as the train continues accelerating in the same direction.
+// Shaking can hide a continuous acceleration. The first two seconds
+// may only reach departure strength before the force becomes sustained.
 pub(super) fn continuing_acceleration(frames: &[Frame], now: f64) -> bool {
     let width = BRAKE_WINDOW / 1000.;
     let recent = horizontal(interval(frames, now, width));
@@ -324,7 +344,7 @@ pub(super) fn continuing_acceleration(frames: &[Frame], now: f64) -> bool {
         return false;
     }
     let previous = horizontal(interval(frames, now - width, width));
-    previous.norm() >= SUSTAINED
+    previous.norm() >= DEPARTURE_ACCEL
         && previous.dot(recent) >= COHERENCE * previous.norm() * recent.norm()
 }
 
@@ -361,7 +381,7 @@ pub(super) enum MidLegBrake {
 pub(super) fn mid_leg_brake(
     frames: &[Frame],
     now: f64,
-    p: f64,
+    primary: Option<f64>,
     lasting: bool,
     scored: bool,
     seconds: f64,
@@ -394,13 +414,16 @@ pub(super) fn mid_leg_brake(
     let window = |end: f64| interval(frames, now - end, BLOCK);
     let width = if scored { WIDTH / 2. } else { WIDTH };
     let recent = interval(frames, now - width, WIDTH);
-    let warm = seconds < BRAKE_MEMORY / 1000.;
+    // Between primary scores, evaluate the 16 s release model only
+    // after the acceleration shows a plausible reversal.
+    let auxiliary = primary.is_none();
+    let weak = primary.is_some_and(|p| p < 0.5);
     // A late subscription may only see one second of braking or the
     // initial impulse. Still require a separate fading tail.
     let onset = interval(frames, now - BLOCK + DEPARTURE_SECONDS, DEPARTURE_SECONDS);
-    let peak = if warm && horizontal(onset).norm() >= SUSTAINED {
+    let peak = if auxiliary && horizontal(onset).norm() >= SUSTAINED {
         onset
-    } else if p < 0.5 && horizontal(window(width)).norm() > horizontal(recent).norm() {
+    } else if weak && horizontal(window(width)).norm() > horizontal(recent).norm() {
         window(width)
     } else {
         recent
@@ -413,7 +436,7 @@ pub(super) fn mid_leg_brake(
     let steady = |rows: &[Frame]| {
         rows.iter().map(|f| f.signals[2]).sum::<f64>() <= MAX_ROTATION * rows.len() as f64
     };
-    let stable = if warm {
+    let stable = if auxiliary {
         steady(peak) && steady(tail)
     } else {
         steady(window(0.))
@@ -428,7 +451,7 @@ pub(super) fn mid_leg_brake(
         || impulse.dot(residual) < COHERENCE * force * end
         || !stable
         || force < FRAC_1_SQRT_2 * mean_force(peak)
-        || (end < FRAC_1_SQRT_2 * tail_force && (p < 0.5 || tail_force >= DEPARTURE_ACCEL))
+        || (end < FRAC_1_SQRT_2 * tail_force && (weak || tail_force >= DEPARTURE_ACCEL))
     {
         return MidLegBrake::None;
     }
@@ -451,9 +474,15 @@ pub(super) fn mid_leg_brake(
                 || angle(brake, impulse) - attitude_change(from, to) > FRAC_PI_2)
     };
     let before = along(window(2. * BLOCK));
-    if warm {
-        return if p >= 0.5
-            && before < DEPARTURE_ACCEL
+    if auxiliary {
+        // Between primary ticks the previous vote can predate the
+        // reversal. A weak, smooth impulse cannot confirm it on its own.
+        let peak_vibration =
+            sd(&peak.iter().map(|f| f.vertical).collect::<Vec<_>>()) >= LOW_VIBRATION;
+        if seconds >= BRAKE_MEMORY / 1000. && force < SUSTAINED && !peak_vibration {
+            return MidLegBrake::None;
+        }
+        let reversal = before < DEPARTURE_ACCEL
             && [WIDTH, DEPARTURE_SECONDS].iter().any(|&span| {
                 let brake = interval(frames, now - seconds + span, span);
                 // A one-second jolt can be a movement at the platform.
@@ -465,15 +494,27 @@ pub(super) fn mid_leg_brake(
                 };
                 opposes(brake, minimum)
                     && sd(&brake.iter().map(|f| f.vertical).collect::<Vec<_>>()) >= LOW_VIBRATION
-            }) {
-            MidLegBrake::Rebound
-        } else {
-            MidLegBrake::None
-        };
+            })
+            && release_probability(frames) >= Some(0.5);
+        if !reversal {
+            return MidLegBrake::None;
+        }
+        // A smooth deceleration can resemble a rebound. When more than
+        // half the peak remains, wait for a distinct impact or for the
+        // primary score to corroborate the stop after the force subsides.
+        if smooth_acceleration(frames, now, true)
+            && end > force / 2.
+            && (end >= DEPARTURE_ACCEL
+                || sd(&peak.iter().map(|f| f.signals[0]).collect::<Vec<_>>()) < LOW_VIBRATION)
+            && !peak_vibration
+        {
+            return MidLegBrake::Fading;
+        }
+        return MidLegBrake::Rebound;
     }
     let brake = window(BRAKE_END);
     // A weak brake needs both a stop vote and a distinct subsequent impulse.
-    if p >= 0.5
+    if primary >= Some(0.5)
         && (lasting || scored || end < DEPARTURE_ACCEL)
         && (scored || before < DEPARTURE_ACCEL / 2.)
         && (opposes(brake, DEPARTURE_ACCEL) || opposes(window(BRAKE_END - WIDTH), DEPARTURE_ACCEL))

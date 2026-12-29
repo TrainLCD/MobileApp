@@ -102,6 +102,8 @@ test.each([true, false])(
 
 test.each([
   'release',
+  'release between score ticks',
+  'smooth residual',
   'weak vote',
   'missing motion',
   'no vibration',
@@ -128,11 +130,17 @@ test.each([
         getMidLegStartMs: () => (scenario === 'platform start' ? null : 0),
       };
       const stops: number[] = [];
-      for (let i = 0; i <= 160; i++) {
+      // The residual drops below 85% of the impulse at 16.2 s, between
+      // the 16 s and 16.5 s checks used by the original warm-up path.
+      const between = scenario === 'release between score ticks';
+      const peakEnd = between ? 156 : 140;
+      for (let i = 0; i <= (between ? 164 : 160); i++) {
         const t = i * 100;
         const initial =
           scenario === 'jolt before departure' ? (i <= 10 ? -0.4 : -0.1) : -0.8;
-        const x = i <= 20 ? initial : i <= 120 ? -0.1 : i <= 140 ? 0.6 : 0.25;
+        const residual = scenario === 'smooth residual' ? 0.4 : 0.25;
+        const x =
+          i <= 20 ? initial : i <= 120 ? -0.1 : i <= peakEnd ? 0.6 : residual;
         const z = i <= 20 && scenario !== 'no vibration' ? 0.2 * (-1) ** i : 0;
         if (scenario === 'missing motion' && i === 80)
           trial.noteIncompleteMotion(t);
@@ -160,7 +168,9 @@ test.each([
         }
       }
       expect(departure).not.toBeNull();
-      expect(stops).toEqual(scenario === 'release' ? [16000] : []);
+      expect(stops).toEqual(
+        between ? [16200] : scenario === 'release' ? [16000] : []
+      );
     } finally {
       auxiliary.restore();
     }
@@ -177,6 +187,7 @@ test.each([
   'smooth release',
   'smooth release without agreement',
   'noisy departure',
+  'rising acceleration during handling',
 ] as const)(
   'checks the motion behind a sustained mid-leg stop score (%s)',
   (scenario) => {
@@ -192,6 +203,7 @@ test.each([
       'smooth',
       'smooth release',
       'noisy departure',
+      'rising acceleration during handling',
     ].includes(scenario)
       ? 0.9
       : scenario === 'braking with vibration'
@@ -239,10 +251,12 @@ test.each([
             -0.39 + Math.max(0, i - 290) * 0.01;
           if (i === 320) primary.replaceValue([[[0.58]]]);
         }
-        if (scenario === 'noisy departure' && i >= 250) {
+        const rising = scenario === 'rising acceleration during handling';
+        if ((scenario === 'noisy departure' || rising) && i >= 250) {
           // A lateral shake breaks short-term coherence but the mean
           // acceleration still points forward in both two-second windows.
-          motion.acceleration.x = motion.accelerationIncludingGravity.x = 0.9;
+          motion.acceleration.x = motion.accelerationIncludingGravity.x =
+            rising && i < 280 ? 0.4 : 0.9;
           motion.acceleration.y = motion.accelerationIncludingGravity.y =
             (-1) ** i;
         }

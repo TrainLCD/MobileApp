@@ -398,6 +398,10 @@ impl Guided {
             self.clear();
             return;
         }
+        if self.phase == Waiting && s.mid_leg.moving {
+            self.run(t, t);
+            return;
+        }
         let Some(p) = s.p else { return };
         if let Some(start) = self.e.vibrating
             && t - start >= VIBRATION_MS

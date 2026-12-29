@@ -181,7 +181,7 @@ test.each([
     getMidLegStartMs: () => (scenario === 'station start' ? null : 0),
   };
   const releases = [];
-  let last;
+  let last: ReturnType<typeof trial.step> = null;
   for (let i = 0; i <= 300; i++) {
     // The first detectable acceleration is braking. Even the entire
     // observation is shorter than 60% of ETA in "before window".
@@ -243,6 +243,111 @@ test.each([
   }
   run.verify();
 });
+
+test.each([
+  ['completed sample after braking', 18200],
+  ['lost sample after braking', null],
+  ['unknown timestamp after braking', null],
+  ['braking after a lost sample', 18300],
+] as const)(
+  'brake history before the first score (%s)',
+  (scenario, expected) => {
+    const run = replay();
+    const trial = run.trial();
+    let departure: number | null = null;
+    trial.guidanceLeg = {
+      distanceM: null,
+      etaSeconds: 90,
+      getDepartureSensorMs: () => departure,
+      getMidLegStartMs: () => 0,
+    };
+    const stops = [];
+    for (let i = 0; i <= 185; i++) {
+      const t = i * 100;
+      if (i === 22) {
+        trial.noteIncompleteMotion(
+          scenario === 'unknown timestamp after braking' ? null : t
+        );
+        if (
+          scenario === 'lost sample after braking' ||
+          scenario === 'braking after a lost sample'
+        )
+          continue;
+      }
+      // Keep the rebound fixed. Only the position of the brake relative
+      // to the incomplete notification changes.
+      const braking =
+        scenario === 'braking after a lost sample'
+          ? i >= 23 && i <= 43
+          : i <= 20;
+      const x = braking ? -0.8 : i <= 145 ? -0.1 : i <= 165 ? 0.6 : 0.25;
+      const z = braking ? 0.2 * (-1) ** i : 0;
+      const decision = trial.step(sample(t, x, 3, 0, z), true);
+      if (decision?.guardedRestart === 'running')
+        departure ??= decision.accelerationStartMs ?? t;
+      if (decision?.midLegStopConfirmed) stops.push(t);
+    }
+    expect(departure).not.toBeNull();
+    expect(stops).toEqual(expected == null ? [] : [expected]);
+    run.verify();
+  }
+);
+
+test.each([
+  ['moving', 16000, 100],
+  ['thinned updates', 16080, 120],
+  ['coasting after motion', 16000, 100],
+  ['moving after warm-up', 25000, 100],
+  ['station start', null, 100],
+  ['missing ETA', null, 100],
+  ['platform wait', null, 100],
+  ['no vibration', null, 100],
+  ['alternating direction', null, 100],
+  ['phone rotation', null, 100],
+  ['interrupted', null, 100],
+] as const)(
+  'recognizes a run without a continuous departure impulse (%s)',
+  (scenario, expected, intervalMs) => {
+    const run = replay();
+    const trial = run.trial();
+    trial.guidanceLeg = {
+      distanceM: null,
+      etaSeconds: scenario === 'missing ETA' ? null : 90,
+      getDepartureSensorMs: () => null,
+      getMidLegStartMs: () => (scenario === 'station start' ? null : 0),
+    };
+    const late = scenario === 'moving after warm-up';
+    const starts = [];
+    for (let i = 0; i * intervalMs <= (late ? 25000 : 16080); i++) {
+      const t = i * intervalMs;
+      const sign = (-1) ** i;
+      // Every other sample is below the departure threshold. Look for
+      // consistent mean direction and vibration over the whole interval.
+      const alternating =
+        scenario === 'alternating direction' || (late && i < 230);
+      let x = alternating ? 0.45 * sign : 0.42 + 0.18 * sign;
+      let z = scenario === 'no vibration' ? 0 : 0.18 * sign;
+      if (
+        i <= 65 &&
+        ['platform wait', 'coasting after motion'].includes(scenario)
+      ) {
+        // The initial three-second window includes the first sample.
+        x = scenario === 'coasting after motion' && i < 3 ? 0.9 : 0;
+        z = 0;
+      }
+      if (scenario === 'interrupted' && i === 80) trial.noteIncompleteMotion(t);
+      const motion = sample(t, x, scenario === 'phone rotation' ? 20 : 3, 0, z);
+      const decision = trial.step(motion, true);
+      if (decision?.guardedRestart === 'running') {
+        expect(decision.accelerationStartMs).toBeUndefined();
+        expect(decision.vibrationStartMs).toBe(motion.timeMs);
+        starts.push(motion.timeMs);
+      }
+    }
+    expect(starts).toEqual(expected == null ? [] : [expected]);
+    run.verify();
+  }
+);
 
 test('continued running invalidates the stop score before a smooth section', () => {
   const run = replay();
