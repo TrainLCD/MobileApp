@@ -667,6 +667,92 @@ test.each([
   }
 );
 
+test.each([
+  [30.3, null, [0.35, 0.35, 0.35], 35000],
+  [30.301, null, [0.35, 0.35, 0.35], null],
+  [40, null, [0.55, 0.4, 0.2], 35000],
+  [40, null, [0.55, 0.2, 0.2], null],
+  [30.3, 32.3, [0.35, 0.35, 0.35], 37000],
+  [30.3, 30.2, [0.35, 0.35, 0.35], 37000],
+  [30.3, 30.3, [0.35, 0.35, 0.35], 35000],
+] as const)(
+  'phone handling with delayed pressure, ETA %s s, refresh %s and ranges %j',
+  (etaSeconds, refreshedEta, ranges, expectedMs) => {
+    const run = replay();
+    const trial = run.trial();
+    const pressure = new BarometerWindow();
+    trial.startFromMovingFix(0);
+    trial.guidanceLeg = { ...leg, etaSeconds, getDepartureSensorMs: () => 0 };
+    const stops: number[] = [];
+    let yaw = 0;
+    for (let i = 0; i <= (expectedMs ?? 35000) / 100; i++) {
+      const t = i * 100;
+      if (i === 350 && refreshedEta != null) {
+        trial.guidanceLeg = {
+          ...leg,
+          etaSeconds: refreshedEta,
+          getDepartureSensorMs: () => 0,
+        };
+      }
+      trial.addField(t, 50 + (i % 2) * (i <= 300 ? 60 : 10));
+      // At 33 s, the latest delivered pressure is from 30.3 s. Earlier
+      // samples set the 15 s ranges at 33, 34 and 35 s, with flat last 3 s.
+      if (i >= 30 && i % 10 === 0) {
+        let hpa = 1020;
+        if (i < 180) hpa++;
+        else if (i < 300) hpa += ranges[Math.min(2, i / 10 - 18)];
+        pressure.add(t - 2700, hpa);
+      }
+      const turning = i >= 290;
+      const rate = (turning ? 45 : 3) * (1 + Math.cos(i));
+      yaw += (rate * Math.PI) / 1800;
+      const force =
+        (turning ? 0.3 : 0.05) + (turning ? 0.6 : 0.1) * Math.sin(i * 1.1);
+      const motion = sample(
+        t,
+        force * Math.cos(yaw),
+        rate,
+        -force * Math.sin(yaw),
+        (turning ? 0.8 : 0.08) * Math.sin(i * 2.4)
+      );
+      if (motion.rotation) motion.rotation.alpha = yaw;
+      const decision = trial.step(motion, true, undefined, pressure);
+      if (decision?.pressureReleaseConfirmed) stops.push(t);
+    }
+    run.verify();
+    expect(stops).toEqual(expectedMs == null ? [] : [expectedMs]);
+  }
+);
+
+test('a turn cannot release a pressure-only stop early during continued vibration', () => {
+  const run = replay();
+  const trial = run.trial();
+  const pressure = new BarometerWindow();
+  trial.startFromMovingFix(0);
+  trial.guidanceLeg = { ...leg, etaSeconds: 42, getDepartureSensorMs: () => 0 };
+  const stops: number[] = [];
+  let yaw = 0;
+  for (let i = 0; i <= 420; i++) {
+    const t = i * 100;
+    trial.addField(t, 50 + (i % 2) * (i < 370 ? 60 : 10));
+    if (i % 10 === 0) pressure.add(t, i < 200 ? 1021 : 1020);
+    const rate = i >= 380 ? 20 : 2;
+    yaw += (rate * Math.PI) / 1800;
+    const motion = sample(
+      t,
+      0.18 * Math.sin(i * 1.5),
+      rate,
+      0,
+      0.2 * Math.sin(i * 1.3)
+    );
+    if (motion.rotation) motion.rotation.alpha = yaw;
+    if (trial.step(motion, true, undefined, pressure)?.pressureReleaseConfirmed)
+      stops.push(t);
+  }
+  run.verify();
+  expect(stops).toEqual([42000]);
+});
+
 test('distance candidates recheck the ETA gate while stopped with both tracks near the station', () => {
   const run = replay();
   const estimator = run.estimator({ ...leg, etaSeconds: 80 });

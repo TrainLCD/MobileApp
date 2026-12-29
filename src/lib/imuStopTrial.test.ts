@@ -2414,6 +2414,85 @@ test.each(['missing field', 'rotation', 'probability boundary'] as const)(
   }
 );
 
+test.each([
+  ['before ETA', 42_000],
+  ['no strong field', 40_000],
+  ['quiet field during rotation', 40_000],
+  ['one quiet score', 42_000],
+  ['two quiet scores', 40_000],
+  ['field gap', 40_000],
+  ['stop score recovers', 40_600],
+  ['release score recovers', 40_600],
+  ['changed departure', 40_100],
+] as const)(
+  'pressure alone during a turn with continuing vibration: %s',
+  (scenario, expected) => {
+    const primary = jest.replaceProperty(
+      jest.requireActual('../../assets/imu/stop-forest.json'),
+      'trees',
+      [[[0.3]]]
+    );
+    const release = jest.replaceProperty(
+      jest.requireActual('../../assets/imu/brake-release-forest.json'),
+      'trees',
+      [[[0.3]]]
+    );
+    const pressure = new BarometerWindow();
+    const trial = new ImuStopTrial();
+    trial.startFromMovingFix(0);
+    let departure = 0;
+    trial.guidanceLeg = {
+      distanceM: null,
+      etaSeconds: 42,
+      getDepartureSensorMs: () => departure,
+    };
+    let stop: number | null = null;
+    try {
+      for (let t = 0; t <= 42_000; t += 100) {
+        if (t === 40_100 && scenario === 'changed departure') departure = 1000;
+        if (t === 40_500 && scenario === 'release score recovers')
+          release.replaceValue([[[0.5]]]);
+        if (t === 40_500 && scenario === 'stop score recovers')
+          primary.replaceValue([[[0.65]]]);
+        // Pressure has been stable for five seconds at 40 s. Rotation
+        // interrupts the ordinary magnetic veto without settling the field.
+        if (t % 1000 === 0) pressure.add(t, t < 20_000 ? 1021 : 1020);
+        const strong = scenario !== 'no strong field' && t < 37_000;
+        const quiet =
+          (scenario === 'quiet field during rotation' && t >= 37_000) ||
+          (scenario === 'one quiet score' && t >= 35_000 && t <= 37_000) ||
+          (scenario === 'two quiet scores' && t >= 35_000 && t <= 37_500);
+        if (scenario !== 'field gap' || t < 31_000 || t >= 32_000)
+          trial.addField(
+            t,
+            50 + ((t / 100) % 2) * (quiet ? 0 : strong ? 60 : 10)
+          );
+        const x = 0.2 * (-1) ** (t / 100);
+        const decision = trial.step(
+          {
+            timeMs: t,
+            acceleration: { x, y: 0, z: 0 },
+            accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+            rotationDegPerSecond: t >= 38_000 ? 60 : 0,
+          },
+          true,
+          undefined,
+          pressure
+        );
+        if (decision?.assistedPhase === 'stop') {
+          expect(decision.tunnelStop).toBe('pressureOnly');
+          stop = t;
+          break;
+        }
+      }
+      expect(stop).toBe(expected);
+    } finally {
+      primary.restore();
+      release.restore();
+    }
+  }
+);
+
 test('does not confirm tunnel barometer stop while sustained horizontal acceleration is active', () => {
   const primary = jest.replaceProperty(
     jest.requireActual<{ trees: number[][][] }>(
@@ -2687,6 +2766,178 @@ describe('pressure-assisted stops and restarts', () => {
       scenario.startsWith('settled') || both ? [35_000] : []
     );
   });
+
+  test.each([
+    ['settled after ETA', true],
+    ['smaller residual wave', true],
+    ['delayed pressure', true],
+    ['before ETA', false],
+    ['pressure clock before ETA', false],
+    ['ETA extended', true],
+    ['ETA shortened', true],
+    ['same ETA refreshed', true],
+    ['falling range before ETA', true],
+    ['falling range with changed ETA', false],
+    ['falling range before arrival window', false],
+    ['falling range with excessive delivery lag', false],
+    ['falling range with weak release', false],
+    ['falling range with weak stop', false],
+    ['falling range then plateau', false],
+    ['falling range still above departure threshold', false],
+    ['falling range with new pressure drift', false],
+    ['changed departure', false],
+    ['no strong field', false],
+    ['still in tunnel wave', false],
+    ['recent pressure drift', false],
+    ['gap in recent pressure', false],
+    ['only one second of new pressure', false],
+    ['one high stop score', false],
+    ['renewed vibration', false],
+    ['renewed acceleration', false],
+    ['rotation ended', false],
+  ] as const)(
+    'short pressure window during phone handling: %s',
+    (scenario, expected) => {
+      const primary = jest.replaceProperty(
+        jest.requireActual<{ trees: number[][][] }>(
+          '../../assets/imu/stop-forest.json'
+        ),
+        'trees',
+        [[[0.4]]]
+      );
+      const release = jest.replaceProperty(
+        jest.requireActual<{ trees: number[][][] }>(
+          '../../assets/imu/brake-release-forest.json'
+        ),
+        'trees',
+        [[[0.5]]]
+      );
+      const trial = new ImuStopTrial();
+      const pressure = new BarometerWindow();
+      trial.startFromMovingFix(0);
+      let departure = 0;
+      const delayed =
+        scenario === 'delayed pressure' ||
+        scenario === 'pressure clock before ETA';
+      // The last motion clock is 100 ms behind delivery. A 3.2 s delay
+      // exceeds the maximum 3 s compensation even after that offset.
+      const lag =
+        scenario === 'falling range with excessive delivery lag'
+          ? 3200
+          : delayed
+            ? 2700
+            : 0;
+      const falling = scenario.startsWith('falling range');
+      const fallingEta =
+        scenario === 'falling range before arrival window' ? 60 : 40;
+      const early =
+        scenario === 'before ETA' || scenario === 'pressure clock before ETA';
+      trial.guidanceLeg = {
+        distanceM: null,
+        etaSeconds: falling
+          ? fallingEta
+          : (33_000 - lag + (early ? 1 : 0)) / 1000,
+        getDepartureSensorMs: () => departure,
+      };
+      const refreshAt35s = new Map<string, number>([
+        ['ETA extended', 35],
+        ['ETA shortened', 32],
+        ['same ETA refreshed', 33],
+        ['falling range with changed ETA', 41],
+      ]).get(scenario);
+      const end =
+        scenario === 'ETA extended' || scenario === 'ETA shortened'
+          ? 37_000
+          : 35_000;
+      const stops: number[] = [];
+      for (let t = 0; t <= end; t += 100) {
+        if (t === 35_000 && refreshAt35s != null)
+          trial.guidanceLeg = {
+            ...trial.guidanceLeg,
+            etaSeconds: refreshAt35s,
+          };
+        if (t === 34_000 && scenario === 'changed departure') departure = 1000;
+        if (falling && t === 33_000) {
+          primary.replaceValue([
+            [[scenario === 'falling range with weak stop' ? 0.64 : 0.65]],
+          ]);
+          release.replaceValue([
+            [[scenario === 'falling range with weak release' ? 0.69 : 0.7]],
+          ]);
+        }
+        if (
+          !falling &&
+          t === (scenario === 'one high stop score' ? 35_000 : 34_500)
+        )
+          primary.replaceValue([[[0.5]]]);
+        if (t === 34_000 && scenario === 'renewed vibration')
+          release.replaceValue([[[0.2]]]);
+        if (t === 34_500 && scenario === 'renewed vibration')
+          release.replaceValue([[[0.5]]]);
+        const strong = t <= 30_000 && scenario !== 'no strong field';
+        trial.addField(t, 50 + ((t / 100) % 2) * (strong ? 60 : 10));
+        // The 15 s window still contains the earlier pressure drop at 35 s.
+        // Starting at 33 s, only the delivered 3 s window is settled.
+        if (
+          t >= lag &&
+          t % 1000 === 0 &&
+          !(t === 34_000 && scenario === 'gap in recent pressure') &&
+          !(t === 35_000 && scenario === 'only one second of new pressure')
+        ) {
+          let hpa = 1020;
+          if (t < 18_000) hpa++;
+          else if (falling && t < 30_000) {
+            // The 15 s range at 33, 34 and 35 s falls from 0.55 to
+            // 0.4 to 0.2 hPa as each earlier sample expires.
+            if (t === 18_000) hpa += 0.55;
+            else if (t === 19_000 && scenario !== 'falling range then plateau')
+              hpa += 0.4;
+            else
+              hpa +=
+                scenario === 'falling range still above departure threshold'
+                  ? 0.35
+                  : 0.2;
+          } else if (t < 30_000) {
+            hpa +=
+              scenario === 'still in tunnel wave'
+                ? 0.7
+                : scenario === 'smaller residual wave'
+                  ? 0.15
+                  : 0.35;
+          } else if (
+            t === 34_000 &&
+            (scenario === 'recent pressure drift' ||
+              scenario === 'falling range with new pressure drift')
+          )
+            hpa += 0.07;
+          pressure.add(t - lag, hpa);
+        }
+        const x =
+          t >= 34_500 && scenario === 'renewed acceleration'
+            ? 0.9
+            : 0.2 * (-1) ** (t / 100);
+        const rotating =
+          t >= 31_000 && !(t >= 33_000 && scenario === 'rotation ended');
+        const decision = trial.step(
+          {
+            timeMs: t,
+            acceleration: { x, y: 0, z: 0 },
+            accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+            rotationDegPerSecond: rotating ? 60 : 0,
+          },
+          true,
+          undefined,
+          pressure
+        );
+        if (decision?.pressureReleaseConfirmed) {
+          expect(decision.assistedPhase).toBe('stop');
+          expect(decision.guardedRestart).toBe(falling ? 'stop' : 'running');
+          stops.push(t);
+        }
+      }
+      expect(stops).toEqual(expected ? [end] : []);
+    }
+  );
 
   test.each(['continuous', 'gap', 'invalid', 'replacement'] as const)(
     'reuses a tunnel wave after a stale reading only on the same pressure stream (%s)',
