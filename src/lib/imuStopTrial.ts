@@ -241,6 +241,7 @@ const departureDetector = () =>
 const STOP_PROBABILITY = 0.65;
 const MAX_SCORE_GAP_MS = 800;
 const VIBRATION_CONFIRM_MS = 12_000;
+const VIBRATION_STOP_EVIDENCE_MS = 2000;
 const BRAKE_WINDOW_MS = 2000;
 const BRAKE_MEMORY_MS = 24_000;
 const REST_WINDOW_MS = 3000;
@@ -1486,6 +1487,7 @@ class GuidedStop extends ConfirmedStop {
   private vibrationRunningSince: number | null = null;
   private vibrationConfirmedAt: number | null = null;
   private restSince: number | null = null;
+  private magneticRunSince: number | null = null;
   private recentPeak = Number.NEGATIVE_INFINITY;
   private lastScore = Number.NEGATIVE_INFINITY;
   private observedRun = false;
@@ -1512,6 +1514,7 @@ class GuidedStop extends ConfirmedStop {
     this.runningVibrationSince = null;
     this.lastStableVibrationAt = null;
     this.restSince = null;
+    this.magneticRunSince = null;
     this.recentPeak = Number.NEGATIVE_INFINITY;
     this.guidanceHighScoreSince = null;
     this.guidanceAboveSince = null;
@@ -1591,9 +1594,18 @@ class GuidedStop extends ConfirmedStop {
       this.previousGuidanceVeto = veto === true || rotationSuppressed;
       this.lastScore = t;
       if (favorsStop) this.recentPeak = t;
-      const directVibrating =
-        rest != null &&
-        (rest <= 0.2 || (veto === true && motion < 0.5 && rest < 0.5));
+      const magneticRun =
+        veto === true && motion < 0.5 && rest != null && rest < 0.5;
+      // A quiet stretch can follow a vetoed peak while the train is still
+      // moving. Discard that peak only after a full window of contrary votes.
+      if (this.phase === 'running' && this.observedRun && magneticRun) {
+        this.magneticRunSince ??= t;
+        if (t - this.magneticRunSince >= VIBRATION_STOP_EVIDENCE_MS)
+          this.recentPeak = Number.NEGATIVE_INFINITY;
+      } else {
+        this.magneticRunSince = null;
+      }
+      const directVibrating = (rest != null && rest <= 0.2) || magneticRun;
       const rotationBridged =
         !directVibrating &&
         rest != null &&
@@ -1693,7 +1705,7 @@ class GuidedStop extends ConfirmedStop {
       this.guidancePhase === 'running' &&
       this.observedRun &&
       this.restSince != null &&
-      t - this.restSince >= 2000 &&
+      t - this.restSince >= VIBRATION_STOP_EVIDENCE_MS &&
       t - this.recentPeak <= 10_000 &&
       !veto &&
       !rotationSuppressed &&

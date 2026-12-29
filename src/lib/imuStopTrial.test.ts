@@ -950,6 +950,67 @@ describe('stop detection after sustained running vibration', () => {
     expect(phases).toEqual(expected);
   });
 
+  test.each([
+    ['two seconds of magnetic and motion agreement', false],
+    ['short agreement', true],
+    ['interrupted agreement', true],
+    ['missing field', true],
+    ['rotating phone', true],
+    ['vibration departure only', true],
+  ] as const)('rechecks a stop score after %s', (scenario, reusePeak) => {
+    const primary = jest.replaceProperty(
+      jest.requireActual('../../assets/imu/stop-forest.json'),
+      'trees',
+      [[[0.3]]]
+    );
+    const auxiliary = jest.replaceProperty(
+      jest.requireActual('../../assets/imu/brake-release-forest.json'),
+      'trees',
+      [[[0.4]]]
+    );
+    const trial = new ImuStopTrial();
+    const transitions: [StopTrialPhase, number][] = [];
+    let previous: StopTrialPhase = 'waiting';
+    for (let tick = 0; tick <= 485; tick++) {
+      // A vetoed peak at 40 s is followed by continued travel, a smooth
+      // section and then independent stop evidence at 48 s.
+      if (tick === 400 || tick === 480) primary.replaceValue([[[0.55]]]);
+      if (tick === 405) primary.replaceValue([[[0.3]]]);
+      if (tick === 415 && scenario === 'interrupted agreement')
+        auxiliary.replaceValue([[[0.5]]]);
+      if (tick === 420) auxiliary.replaceValue([[[0.4]]]);
+      if (tick === (scenario === 'short agreement' ? 425 : 430))
+        auxiliary.replaceValue([[[0.5]]]);
+      if (scenario !== 'missing field' || tick < 400 || tick >= 430)
+        trial.addField(tick * 100, 40 + (tick < 430 ? 10 * (tick % 2) : 0));
+      const rotating =
+        scenario === 'rotating phone' && tick >= 410 && tick < 420;
+      const depart =
+        scenario !== 'vibration departure only' && tick >= 10 && tick < 35;
+      const x = depart
+        ? 0.6
+        : tick >= 260 && tick < 430
+          ? 0.3 * (-1) ** tick
+          : 0;
+      const result = trial.step(
+        {
+          timeMs: tick * 100,
+          acceleration: { x, y: 0, z: 0 },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+          rotationDegPerSecond: rotating ? 30 : 0,
+        },
+        true
+      );
+      if (!result || result.guardedRestart === previous) continue;
+      previous = result.guardedRestart;
+      transitions.push([previous, tick]);
+    }
+    expect(transitions).toEqual([
+      ['running', expect.any(Number)],
+      ['stop', reusePeak ? 475 : 480],
+    ]);
+  });
+
   test('does not mistake braking during a vibration-confirmed run for a new departure', () => {
     const primary = jest.replaceProperty(
       jest.requireActual<{ trees: number[][][] }>(
