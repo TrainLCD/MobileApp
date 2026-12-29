@@ -17,6 +17,7 @@ pub(super) struct Step<'a> {
     pub gap: f64,
     pub up: Vector,
     pub p: Option<f64>,
+    pub mid_leg: mid_leg::Evidence,
     pub rest: Option<f64>,
     pub veto: Option<bool>,
     pub quiet: bool,
@@ -26,6 +27,27 @@ pub(super) struct Step<'a> {
     pub check_brake: bool,
     pub leg: Option<Leg>,
     pub check_dwell: bool,
+}
+
+impl Step<'_> {
+    fn primary(&self) -> bool {
+        self.p >= Some(STOP_PROBABILITY) || self.mid_leg.deferred
+    }
+    fn ready(&self, score: &mut Streak, settled: bool) -> f64 {
+        let t = self.sample.time_ms;
+        let handled = (self.mid_leg.after_handling || self.mid_leg.fading)
+            && score
+                .high
+                .is_some_and(|at| t - at >= VIBRATION_STOP_EVIDENCE_MS);
+        score.duration(t, settled || handled)
+    }
+    fn score_window(&self) -> f64 {
+        if self.mid_leg.longer {
+            VIBRATION_STOP_EVIDENCE_MS
+        } else {
+            1000.
+        }
+    }
 }
 
 #[derive(Default)]
@@ -156,7 +178,7 @@ impl Confirmed {
             self.calibration = None
         }
         self.above_ms = None;
-        let p = s.p?;
+        s.p?;
         let continuous = self.last_score.is_some_and(|last| t - last <= SCORE_GAP);
         let field_settled = continuous && self.previous_veto && s.quiet;
         self.previous_veto = s.veto == Some(true) || (guard && s.suppressed);
@@ -164,7 +186,7 @@ impl Confirmed {
         if !continuous {
             self.score = Streak::default()
         }
-        if self.phase != Running || p < STOP_PROBABILITY || s.sustained {
+        if self.phase != Running || !s.primary() || s.sustained {
             self.score = Streak::default();
             return None;
         }
@@ -175,12 +197,17 @@ impl Confirmed {
         }
         if guard && s.suppressed {
             self.score.above = None;
-            return Some(false);
+            return s.veto.map(|_| false);
         }
-        let duration = self.score.duration(t, field_settled);
+        let duration = s.ready(&mut self.score, field_settled);
         self.above_ms = Some(duration);
-        if duration >= 1000. {
-            if s.check_brake && self.brake.as_mut().is_some_and(|b| b.defer(s)) {
+        if duration >= s.score_window() {
+            // Without a reliable departure axis the apparent brake can
+            // itself be a release. A brief score must still be deferred.
+            if s.check_brake
+                && !(s.mid_leg.fading && duration >= VIBRATION_STOP_EVIDENCE_MS)
+                && self.brake.as_mut().is_some_and(|b| b.defer(s))
+            {
                 return None;
             }
             self.reset(Stop, guard.then_some(t));
@@ -200,6 +227,7 @@ impl Confirmed {
                 .brake
                 .as_mut()
                 .is_some_and(|b| b.confirms(s, p, overdue))
+            && !s.mid_leg.hold
         {
             self.reset(Stop, Some(t));
             true
@@ -289,19 +317,19 @@ impl Guided {
         self.vibration_start
             .filter(|_| self.vibration_at == Some(t))
     }
+    pub fn sustained_stop(&self, t: f64) -> bool {
+        self.phase == Running
+            && ((self.base.phase == Running && self.base.score.sustained(t))
+                || self.e.score.sustained(t))
+    }
     pub fn pressure_eligible(&self, s: &Step) -> bool {
-        let t = s.sample.time_ms;
         (self.base.phase == Running
             && self
                 .base
                 .brake
                 .as_ref()
                 .is_some_and(|b| b.pressure_eligible))
-            || (self.phase == Running
-                && !s.sustained
-                && s.veto == Some(true)
-                && ((self.base.phase == Running && self.base.score.sustained(t))
-                    || self.e.score.sustained(t)))
+            || (!s.sustained && s.veto == Some(true) && self.sustained_stop(s.sample.time_ms))
     }
     pub fn step(&mut self, s: &Step) -> (Option<bool>, bool) {
         let veto = self.base.step(s, Some(self.phase));
@@ -337,7 +365,14 @@ impl Guided {
             } else {
                 self.e.magnetic_run = None;
             }
-            let vibrating = s.rest.is_some_and(|r| r <= 0.2) || magnetic_run;
+            // A stop and the start of its next vibration-only departure
+            // must not use the same stop streak when the field is missing.
+            let residual = self.phase == Stop
+                && self.e.vibrating.is_none()
+                && s.veto.is_none()
+                && !s.sustained
+                && p >= STOP_PROBABILITY;
+            let vibrating = (!residual && s.rest.is_some_and(|r| r <= 0.2)) || magnetic_run;
             let bridge = s.rest.is_some_and(|r| r < 0.5)
                 && p < 0.5
                 && s.magnetic_active
@@ -363,6 +398,10 @@ impl Guided {
             self.clear();
             return;
         }
+        if self.phase == Waiting && s.mid_leg.moving {
+            self.run(t, t);
+            return;
+        }
         let Some(p) = s.p else { return };
         if let Some(start) = self.e.vibrating
             && t - start >= VIBRATION_MS
@@ -385,17 +424,12 @@ impl Guided {
         }
         // A vibration departure leaves the raw detector waiting/stopped.
         let mut primary = false;
-        if self.phase == Running
-            && self.observed
-            && raw != Running
-            && p >= STOP_PROBABILITY
-            && !s.sustained
-        {
+        if self.phase == Running && self.observed && raw != Running && s.primary() && !s.sustained {
             self.e.score.high.get_or_insert(t);
             if s.veto == Some(true) || s.suppressed {
                 self.e.score.above = None
             } else {
-                primary = self.e.score.duration(t, settled) >= 1000.
+                primary = s.ready(&mut self.e.score, settled) >= s.score_window()
                     && (raw != Stop || s.veto.is_none() || s.quiet)
             }
         } else {
