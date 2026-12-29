@@ -37,7 +37,11 @@ export type ImuEvent =
         }
     ) & {
       magnetic: boolean;
-      leg?: Segment & { tracksDeparture: boolean; departureMs: number | null };
+      leg?: Segment & {
+        tracksDeparture: boolean;
+        departureMs: number | null;
+        midLegStartMs?: number;
+      };
       pressure?: Pressure;
     })
   | { kind: 'leg'; leg: Segment; receivedAtMs?: number }
@@ -222,8 +226,10 @@ export function pressureReader(preserveSeries = false) {
 }
 export function guidance(leg?: StopTrialLeg) {
   if (!leg) return undefined;
+  const midLegStartMs = leg.getMidLegStartMs?.();
   return {
     ...segment(leg),
+    ...(midLegStartMs != null && { midLegStartMs }),
     tracksDeparture: !!leg.getDepartureSensorMs,
     departureMs: leg.getDepartureSensorMs?.() ?? null,
   };

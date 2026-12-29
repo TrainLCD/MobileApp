@@ -50,6 +50,7 @@ pub(super) struct Brake {
     peak: f64,
     high: f64,
     high_since: Option<f64>,
+    agreement_at: Option<f64>,
     pub pressure_eligible: bool,
 }
 
@@ -117,6 +118,7 @@ impl Brake {
             peak: 0.,
             high: f64::NEG_INFINITY,
             high_since: None,
+            agreement_at: None,
             pressure_eligible: false,
         }
     }
@@ -392,24 +394,36 @@ impl Brake {
             self.peak = 0.;
             self.high = f64::NEG_INFINITY;
             self.high_since = None;
+            self.agreement_at = None;
             return false;
         }
         let start = *self.release.get_or_insert(t);
         self.peak = self.peak.max(along);
         if p >= STOP_PROBABILITY {
             if self.high_since.is_none() || t - self.high > SCORE_GAP {
-                self.high_since = Some(t)
+                self.high_since = Some(t);
+                self.agreement_at = Some(t)
             }
             self.high = t;
         } else if p < 0.5 {
             self.high_since = None
         }
+        // The primary peak can fall between two scores. A shorter peak
+        // needs two high votes and uninterrupted agreement from both
+        // models for the entire release window.
+        self.agreement_at = self
+            .agreement_at
+            .filter(|last| t - last <= SCORE_GAP && p >= 0.5 && s.rest >= Some(0.5))
+            .map(|_| t);
         if t - start < BRAKE_WINDOW || self.peak < DEPARTURE_ACCEL {
             return false;
         }
         if self.peak >= SUSTAINED
             && along < SUSTAINED
-            && self.high_since.is_some_and(|h| self.high - h >= 1000.)
+            && self.high_since.is_some_and(|h| {
+                self.high - h >= 1000.
+                    || (self.high > h && self.agreement_at.is_some() && t - h >= BRAKE_WINDOW)
+            })
             && t - self.high <= BRAKE_WINDOW
             && p >= 0.5
             && settled(s.frames, t / 1000.)

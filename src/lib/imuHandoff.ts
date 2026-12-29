@@ -130,9 +130,11 @@ export function captureLeg(leg?: StopTrialLeg): StopTrialLeg | undefined {
   if (!leg) return;
   const { distanceM, etaSeconds, getDepartureSensorMs } = leg;
   const departure = getDepartureSensorMs?.() ?? null;
+  const midLegStart = leg.getMidLegStartMs?.() ?? null;
   return {
     distanceM,
     etaSeconds,
+    getMidLegStartMs: () => midLegStart,
     getDepartureSensorMs: getDepartureSensorMs ? () => departure : undefined,
   };
 }

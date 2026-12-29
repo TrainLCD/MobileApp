@@ -67,6 +67,7 @@ type Options = {
   magnetic: boolean;
   previousMs: number | null;
   moving: boolean;
+  startMidLeg: boolean;
   keepGap: () => boolean;
   wakeAfterMs: () => number | null;
   current: () => boolean;
@@ -138,6 +139,7 @@ export function startNativeRide(options: Options) {
       keepGap: options.keepGap(),
       background: AppState.currentState !== 'active',
       moving: options.moving,
+      startMidLeg: options.startMidLeg,
     });
     if (estimator)
       liveCommand(estimator, {

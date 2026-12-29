@@ -14,6 +14,8 @@ pub(super) enum Input {
         #[serde(default)]
         background: bool,
         moving: bool,
+        #[serde(default)]
+        start_mid_leg: bool,
     },
     Context {
         leg: Option<Leg>,
@@ -66,6 +68,8 @@ pub(super) struct Feed {
     keep_gap: bool,
     background: bool,
     configured: bool,
+    start_mid_leg: bool,
+    mid_leg_expired: bool,
     moving: bool,
     last: Option<f64>,
     wake: Option<f64>,
@@ -253,6 +257,7 @@ impl Session {
                 keep_gap,
                 background,
                 moving,
+                start_mid_leg,
             } => {
                 feed.leg = leg;
                 feed.configured = true;
@@ -264,6 +269,7 @@ impl Session {
                 feed.keep_gap = keep_gap;
                 feed.background = background;
                 feed.moving = moving;
+                feed.start_mid_leg = start_mid_leg && !moving && feed.last.is_none();
                 feed.wake = None;
             }
             Context {
@@ -377,6 +383,16 @@ impl Session {
                             leg.departure_ms = None
                         }
                     }
+                    // Start on the first complete sample, even while JS is busy.
+                    // A delayed context must not reopen this exception after a gap.
+                    feed.mid_leg_expired |= gap;
+                    if let Some(leg) = &mut feed.leg {
+                        if feed.mid_leg_expired {
+                            leg.mid_leg_start_ms = None;
+                        } else if std::mem::take(&mut feed.start_mid_leg) {
+                            leg.mid_leg_start_ms = Some(t);
+                        }
+                    }
                     if std::mem::take(&mut feed.moving) {
                         self.trial.moving(t);
                         feed.history.push(Record::Moving { time_ms: t });
@@ -393,6 +409,7 @@ impl Session {
                     });
                     feed.measured(start, decision.is_some());
                     let invalid = before.is_some() && self.trial.last().is_none();
+                    feed.mid_leg_expired |= invalid;
                     let wake = feed.wake.is_some_and(|deadline| t >= deadline);
                     if wake {
                         feed.wake = None
@@ -429,6 +446,38 @@ mod tests {
             "rotationRate":{"timestamp":t,"alpha":0,"beta":0,"gamma":0}
         }})
     }
+    #[test]
+    fn mid_leg_starts_without_assuming_departure_and_expires_on_a_gap() {
+        let s = &mut Session::default();
+        send(
+            s,
+            json!({"op":"configure","leg":{"etaSeconds":120},"startMidLeg":true,
+            "moving":false,"magnetic":false,"keepGap":true}),
+        );
+        let mut partial = motion(0.9);
+        partial["data"]["rotationRate"] = Value::Null;
+        send(s, partial);
+        send(s, motion(1.));
+        assert_eq!(s.trial.status().0, detector::Phase::Waiting);
+        send(s, motion(1.5));
+        send(s, motion(2.1));
+        send(
+            s,
+            json!({"op":"context","keepGap":true,"leg":{"midLegStartMs":1000}}),
+        );
+        send(s, motion(2.2));
+        let history = send(s, json!({"op":"take"}));
+        let records = history[1].as_array().unwrap();
+        assert_eq!(records.len(), 4);
+        for (i, record) in records.iter().enumerate() {
+            assert_eq!(record["kind"], "motion");
+            assert_eq!(
+                record["leg"]["midLegStartMs"],
+                if i < 2 { json!(1000.) } else { Value::Null }
+            );
+        }
+    }
+
     #[test]
     fn pending_departure_survives_only_a_background_gap() {
         for background in [true, false] {

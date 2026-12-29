@@ -1072,6 +1072,7 @@ test.each([false, true])(
       magnetic: false,
       previousMs: null,
       moving: false,
+      startMidLeg: false,
       current: () => true,
       diagnostic: jest.fn(),
       accept,
@@ -1159,7 +1160,15 @@ test('an undelivered background departure survives the gap and replays the arriv
     moving: false,
     keepGap: false,
     background: true,
+    startMidLeg: true,
+    leg: { distanceM: 1000, etaSeconds: 120, tracksDeparture: true },
   });
+  reference.guidanceLeg = {
+    distanceM: 1000,
+    etaSeconds: 120,
+    getMidLegStartMs: () => 0,
+    getDepartureSensorMs: () => null,
+  };
   function frame(i: number, x: number) {
     const timestamp = i / 10;
     return {
@@ -1189,6 +1198,7 @@ test('an undelivered background departure survives the gap and replays the arriv
   expect(i).toBeLessThan(20);
   // Do not acknowledge the running decision until after the 600 ms gap.
   i += 6;
+  reference.guidanceLeg.getMidLegStartMs = () => null;
   const afterGap = reference.step({
     ...frame(i, 0),
     timeMs: i * 100,
@@ -1207,9 +1217,20 @@ test('an undelivered background departure survives the gap and replays the arriv
   });
   trial.markArrivalApplied(comparison);
   const applied = jest.spyOn(ImuStopTrial.prototype, 'markArrivalApplied');
-  const step = jest.spyOn(ImuStopTrial.prototype, 'step');
+  const starts: (number | null | undefined)[] = [];
+  const original = ImuStopTrial.prototype.step;
+  const step = jest
+    .spyOn(ImuStopTrial.prototype, 'step')
+    .mockImplementation(function (
+      this: InstanceType<typeof ImuStopTrial>,
+      ...args
+    ) {
+      starts.push(this.guidanceLeg?.getMidLegStartMs?.());
+      return original.apply(this, args);
+    });
   engine.switchTo('typescript');
   expect(trial.lastMotionTimeMs).toBe((i + 1) * 100);
+  expect(starts).toEqual([...Array(i - 5).fill(0), null, null]);
   expect(applied).toHaveBeenCalledTimes(1);
   expect(applied).toHaveBeenCalledWith(comparison);
   expect(applied.mock.invocationCallOrder[0]).toBeGreaterThan(

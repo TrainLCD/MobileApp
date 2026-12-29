@@ -94,6 +94,7 @@ function replayTrial(target: RideTrial, input: ImuEvent) {
       target.guidanceLeg = leg
         ? {
             ...segment(leg),
+            getMidLegStartMs: () => leg.midLegStartMs ?? null,
             getDepartureSensorMs: leg.tracksDeparture
               ? () => leg.departureMs
               : undefined,
