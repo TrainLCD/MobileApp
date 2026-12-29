@@ -100,6 +100,266 @@ test.each([true, false])(
   }
 );
 
+test.each([
+  'release',
+  'weak vote',
+  'missing motion',
+  'no vibration',
+  'jolt before departure',
+  'active field',
+  'tunnel wave',
+  'platform start',
+] as const)(
+  'checks a brake release before the primary model is ready (%s)',
+  (scenario) => {
+    const auxiliary = jest.replaceProperty(
+      jest.requireActual('../../assets/imu/brake-release-forest.json'),
+      'trees',
+      [[[scenario === 'weak vote' ? 0.49 : 0.8]]]
+    );
+    try {
+      const trial = new ImuStopTrial();
+      const pressure = new BarometerWindow();
+      let departure: number | null = null;
+      trial.guidanceLeg = {
+        distanceM: null,
+        etaSeconds: 90,
+        getDepartureSensorMs: () => departure,
+        getMidLegStartMs: () => (scenario === 'platform start' ? null : 0),
+      };
+      const stops: number[] = [];
+      for (let i = 0; i <= 160; i++) {
+        const t = i * 100;
+        const initial =
+          scenario === 'jolt before departure' ? (i <= 10 ? -0.4 : -0.1) : -0.8;
+        const x = i <= 20 ? initial : i <= 120 ? -0.1 : i <= 140 ? 0.6 : 0.25;
+        const z = i <= 20 && scenario !== 'no vibration' ? 0.2 * (-1) ** i : 0;
+        if (scenario === 'missing motion' && i === 80)
+          trial.noteIncompleteMotion(t);
+        if (scenario === 'active field') trial.addField(t, 40 + 8 * (i % 2));
+        if (scenario === 'tunnel wave' && i % 10 === 0)
+          pressure.add(t, i < 120 ? 1020 : 1020.5);
+        const obs = trial.step(
+          {
+            timeMs: t,
+            acceleration: { x, y: 0, z },
+            accelerationIncludingGravity: { x, y: 0, z: 9.81 + z },
+            rotationDegPerSecond: 3,
+          },
+          true,
+          undefined,
+          pressure
+        );
+        if (!obs) continue;
+        expect(obs.stopProbability).toBeNull();
+        if (obs.guardedRestart === 'running')
+          departure ??= obs.accelerationStartMs ?? t;
+        if (obs.guardedRestart === 'stop') {
+          expect(obs.midLegStopConfirmed).toBe(true);
+          stops.push(t);
+        }
+      }
+      expect(departure).not.toBeNull();
+      expect(stops).toEqual(scenario === 'release' ? [16000] : []);
+    } finally {
+      auxiliary.restore();
+    }
+  }
+);
+
+test.each([
+  'braking',
+  'coasting',
+  'sustained',
+  'braking with vibration',
+  'shaking',
+  'smooth',
+  'smooth release',
+  'smooth release without agreement',
+  'noisy departure',
+] as const)(
+  'checks the motion behind a sustained mid-leg stop score (%s)',
+  (scenario) => {
+    const primary = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/stop-forest.json'
+      ),
+      'trees',
+      [[[0.1]]]
+    );
+    const rest = [
+      'shaking',
+      'smooth',
+      'smooth release',
+      'noisy departure',
+    ].includes(scenario)
+      ? 0.9
+      : scenario === 'braking with vibration'
+        ? 0.2
+        : 0.4;
+    const auxiliary = jest.replaceProperty(
+      jest.requireActual('../../assets/imu/brake-release-forest.json'),
+      'trees',
+      [[[rest]]]
+    );
+    try {
+      const trial = new ImuStopTrial();
+      let departure: number | null = null;
+      trial.guidanceLeg = {
+        distanceM: null,
+        etaSeconds: scenario === 'braking with vibration' ? 60 : 50,
+        getDepartureSensorMs: () => departure,
+        getMidLegStartMs: () => 0,
+      };
+      const stops: number[] = [];
+      const longer =
+        scenario === 'sustained' || scenario === 'braking with vibration';
+      const tail = scenario.startsWith('smooth release');
+      const end = tail ? 325 : longer ? 310 : 300;
+      for (let i = 0; i <= end; i++) {
+        const motion = sample(i);
+        // A late start can miss the initial acceleration. At the same
+        // primary score a sustained brake is stronger evidence than coasting.
+        const shaking = scenario === 'shaking' && i >= 275;
+        const x = shaking
+          ? 4 * (-1) ** i
+          : i >= 140 && i < 230
+            ? scenario === 'coasting' || scenario === 'sustained'
+              ? -0.35
+              : -0.9
+            : 0.2 * (-1) ** i;
+        // Low vibration during a gentle, uninterrupted acceleration is
+        // not evidence that the train has stopped.
+        motion.acceleration.x = motion.accelerationIncludingGravity.x =
+          scenario === 'smooth' && i >= 260 ? -0.4 : x;
+        if (tail && i >= 260) {
+          // The high stop score is held during a slow decrease in force.
+          // It may resume at rest only while both models still agree.
+          motion.acceleration.x = motion.accelerationIncludingGravity.x =
+            -0.39 + Math.max(0, i - 290) * 0.01;
+          if (i === 320) primary.replaceValue([[[0.58]]]);
+        }
+        if (scenario === 'noisy departure' && i >= 250) {
+          // A lateral shake breaks short-term coherence but the mean
+          // acceleration still points forward in both two-second windows.
+          motion.acceleration.x = motion.accelerationIncludingGravity.x = 0.9;
+          motion.acceleration.y = motion.accelerationIncludingGravity.y =
+            (-1) ** i;
+        }
+        motion.rotationDegPerSecond = shaking ? 60 : 3;
+        if (i === 290) primary.replaceValue([[[0.8]]]);
+        const obs = trial.step(motion, true);
+        if (!obs) continue;
+        if (obs.guardedRestart === 'running')
+          departure ??= obs.accelerationStartMs ?? i * 100;
+        expect(obs.guardedMagneticVeto).toBeNull();
+        if (obs.guardedRestart === 'stop') {
+          expect(obs.midLegStopConfirmed).toBe(true);
+          stops.push(i * 100);
+        }
+      }
+      expect(departure).toBeGreaterThan(0);
+      const accepted =
+        scenario === 'braking' || longer || scenario === 'smooth release';
+      expect(stops).toEqual(accepted ? [end * 100] : []);
+    } finally {
+      auxiliary.restore();
+      primary.restore();
+    }
+  }
+);
+
+test.each([
+  'release',
+  'short score',
+  'interruption',
+  'different run',
+  'no release',
+])('rechecks a stop score withheld during phone handling (%s)', (scenario) => {
+  const primary = jest.replaceProperty(
+    jest.requireActual('../../assets/imu/stop-forest.json'),
+    'trees',
+    [[[0.1]]]
+  );
+  try {
+    const trial = new ImuStopTrial();
+    let departure = 900;
+    trial.guidanceLeg = {
+      etaSeconds: 30,
+      distanceM: 600,
+      getDepartureSensorMs: () => departure,
+    };
+    let stop: number | null = null;
+    for (let i = 0; i <= 340; i++) {
+      const shaking = i > 225 && i <= 250;
+      let x = -0.1;
+      if (i <= 100) x = i > 10 ? 0.6 : 0;
+      else if (i <= 140) x = -0.9;
+      else if (i <= 180) x = -0.45;
+      else if (shaking) x = 4 * (-1) ** i;
+      else if (i > 280 && scenario !== 'no release')
+        x = i <= 300 ? 0.45 : i <= 320 ? 0.7 : 0.25;
+      const z = i > 100 && i <= 140 ? 0.2 * (-1) ** i : 0;
+      if (i === 240) primary.replaceValue([[[0.8]]]);
+      if (i === (scenario === 'short score' ? 246 : 251))
+        primary.replaceValue([[[0.1]]]);
+      if (i === 255 && scenario === 'interruption')
+        trial.noteIncompleteMotion(i * 100);
+      if (i === 255 && scenario === 'different run') departure = 3100;
+      const obs = trial.step({
+        timeMs: i * 100,
+        acceleration: { x, y: 0, z },
+        accelerationIncludingGravity: { x, y: 0, z: 9.81 + z },
+        rotationDegPerSecond: shaking ? 30 : 0,
+      });
+      if (obs?.guardedRestart === 'stop' && stop == null) {
+        expect(obs.brakeReleaseConfirmed).toBe(true);
+        expect(obs.midLegStopConfirmed).toBeUndefined();
+        stop = obs.timeMs;
+      }
+    }
+    expect(stop).toBe(scenario === 'release' ? 34000 : null);
+  } finally {
+    primary.restore();
+  }
+});
+
+test.each([0.65, 0.64])(
+  'does not backdate renewed vibration into a strong stop score without field samples (%s)',
+  (score) => {
+    const primary = jest.replaceProperty(
+      jest.requireActual('../../assets/imu/stop-forest.json'),
+      'trees',
+      [[[score]]]
+    );
+    const auxiliary = jest.replaceProperty(
+      jest.requireActual('../../assets/imu/brake-release-forest.json'),
+      'trees',
+      [[[0.1]]]
+    );
+    try {
+      const trial = new ImuStopTrial();
+      trial.syncStopped(0);
+      let departure: number | undefined;
+      for (let i = 0; i <= 420; i++) {
+        if (i === 300) primary.replaceValue([[[0.1]]]);
+        const x = 0.2 * (-1) ** i;
+        const obs = trial.step({
+          timeMs: i * 100,
+          acceleration: { x, y: 0, z: 0 },
+          accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+          rotationDegPerSecond: 0,
+        });
+        departure ??= obs?.vibrationStartMs;
+      }
+      expect(departure).toBe(score === 0.65 ? 30000 : 24000);
+    } finally {
+      auxiliary.restore();
+      primary.restore();
+    }
+  }
+);
+
 test.each(['quiet', 'rotating', 'missing'] as const)(
   'retains sustained motion evidence only when a vetoed field settles (%s)',
   (field) => {
@@ -484,6 +744,10 @@ test.each([
   'no preceding brake',
   'interrupted strong scores',
   'stop score drops before release settles',
+  'two high scores then agreement',
+  'only one high score',
+  'interrupted agreement',
+  'agreement before arrival window',
   'expired stop scores',
   'weak current stop score',
   'weak release model',
@@ -513,7 +777,12 @@ test.each([
           scenario === 'guidance restarts after the brake'
             ? 600
             : null,
-        etaSeconds: scenario === 'guidance restarts after the brake' ? 10 : 60,
+        etaSeconds:
+          scenario === 'guidance restarts after the brake'
+            ? 10
+            : scenario === 'agreement before arrival window'
+              ? 100
+              : 60,
         getDepartureSensorMs() {
           if (scenario === 'unknown guidance departure') return null;
           if (scenario === 'guidance restarts after the brake') return 35000;
@@ -528,11 +797,22 @@ test.each([
         scenario === 'arrival window opens during the release';
       const expectedMs =
         scenario === 'settling release' ||
+        scenario === 'two high scores then agreement' ||
         scenario === 'settling release with distance'
           ? 45000
           : expectLater
             ? 45500
             : null;
+      // The last high score must still be within the two-second release
+      // window at 45 s. Vary the duration of the peak, keeping its end fixed.
+      const peakStart =
+        scenario === 'only one high score'
+          ? 430
+          : scenario === 'two high scores then agreement' ||
+              scenario === 'interrupted agreement' ||
+              scenario === 'agreement before arrival window'
+            ? 425
+            : 420;
       let confirmationMs: number | null = null;
       for (let tick = 0; tick <= 480; tick++) {
         if (
@@ -556,12 +836,16 @@ test.each([
             x = 0.72;
         }
         if (
-          tick === 420 ||
+          tick === peakStart ||
           (tick === 430 && scenario === 'interrupted strong scores')
         )
           primary.replaceValue([[[0.7]]]);
         if (tick === 425 && scenario === 'interrupted strong scores')
           primary.replaceValue([[[0.3]]]);
+        if (scenario === 'interrupted agreement') {
+          if (tick === 435) auxiliary.replaceValue([[[0.49]]]);
+          if (tick === 440) auxiliary.replaceValue([[[0.51]]]);
+        }
         if (tick === (expectLater ? 441 : 431))
           primary.replaceValue([
             [[scenario === 'weak current stop score' ? 0.49 : 0.56]],

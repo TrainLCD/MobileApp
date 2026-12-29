@@ -86,6 +86,8 @@ pub(super) struct Observation {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     brake_release_confirmed: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    mid_leg_stop_confirmed: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     recovery_stop_candidate: bool,
 }
 
@@ -493,6 +495,8 @@ impl Field {
 #[derive(Default)]
 pub(super) struct Trial {
     frames: Vec<Frame>,
+    mid_leg: mid_leg::MidLeg,
+    held_shake: Option<(f64, f64)>,
     field: Field,
     handling_start: Option<f64>,
     previous: Option<Sample>,
@@ -592,12 +596,14 @@ impl Trial {
             .is_some_and(|last| time.is_none_or(|t| t > last))
         {
             self.handling_start = None;
+            self.held_shake = None;
             self.tunnel.handling = None;
         }
     }
     fn clear_window(&mut self) {
         self.handling_start = None;
         self.frames.clear();
+        self.held_shake = None;
         self.field.scores.clear();
         self.tunnel.clear_candidates();
     }
@@ -640,17 +646,19 @@ impl Trial {
         let mut deviation = None;
         let mut handling_field = None;
         let mut force = None;
+
         if due {
             self.next_score = now + 0.45;
             p = probability(&self.frames, now);
             let recent = since(&self.frames, now - 2.);
             stable = stable_rotation(recent);
-            if (self.tunnel.handling.is_some() || (self.assisted.is_some() && !stable))
+            if (self.tunnel.handling.is_some()
+                || ((self.assisted.is_some() || leg.is_some()) && !stable))
                 && recent.len() >= 8
             {
                 let shaking = recent.iter().map(|f| f.signals[0].powi(2)).sum::<f64>()
                     > recent.len() as f64 * MAX_ACCEL.powi(2);
-                strong = self.assisted.is_some() && !stable && shaking;
+                strong = !stable && shaking;
                 if !shaking {
                     force = Some(horizontal(recent).norm());
                 }
@@ -698,7 +706,7 @@ impl Trial {
                 release_probability(&self.frames)
             }
         });
-        let step = Step {
+        let mut step = Step {
             sample: &sample,
             frames: &self.frames,
             gap,
@@ -710,6 +718,7 @@ impl Trial {
             magnetic_active: magnetic && deviation > Some(FIELD_CUTOFF),
             sustained,
             suppressed,
+            mid_leg: mid_leg::Evidence::default(),
             leg,
             check_dwell: false,
             check_brake: leg.is_some()
@@ -725,6 +734,29 @@ impl Trial {
             check_brake: false,
             ..step
         };
+        let mut mid_leg = self
+            .mid_leg
+            .observe(&step, previous, due, strong, t - start);
+        if mid_leg.rebound
+            && !due
+            && (tunnel_running || (magnetic && self.field.deviation(t) > Some(FIELD_CUTOFF)))
+        {
+            mid_leg.rebound = false;
+        }
+        // Strong handling can look like a stop with no field samples.
+        // Ordinary legs still require the original 60% arrival window.
+        let eligible = leg
+            .filter(|l| {
+                l.mid_leg_start_ms.is_none()
+                    && previous == Running
+                    && field_veto.is_none()
+                    && !tunnel_running
+                    && p.is_some()
+            })
+            .and_then(|l| l.eligible(t));
+        mid_leg.hold |= strong && eligible.is_some();
+        step.mid_leg = mid_leg;
+        step.suppressed |= mid_leg.hold;
         self.baseline.step(&base, None);
         self.magnetic.step(
             &Step {
@@ -744,16 +776,47 @@ impl Trial {
         if let Some(a) = &mut self.assisted {
             a.step(&Step {
                 check_dwell,
-                suppressed: assisted_suppressed,
+                suppressed: assisted_suppressed || mid_leg.hold,
                 ..step
             });
+        }
+        let scored_stop = mid_leg.corroborated && self.live().phase == Stop;
+        // Only retain a score that would have passed the normal streak
+        // check. Require an independent brake release in the same run.
+        let mut release = mid_leg.rebound;
+        if let Some(score) = p {
+            self.held_shake = self
+                .held_shake
+                .filter(|&(d, at)| Some(d) == eligible && t - at <= BRAKE_MEMORY);
+            if let Some(d) = eligible
+                && strong
+                && self.live().sustained_stop(t)
+            {
+                self.held_shake = Some((d, t));
+            } else if self.held_shake.is_some()
+                && !strong
+                && t - start >= BRAKE_MEMORY
+                && mid_leg_brake(&self.frames, now, score, false, false, BRAKE_MEMORY / 1000.)
+                    == MidLegBrake::Rebound
+            {
+                release = true;
+                self.held_shake = None;
+            }
+        }
+        let confirmed_release = release && !tunnel_running;
+        if release && (self.assisted.is_none() || confirmed_release) {
+            self.assisted
+                .as_mut()
+                .or(self.committed.as_mut())
+                .unwrap_or(&mut self.guarded)
+                .stop(t);
         }
         if self.assisted.is_none()
             && previous == Running
             && self.live().phase == Stop
             && p.is_some()
             && tunnel_running
-            && !stable
+            && (!stable || mid_leg.rebound)
         {
             self.assisted.get_or_insert_default().run(t, run_start);
         }
@@ -858,7 +921,10 @@ impl Trial {
             stop_probability: p,
             magnetic_sd: deviation,
             veto_evidence: veto,
-            brake_release_confirmed,
+            brake_release_confirmed: brake_release_confirmed || confirmed_release,
+            mid_leg_stop_confirmed: !tunnel_running
+                && (mid_leg.rebound || scored_stop)
+                && leg.is_some_and(|l| l.eligible(t).is_none()),
             guarded_magnetic_veto,
         })
     }

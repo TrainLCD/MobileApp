@@ -1069,6 +1069,8 @@ test('manual arrival labels do not select or clear the classifier guidance leg',
     etaSeconds: 91,
     distanceM: null,
     missingPairs: [],
+    onFirstMotion: jest.fn(),
+    onInvalidMotion: jest.fn(),
   };
   store.set(recordedGuidanceLegAtom, leg);
   const step = jest.spyOn(ImuStopTrial.prototype, 'step');
@@ -1092,8 +1094,15 @@ test('manual arrival labels do not select or clear the classifier guidance leg',
     fireEvent.press(view.getByText('Actual next arrival'));
     sample(1.1);
     expect(step.mock.contexts.at(-1)?.guidanceLeg).toBe(leg);
+    expect(leg.onFirstMotion).toHaveBeenCalledTimes(1);
+    expect(leg.onFirstMotion).toHaveBeenCalledWith(1000);
+    expect(leg.onInvalidMotion).not.toHaveBeenCalled();
+    expect(store.get(recordedRidePhaseAtom)).toBeNull();
+    sample(1.7);
+    expect(leg.onInvalidMotion).toHaveBeenCalledTimes(1);
+    expect(leg.onFirstMotion).toHaveBeenCalledTimes(1);
     store.set(recordedGuidanceLegAtom, undefined);
-    sample(1.2);
+    sample(1.8);
     expect(step.mock.contexts.at(-1)?.guidanceLeg).toBeUndefined();
   } finally {
     view.unmount();

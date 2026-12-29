@@ -6,6 +6,7 @@ mod features;
 mod ffi;
 mod gps;
 mod guidance;
+mod mid_leg;
 mod profile;
 mod sensor;
 mod trial;
@@ -125,14 +126,17 @@ struct Leg {
     distance_m: Option<f64>,
     eta_seconds: Option<f64>,
     departure_ms: Option<f64>,
+    mid_leg_start_ms: Option<f64>,
     #[serde(default)]
     tracks_departure: bool,
 }
 impl Leg {
     fn eligible(&self, t: f64) -> Option<f64> {
-        let eta = self.eta_seconds?;
-        self.departure_ms
-            .filter(|d| eta > 0. && (t - d) / 1000. >= eta * 0.6)
+        self.departure_ms.filter(|d| self.in_window(t, *d))
+    }
+    fn in_window(&self, t: f64, start: f64) -> bool {
+        self.eta_seconds
+            .is_some_and(|eta| eta > 0. && (t - start) / 1000. >= eta * 0.6)
     }
 }
 

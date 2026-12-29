@@ -104,6 +104,97 @@ function sample(
   };
 }
 
+test.each([
+  'release',
+  'station start',
+  'quiet stretch while coasting',
+  'waiting at rest',
+  'departed after rest',
+  'missing departure',
+  'missing ETA',
+  'before window',
+  'weak reversal',
+  'smooth departure',
+  'no reversal',
+  'still accelerating',
+  'phone turn',
+  'turn without attitude',
+  'motion interrupted',
+  'active field',
+  'tunnel wave',
+])('mid-leg braking after a missed departure (%s)', (scenario) => {
+  const run = replay();
+  const trial = run.trial();
+  const pressure = new BarometerWindow();
+  let departure: number | null = null;
+  const initiallyStill =
+    scenario === 'waiting at rest' || scenario === 'departed after rest';
+  const etaSeconds = scenario === 'departed after rest' ? 40 : 50;
+  trial.guidanceLeg = {
+    distanceM: null,
+    etaSeconds:
+      scenario === 'missing ETA'
+        ? null
+        : scenario === 'before window'
+          ? 50.001
+          : etaSeconds,
+    getDepartureSensorMs: () =>
+      scenario === 'missing departure' ? null : departure,
+    getMidLegStartMs: () => (scenario === 'station start' ? null : 0),
+  };
+  const releases = [];
+  let last;
+  for (let i = 0; i <= 300; i++) {
+    // The first detectable acceleration is braking. Even the entire
+    // observation is shorter than 60% of ETA in "before window".
+    const t = i * 100;
+    let x = 0.25;
+    const quiet = scenario === 'quiet stretch while coasting' && i <= 40;
+    if (i <= 60) x = initiallyStill || quiet ? 0 : 0.2 * (-1) ** i;
+    else if (i <= 100) x = -0.9;
+    else if (i <= 140) x = -0.45;
+    else if (i <= 240) x = -0.1;
+    else if (i <= 260) x = scenario === 'weak reversal' ? -0.1 : 0.45;
+    else if (i <= 280) x = scenario === 'weak reversal' ? 0.5 : 0.7;
+    else if (scenario === 'still accelerating') x = 0.7;
+    if (scenario === 'no reversal' && i > 240) x = -Math.abs(x);
+    const vibration = i > 60 && i <= 100 && scenario !== 'smooth departure';
+    const motion = sample(t, x, 0, 0, vibration ? 0.2 * (-1) ** i : 0);
+    if (scenario === 'phone turn' && motion.rotation && i >= 160)
+      motion.rotation.alpha = Math.PI;
+    if (scenario === 'turn without attitude') {
+      motion.rotation = undefined;
+      if (i > 150 && i <= 160) motion.rotationDegPerSecond = 180;
+    }
+    if (scenario === 'motion interrupted' && i === 170)
+      trial.noteIncompleteMotion(t);
+    if (scenario === 'active field') trial.addField(t, 40 + 8 * (i % 2));
+    if (i % 10 === 0 && scenario === 'tunnel wave')
+      pressure.add(t, i < 220 ? 1020 : 1020.5);
+    const decision = trial.step(motion, true, undefined, pressure);
+    if (decision?.guardedRestart === 'running')
+      departure ??= decision.accelerationStartMs ?? t;
+    if (decision?.midLegStopConfirmed) releases.push(t);
+    if (decision) last = decision;
+  }
+  expect(departure).toBeGreaterThan(0);
+  expect(releases).toEqual(
+    ['release', 'before window', 'quiet stretch while coasting'].includes(scenario)
+      ? [29000]
+      : []
+  );
+  if (scenario === 'release') expect(last?.assistedPhase).toBe('stop');
+  if (scenario === 'departed after rest') {
+    expect(last?.brakeReleaseConfirmed).toBe(true);
+    expect(last?.assistedPhase).toBe('stop');
+  }
+  if (scenario === 'tunnel wave') {
+    expect(last?.guardedRestart).toBe('stop');
+    expect(last?.assistedPhase).toBe('running');
+  }
+  run.verify();
+});
+
 test('continued running invalidates the stop score before a smooth section', () => {
   const run = replay();
   const trial = run.trial();

@@ -769,6 +769,9 @@ export const ImuShadowPanel = () => {
         // Use the current guidance route even while collecting manual observations.
         const guidanceLeg = store.get(recordedGuidanceLegAtom);
         trial.guidanceLeg = guidanceLeg;
+        // Waiting samples are not published as guidance phase changes.
+        if (lastAcceptedTimeMs == null)
+          guidanceLeg?.onFirstMotion?.(sample.timeMs);
         const decision = advances
           ? trial.step(
               sample,
@@ -782,6 +785,9 @@ export const ImuShadowPanel = () => {
             lastAcceptedTimeMs != null &&
             sample.timeMs - lastAcceptedTimeMs > MAX_GAP_SECONDS * 1000
           ) {
+            // A gap while waiting won't change an already-null phase.
+            // Drop the initial observation even if no phase was published.
+            guidanceLeg?.onInvalidMotion?.();
             lastGuidancePhase = 'waiting';
             store.set(recordedRidePhaseAtom, null);
             setTrialOutput(null);

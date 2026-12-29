@@ -174,6 +174,20 @@ it.each([
   { recording: false, hasRoute: true, earlyFix: true },
   { recording: true, hasRoute: true, earlyFix: true },
   { recording: false, hasRoute: true, midRide: true },
+  { recording: false, hasRoute: true, midLeg: 'rebound' },
+  { recording: false, hasRoute: true, midLeg: 'at station' },
+  { recording: false, hasRoute: true, midLeg: 'score' },
+  { recording: false, hasRoute: true, midLeg: 'early' },
+  { recording: false, hasRoute: true, midLeg: 'default arrived' },
+  { recording: false, hasRoute: true, midLeg: 'observed visit' },
+  { recording: false, hasRoute: true, midLeg: 'moving fix' },
+  { recording: false, hasRoute: true, midLeg: 'precise fix' },
+  { recording: false, hasRoute: true, midLeg: 'overlapping fix' },
+  { recording: false, hasRoute: true, midLeg: 'expired fix' },
+  { recording: false, hasRoute: true, midLeg: 'weak stop' },
+  { recording: true, hasRoute: true, midLeg: 'early' },
+  { recording: false, hasRoute: true, midLeg: 'gap' },
+  { recording: false, hasRoute: true, midLeg: 'invalid' },
   { recording: false, hasRoute: true, anchorSpeed: 8 },
   { recording: false, hasRoute: true, anchorSpeed: 8, slowPermission: true },
   {
@@ -195,7 +209,7 @@ it.each([
   { recording: false, hasRoute: true, heldStop: true },
   { recording: true, hasRoute: true, heldStop: true },
 ])(
-  'uses guarded motion in station guidance (recording=$recording, ETA route=$hasRoute, pressure=$pressureMode)',
+  'uses guarded motion in station guidance (recording=$recording, ETA route=$hasRoute, pressure=$pressureMode, mid-leg=$midLeg)',
   async ({
     recording,
     pressureMode,
@@ -204,6 +218,7 @@ it.each([
     heldStop,
     earlyFix,
     midRide,
+    midLeg,
     anchorSpeed,
     slowPermission,
     stoppedBeforeSample,
@@ -300,10 +315,18 @@ it.each([
     store.set(stationAtom, stops[0]);
     store.set(selectedBoundAtom, stops[2]);
     store.set(selectedDirectionAtom, repeatedTarget ? 'OUTBOUND' : 'INBOUND');
-    if (recording)
+    if (recording && !midLeg)
       store.set(recordedRidePhaseAtom, { phase: 'running', timeMs: 1000 });
     const departureWallMs = Date.now();
-    if (midRide) store.set(arrivedAtom, false);
+    if (midRide || (midLeg && midLeg !== 'default arrived'))
+      store.set(arrivedAtom, false);
+    if (midLeg === 'at station') {
+      store.set(etaAnchorAtom, {
+        kind: 'AT_STATION',
+        observedAtMs: departureWallMs - 15000,
+        stationId: 101,
+      });
+    }
     if (anchorSpeed != null) {
       jest.spyOn(Date, 'now').mockReturnValue(departureWallMs);
       store.set(
@@ -342,6 +365,11 @@ it.each([
       .mockImplementation((sample) => ({
         timeMs: sample.timeMs,
         guardedRestart: phase,
+        midLegStopConfirmed:
+          !!midLeg &&
+          midLeg !== 'score' &&
+          midLeg !== 'weak stop' &&
+          phase === 'stop',
         baseline: 'waiting',
         magnetic: 'waiting',
         stopProbability: null,
@@ -353,7 +381,22 @@ it.each([
     const send = async (next: StopTrialPhase, timeMs: number) => {
       await act(async () => {
         if (recording) {
-          store.set(recordedRidePhaseAtom, { phase: next, timeMs });
+          store.set(recordedRidePhaseAtom, {
+            phase: next,
+            timeMs,
+            ...(midLeg && {
+              observation: {
+                timeMs,
+                guardedRestart: next,
+                baseline: 'waiting',
+                magnetic: 'waiting',
+                stopProbability: null,
+                magneticSd: null,
+                vetoEvidence: false,
+                midLegStopConfirmed: next === 'stop',
+              },
+            }),
+          });
         } else {
           for (let t = lastTimeMs + 100; t <= timeMs; t += 100) {
             if (t === timeMs) phase = next;
@@ -399,6 +442,96 @@ it.each([
         expect(store.get(displayArrivedAtom)).toBe(false);
         return;
       }
+      if (midLeg) {
+        if (!recording) await send('waiting', 900);
+        const leg = recording
+          ? store.get(recordedGuidanceLegAtom)
+          : step.mock.contexts.at(-1)?.guidanceLeg;
+        if (recording) leg?.onFirstMotion?.(900);
+        expect(leg?.getMidLegStartMs?.()).toBe(900);
+        expect(leg?.getDepartureSensorMs?.()).toBeNull();
+        expect(seed).not.toHaveBeenCalled();
+        // The station visit may be confirmed after subscription, before
+        // the first recognizable acceleration.
+        if (midLeg === 'observed visit') {
+          act(() =>
+            store.set(observeStationVisitAtom, stops[0], Date.now(), 'gps')
+          );
+        }
+        await send('running', 13000);
+        if (midLeg !== 'observed visit')
+          expect(leg?.getDepartureSensorMs?.()).toBe(13000);
+        if (midLeg === 'gap') {
+          lastTimeMs += 1000;
+          await send('running', lastTimeMs + 100);
+        }
+        if (midLeg === 'invalid') leg?.onInvalidMotion?.();
+        if (midLeg.endsWith(' fix')) {
+          stops.forEach((station, i) => {
+            Object.assign(station, { latitude: 35 + i / 100, longitude: 139 });
+          });
+          const now = Date.now() + 10010;
+          jest.spyOn(Date, 'now').mockReturnValue(now);
+          const overlaps = midLeg === 'overlapping fix';
+          act(() =>
+            store.set(locationAtom, {
+              timestamp:
+                now - (midLeg === 'expired fix' ? 10001 : overlaps ? 10000 : 0),
+              coords: {
+                speed: midLeg === 'moving fix' ? 8 : 0,
+                accuracy: overlaps ? 90 : 15,
+                latitude: overlaps ? 35.011 : 35.01,
+                longitude: 139,
+              },
+            } as LocationObject)
+          );
+        }
+        // 25 s of observation, including only 12.9 s after the first
+        // acceleration, is below 60% of this one-minute leg.
+        await send(
+          'stop',
+          ['rebound', 'at station', 'score'].includes(midLeg) ? 36900 : 25900
+        );
+        const arrived = [
+          'rebound',
+          'at station',
+          'early',
+          'default arrived',
+          'precise fix',
+          'expired fix',
+        ].includes(midLeg);
+        const expected = arrived ? stops[1] : stops[0];
+        expect(store.get(stationAtom)).toBe(expected);
+        expect(leg?.getMidLegStartMs?.()).toBeNull();
+        // Waiting at the signal must never mature an ineligible stop.
+        await send('stop', 51000);
+        expect(store.get(stationAtom)).toBe(expected);
+        if (midLeg === 'overlapping fix') {
+          // Only a precise fix can lift this hold during the same stop.
+          act(() =>
+            store.set(locationAtom, {
+              timestamp: Date.now(),
+              coords: {
+                speed: 0,
+                accuracy: 12,
+                latitude: 35.01,
+                longitude: 139,
+              },
+            } as LocationObject)
+          );
+          await send('stop', 52000);
+          expect(store.get(stationAtom)).toBe(stops[1]);
+        }
+        if (arrived) {
+          expect(store.get(stationForHeaderAtom)).toBe(stops[1]);
+          expect(store.get(displayArrivedAtom)).toBe(true);
+          // The next leg must ignore even a stale first-leg signal.
+          await send('running', 52000);
+          await send('stop', 78000);
+          expect(store.get(stationAtom)).toBe(stops[1]);
+        }
+        return;
+      }
       if (midRide) {
         expect(mockListener).toBeDefined();
         await send('stop', 900);
@@ -442,6 +575,9 @@ it.each([
         if (anchorSpeed != null) {
           const firstSampleMs = refreshBeforeSample ? 1000 : 900;
           expect(seed).toHaveBeenCalledWith(firstSampleMs);
+          expect(
+            step.mock.contexts.at(-1)?.guidanceLeg?.getMidLegStartMs?.()
+          ).toBeNull();
           expect(
             step.mock.contexts.at(-1)?.guidanceLeg?.getDepartureSensorMs?.()
           ).toBe(firstSampleMs - (Date.now() - (departureWallMs - 9900)));

@@ -10,6 +10,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { AppState, Platform } from 'react-native';
 import { type Station, TransportType } from '~/@types/graphql';
+import { LOCATION_TIME_INTERVAL } from '~/constants/location';
 import { useEstimateArrivalTimesRoute } from '~/hooks/useEstimateArrivalTimesRoute';
 import { useIsAppActive } from '~/hooks/useIsAppActive';
 import { useNextStation } from '~/hooks/useNextStation';
@@ -226,6 +227,7 @@ export const DevImuArrival = () => {
     direction: LineDirection;
     correction: ExtractAtomValue<typeof manualStationCorrectionAtom>;
     timeMs: number | null;
+    midLegStartMs: number | null;
     pendingMovingAnchor: ExtractAtomValue<typeof etaAnchorAtom>;
     awaitingMovingSpeed: boolean;
     phase: StopTrialPhase;
@@ -476,6 +478,7 @@ export const DevImuArrival = () => {
           direction,
           correction,
           timeMs: carryTrial ? (saved?.timeMs ?? null) : null,
+          midLegStartMs: null,
           pendingMovingAnchor: null,
           awaitingMovingSpeed: false,
           phase: (carryTrial ? 'stop' : 'waiting') as StopTrialPhase,
@@ -493,6 +496,7 @@ export const DevImuArrival = () => {
         displayedLeg.current = null;
     }
     session.current = ride;
+    if (originObservedAt != null) ride.midLegStartMs = null;
     const showDeparture = () => {
       if (store.get(rideKeyAtom) !== rideKey) return;
       // A newer stationary fix can withhold a verified mid-leg departure.
@@ -545,13 +549,40 @@ export const DevImuArrival = () => {
     const guidanceLeg = {
       ...leg,
       rideKey,
+      onFirstMotion(timeMs: number) {
+        // arrived defaults to true before the first fix. A selected
+        // origin alone is not an observed visit to the platform.
+        if (
+          session.current === ride &&
+          ride.timeMs == null &&
+          !ride.firstDeparture &&
+          !ride.correction &&
+          (!saved || saved.serviceKey !== serviceKey || saved.timeMs == null) &&
+          originObservedAt == null &&
+          matchesVisit() &&
+          store.get(etaAnchorAtom)?.kind !== 'DEPARTED'
+        ) {
+          ride.midLegStartMs = timeMs;
+        }
+      },
+      getMidLegStartMs() {
+        return session.current === ride &&
+          ride.midLegStartMs != null &&
+          store.get(etaAnchorAtom)?.kind !== 'DEPARTED' &&
+          matchesVisit()
+          ? ride.midLegStartMs
+          : null;
+      },
       getDepartureSensorMs() {
         return ride.firstDeparture && session.current === ride && matchesVisit()
           ? ride.firstDeparture.sensorMs
           : null;
       },
       onInvalidMotion() {
-        if (session.current === ride) ride.recovery = new ImuStopRecovery();
+        if (session.current === ride) {
+          ride.recovery = new ImuStopRecovery();
+          ride.midLegStartMs = null;
+        }
       },
     };
     // Reuse only the moving fix that stamped this visit's GPS departure.
@@ -746,6 +777,7 @@ export const DevImuArrival = () => {
         phase: 'stop',
         station: store.get(stationAtom) ?? target,
         target: null,
+        midLegStartMs: null,
         firstDeparture: null,
         heldAtTarget: false,
         telemetryStop: {},
@@ -795,7 +827,10 @@ export const DevImuArrival = () => {
         }
       }
       // Select the stop identity before recording either classifier.
-      if (ride.phase === 'waiting' && phase === 'stop') ride.telemetryStop = {};
+      if (ride.phase === 'waiting' && phase === 'stop') {
+        ride.midLegStartMs = null;
+        ride.telemetryStop = {};
+      }
       if (phase !== 'stop') ride.comparisonStop = undefined;
       if (observation?.comparisonChanged) {
         if (phase === 'stop' && !ride.comparisonStop) {
@@ -888,17 +923,33 @@ export const DevImuArrival = () => {
         );
         ride.telemetryStop = {};
         ride.pendingStopArrival = false;
-        ride.firstDeparture ??= observeDeparture(
-          timeMs,
-          movingDeparture()?.observedAtMs,
-          observation?.accelerationStartMs ?? observation?.vibrationStartMs
-        );
+        if (!ride.firstDeparture) {
+          const anchor = movingDeparture();
+          if (anchor) ride.midLegStartMs = null;
+          ride.firstDeparture = observeDeparture(
+            timeMs,
+            anchor?.observedAtMs,
+            observation?.accelerationStartMs ?? observation?.vibrationStartMs
+          );
+        }
         ride.correction = store.get(manualStationCorrectionAtom);
         showDeparture();
       } else if (phase === 'stop' && previousPhase !== 'waiting') {
         if (ride.correction !== store.get(manualStationCorrectionAtom)) return;
+        const fix = store.get(locationAtom);
+        // A fresh fix still needs to identify the target uniquely before
+        // the ETA window. Do not put an early IMU stop in the normal retry
+        // path, which also accepts fixes that only overlap the target.
+        const confirmedMidLegStop =
+          previousPhase === 'running' &&
+          observation?.timeMs === timeMs &&
+          observation.midLegStopConfirmed &&
+          ride.firstDeparture != null &&
+          leg.etaSeconds != null &&
+          guidanceLeg.getMidLegStartMs() != null &&
+          (!fix || Date.now() - fix.timestamp > LOCATION_TIME_INTERVAL);
         if (previousPhase === 'running') {
-          const coords = store.get(locationAtom)?.coords;
+          const coords = fix?.coords;
           ride.heldAtTarget =
             !!coords &&
             coords.accuracy != null &&
@@ -910,7 +961,8 @@ export const DevImuArrival = () => {
               latitude: target.latitude,
               longitude: target.longitude,
             }) <= coords.accuracy;
-          // Time spent stopped must not qualify an early signal stop as an arrival.
+          // Freeze elapsed travel at the first stop, including a signal stop.
+          ride.midLegStartMs = null;
           ride.stopElapsedSeconds = ride.firstDeparture
             ? (timeMs - ride.firstDeparture.sensorMs) / 1000
             : undefined;
@@ -919,11 +971,11 @@ export const DevImuArrival = () => {
             leg.etaSeconds != null &&
             hasReachedImuArrivalTime(
               leg.etaSeconds,
-              (timeMs - ride.firstDeparture.sensorMs) / 1000
+              ride.stopElapsedSeconds ?? null
             );
-          if (!ride.pendingStopArrival) record('before-arrival-window', timeMs);
+          if (!ride.pendingStopArrival && !confirmedMidLegStop)
+            record('before-arrival-window', timeMs);
         }
-        const fix = store.get(locationAtom);
         const earlyFix =
           !ride.pendingStopArrival &&
           ride.firstDeparture &&
@@ -939,7 +991,7 @@ export const DevImuArrival = () => {
             ? fix
             : undefined;
         if (
-          (ride.pendingStopArrival || earlyFix) &&
+          (ride.pendingStopArrival || earlyFix || confirmedMidLegStop) &&
           applyArrival(timeMs, {
             earlyFix,
             recover: ride.pendingStopArrival,
@@ -948,6 +1000,8 @@ export const DevImuArrival = () => {
           acceptStop(timeMs);
         }
       } else if (phase == null || phase === 'waiting') {
+        if (phase == null || previousPhase !== 'waiting')
+          ride.midLegStartMs = null;
         ride.pendingStopArrival = false;
         ride.recovery = new ImuStopRecovery();
         ride.firstDeparture = null;
@@ -1144,12 +1198,16 @@ export const DevImuArrival = () => {
             showDeparture();
           }
         }
-        if (ride.timeMs == null) ride.pendingMovingAnchor = null;
+        if (ride.timeMs == null) {
+          guidanceLeg.onFirstMotion(sample.timeMs);
+          ride.pendingMovingAnchor = null;
+        }
         if (
           ride.timeMs != null &&
           sample.timeMs - ride.timeMs > MAX_GAP_SECONDS * 1000
         ) {
           ride.recovery = new ImuStopRecovery();
+          ride.midLegStartMs = null;
           if (ride.distanceEstimator)
             observeDistance(
               store,
