@@ -41,7 +41,7 @@ it('本番で変更した試験的機能の設定をフィードバック本文�
       'untouchableModeTitle: OFF',
       'servicePatternDetectionTitle: ON',
       'trainMotionDetectionTitle: OFF',
-      'rideGuidanceTitle: default (typescript)',
+      'rideGuidanceTitle: default',
       'remoteTTSOverrideTitle: auto',
     ]);
   } finally {

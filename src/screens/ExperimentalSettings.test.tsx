@@ -61,9 +61,7 @@ jest.mock('~/components/SettingsHeader', () => ({
 }));
 jest.mock('~/components/Button', () => () => null);
 jest.mock('~/translation', () => ({
-  translate: jest.fn((key: string, params?: { mode: string }) =>
-    params?.mode ? `${key}:${params.mode}` : key
-  ),
+  translate: jest.fn((key: string) => key),
   isJapanese: false,
 }));
 
@@ -115,9 +113,7 @@ describe('ExperimentalSettingsScreen', () => {
       const finish = measureRide(screen.store);
       const press = (label: string) =>
         fireEvent.press(screen.getByLabelText(label));
-      expect(
-        screen.getByText(/rideGuidanceActive:rideGuidanceCompare/)
-      ).toBeTruthy();
+      expect(engine.mode).toBe('compare');
       press('TypeScript');
       expect(engine.mode).toBe('typescript');
       expect(createStore().get(rideGuidanceAtom).mode).toBe('typescript');
@@ -129,7 +125,9 @@ describe('ExperimentalSettingsScreen', () => {
       expect(screen.store.get(rideGuidanceAtom)).toBe(engine);
       expect(engine.mode).toBe('rust');
       expect(createStore().get(rideGuidanceAtom).mode).toBe('rust');
-      expect(screen.getByText(/rideGuidanceActive:Rust/)).toBeTruthy();
+      expect(
+        screen.getByLabelText('Rust').props.accessibilityState.checked
+      ).toBe(true);
       press('rideGuidanceDefault');
       expect(engine.mode).toBe('compare');
       expect(createStore().get(rideGuidanceAtom).mode).toBe('compare');
@@ -151,16 +149,23 @@ describe('ExperimentalSettingsScreen', () => {
     }
   );
 
-  it('shows the actual mode after rollback and only retries on explicit selection', () => {
+  it('keeps the settings unchanged on rollback and retries on explicit selection', () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     storage.set(STORAGE_KEYS.RIDE_GUIDANCE_MODE, 'rust');
     const screen = renderWithStore();
     const engine = screen.store.get(rideGuidanceAtom);
     expect(engine.mode).toBe('rust');
+    const before = screen.toJSON();
     act(() => {
       engine.send({ op: 'restart' });
     });
-    expect(screen.getByText(/rideGuidanceActive:TypeScript/)).toBeTruthy();
+    expect(engine.mode).toBe('typescript');
+    screen.rerender(
+      <Provider store={screen.store}>
+        <ExperimentalSettingsScreen />
+      </Provider>
+    );
+    expect(screen.toJSON()).toEqual(before);
     expect(screen.getByLabelText('Rust').props.accessibilityState.checked).toBe(
       true
     );

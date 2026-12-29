@@ -7,7 +7,6 @@ import { useCallback } from 'react';
 import { Platform } from 'react-native';
 import { isClip } from 'react-native-app-clip';
 import { getRemoteTTSOverride } from '~/lib/remoteTTSOverride';
-import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import {
@@ -151,7 +150,7 @@ export const useFeedback = (
           }
           if (supportsRideGuidanceSelection()) {
             settings.push(
-              `${translate('rideGuidanceTitle')}: ${store.get(rideGuidancePreferenceAtom)} (${store.get(rideGuidanceAtom).mode})`
+              `${translate('rideGuidanceTitle')}: ${store.get(rideGuidancePreferenceAtom)}`
             );
           }
           settings.push(

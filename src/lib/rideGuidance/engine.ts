@@ -187,8 +187,6 @@ export class RideGuidance {
   private native?: ReturnType<typeof openGuidanceSession>;
   private history = emptyHistory();
   private selected: Mode;
-  private readonly modeListeners = new Set<() => void>();
-
   private matches = 0;
   private failures = 0;
   private generation = 0;
@@ -204,11 +202,6 @@ export class RideGuidance {
   constructor(mode: Mode = buildGuidanceMode) {
     this.selected = mode;
   }
-
-  subscribeMode = (listener: () => void) => {
-    this.modeListeners.add(listener);
-    return () => this.modeListeners.delete(listener);
-  };
 
   get mode() {
     return this.selected;
@@ -335,7 +328,6 @@ export class RideGuidance {
       op,
       ...(mismatchField ? { mismatchField } : {}),
     });
-    for (const listener of this.modeListeners) listener();
   }
 
   private session() {

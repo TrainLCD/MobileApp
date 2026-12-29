@@ -1,11 +1,14 @@
 import { act, fireEvent, render } from '@testing-library/react-native';
 import * as Application from 'expo-application';
-import { useAtomValue } from 'jotai';
+import { createStore, Provider, useAtomValue } from 'jotai';
 import { Dimensions, StyleSheet } from 'react-native';
 import { LineType, type Station } from '~/@types/graphql';
 import { MAX_PERMIT_ACCURACY } from '~/constants/location';
+import { STORAGE_KEYS } from '~/constants/storage';
 import { BAD_ACCURACY_THRESHOLD } from '~/constants/threshold';
 import * as remoteConfigModule from '~/lib/remoteConfig';
+import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
+import { storage } from '~/lib/storage';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import {
@@ -17,6 +20,7 @@ import {
   smoothingDecisionAtom,
 } from '~/store/atoms/location';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
+import { rideGuidancePreferenceAtom } from '~/store/atoms/rideGuidance';
 import {
   approachingAtom,
   arrivedAtom,
@@ -33,6 +37,13 @@ import DevOverlay, {
   getDevOverlayDragTranslation,
   isDevOverlayRotatedToLandscape,
 } from './DevOverlay';
+
+jest.mock('~/lib/rideGuidance/session', () => ({
+  configuredMode: 'compare',
+  openGuidanceSession: () => {
+    throw new Error('unavailable');
+  },
+}));
 
 jest.mock('expo-crypto', () => ({
   randomUUID: () => require('node:crypto').randomUUID(),
@@ -276,6 +287,52 @@ describe('DevOverlay', () => {
         )
       ).toBeTruthy();
     });
+
+    it.each([
+      ['rust', 'rust', 'Rust'],
+      ['default', 'compare', 'Compare'],
+    ] as const)(
+      '乗車判定の切り戻しと再選択を診断欄に反映する（%s）',
+      (preference, mode, label) => {
+        jest.useFakeTimers();
+        const warning = jest
+          .spyOn(console, 'warn')
+          .mockImplementation(() => {});
+        try {
+          const store = createStore();
+          const guidance = store.get(rideGuidanceAtom);
+          store.set(rideGuidancePreferenceAtom, preference);
+          guidance.switchTo(mode);
+          const { getByText } = render(
+            <Provider store={store}>
+              <DevOverlay />
+            </Provider>
+          );
+          const readMode = () => getByText(/GUIDANCE \//);
+          expect(readMode()).toHaveTextContent(
+            new RegExp(`GUIDANCE / ${label}\\s+LIVE`)
+          );
+          act(() => {
+            guidance.send({ op: 'restart' });
+            jest.advanceTimersByTime(1000);
+          });
+          expect(readMode()).toHaveTextContent(
+            new RegExp(`GUIDANCE / ${label} → TypeScript\\s+LIVE`)
+          );
+          act(() => {
+            guidance.switchTo(mode);
+            jest.advanceTimersByTime(1000);
+          });
+          expect(readMode()).toHaveTextContent(
+            new RegExp(`GUIDANCE / ${label}\\s+LIVE`)
+          );
+        } finally {
+          storage.remove(STORAGE_KEYS.RIDE_GUIDANCE_MODE);
+          warning.mockRestore();
+          jest.useRealTimers();
+        }
+      }
+    );
 
     it('テレメトリー状態を表示する', () => {
       const { getByText } = render(<DevOverlay />);

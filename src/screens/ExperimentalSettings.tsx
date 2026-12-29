@@ -1,11 +1,6 @@
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useAtom, useAtomValue } from 'jotai';
-import React, {
-  useCallback,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import {
   Platform,
   Pressable,
@@ -175,7 +170,6 @@ const RideGuidanceSettings = () => {
   const colors = useAppColors();
   const engine = useAtomValue(rideGuidanceAtom);
   const [preference, save] = useAtom(rideGuidancePreferenceAtom);
-  const active = useSyncExternalStore(engine.subscribeMode, () => engine.mode);
   const select = (value: RideGuidancePreference) => {
     try {
       save(value);
@@ -190,7 +184,6 @@ const RideGuidanceSettings = () => {
   const labels = {
     typescript: 'TypeScript',
     rust: 'Rust',
-    compare: translate('rideGuidanceCompare'),
   };
   return (
     <>
@@ -212,12 +205,7 @@ const RideGuidanceSettings = () => {
           onSelect={() => select(value)}
         />
       ))}
-      <Typography
-        style={[styles.description, { color: colors.secondaryText }]}
-        accessibilityLiveRegion="polite"
-      >
-        {translate('rideGuidanceActive', { mode: labels[active] })}
-        {'\n'}
+      <Typography style={[styles.description, { color: colors.secondaryText }]}>
         {translate('rideGuidanceDescription')}
       </Typography>
     </>
