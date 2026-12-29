@@ -1,5 +1,5 @@
 import type { DeviceMotionMeasurement } from 'expo-sensors';
-import type { BarometerEvidence, BarometerWindow } from './barometerWindow';
+import type { BarometerEvidence, TrialPressure } from './barometerWindow';
 import type {
   Estimate,
   ImuShadowEstimator,
@@ -37,7 +37,11 @@ export type ImuEvent =
         }
     ) & {
       magnetic: boolean;
-      leg?: Segment & { tracksDeparture: boolean; departureMs: number | null };
+      leg?: Segment & {
+        tracksDeparture: boolean;
+        departureMs: number | null;
+        midLegStartMs?: number;
+      };
       pressure?: Pressure;
     })
   | { kind: 'leg'; leg: Segment; receivedAtMs?: number }
@@ -199,11 +203,11 @@ export function compareEstimator(
 
 // Pressure aggregation belongs to the shared OS sensor subscription. Give the
 // classifier the exact evidence visible at this callback, including series breaks.
-export function pressureReader() {
-  let last: symbol | undefined;
+export function pressureReader(preserveSeries = false) {
+  let last: number | undefined;
   let series = 0;
   return (
-    window: BarometerWindow | null | undefined,
+    window: TrialPressure | null | undefined,
     timeMs: number
   ): Pressure | undefined => {
     if (window === undefined) return undefined;
@@ -213,7 +217,7 @@ export function pressureReader() {
       series++;
     }
     return {
-      series,
+      series: preserveSeries ? window.seriesId : series,
       evidence: window.evidence(timeMs),
       recent: window.recentRangeHpa(timeMs),
       delivered: window.lastDeliveredRangeHpa(timeMs),
@@ -222,8 +226,10 @@ export function pressureReader() {
 }
 export function guidance(leg?: StopTrialLeg) {
   if (!leg) return undefined;
+  const midLegStartMs = leg.getMidLegStartMs?.();
   return {
     ...segment(leg),
+    ...(midLegStartMs != null && { midLegStartMs }),
     tracksDeparture: !!leg.getDepartureSensorMs,
     departureMs: leg.getDepartureSensorMs?.() ?? null,
   };

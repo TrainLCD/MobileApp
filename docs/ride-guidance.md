@@ -4,7 +4,7 @@
 [駅の確定](https://github.com/TrainLCD/MobileApp/issues/7792)と
 [案内元の切り替え](https://github.com/TrainLCD/MobileApp/issues/7793)を扱います。
 iOS と Android で共通の [Rust ライブラリ](../rust/imu/src/guidance/mod.rs)を使います。
-[GPS の前処理と IMU の走行推定](imu-rust.md)はどの設定でも Rust で実行します。
+GPS の前処理は Rust で実行します。[IMU の案内元](imu-rust.md)は駅の確定と共通です。
 [Android 実機での検証結果](ride-guidance-android.md)に、案内の確認範囲と実装ごとの測定値をまとめました。
 
 ## 案内元を選ぶ
@@ -21,7 +21,7 @@ iOS と Android の「設定 → その他 → 試験的機能 → 乗車判定�
 設定と動作が異なる場合は、設定と実行中のモードを `Rust → TypeScript` のように表示します。
 自動で TypeScript に切り戻した後も選択は保存されます。再度選択するかアプリを再起動すると、保存された設定を使います。
 
-| 設定 | 駅を判定する実装 | 表示・通知・音声の更新に使う結果 |
+| 設定 | 駅判定と IMU に使う実装 | 表示・通知・音声の更新に使う結果 |
 | --- | --- | --- |
 | 未指定、空文字列、`rust` | Rust | Rust |
 | `compare` | 同じ入力を両方で処理します | TypeScript |
@@ -98,7 +98,7 @@ iOS では[同じ識別子による通知の置き換え](https://developer.appl
 駅の確定と描画用の問い合わせには、iOS と Android で共通の
 [Nitro Modules のオブジェクト](../modules/trainlcd-imu/cpp/Guidance.hpp)を使います。
 乗車中の判定と計測用の再生では、それぞれ独立した Rust のセッションを使います。
-GPS の前処理や IMU の走行推定は従来どおり Expo Modules から呼び出します。
+GPS の前処理と、IMU の Rust 版は Expo Modules から呼び出します。
 
 測位と速度失効の再判定では、毎回の座標や時刻を文字列に変換すると短い経路でも時間がかかります。
 [端末からの状態更新](../src/lib/rideGuidance/update.ts)では、これらの数値を 64 ビット浮動小数点数のまま渡します。
@@ -304,6 +304,6 @@ ride.switchTo('typescript');
 ride.status();
 ```
 
-比較中に差異が出た場合や Rust の呼び出しに失敗した場合は、自動的に TypeScript に戻ります。
+駅判定または IMU の比較中に差異が出た場合や Rust の呼び出しに失敗した場合は、両方とも自動的に TypeScript に戻ります。
 最後に確定した状態から該当の入力を処理し、案内に反映する結果を 1 つに絞ります。
 次のビルドの既定を TypeScript にする場合は `EXPO_PUBLIC_RIDE_GUIDANCE=typescript` を指定します。端末で選んだ実装が優先されます。

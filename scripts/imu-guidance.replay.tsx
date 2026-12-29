@@ -32,9 +32,10 @@ import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
 import katakanaToHiragana from '~/utils/kanaToHiragana';
 import { createStation } from '~/utils/test/factories';
 
-const { curatedRecording } = require('../utils/imu-replay/curated-recording.cjs') as {
-  curatedRecording: (recording: Recording) => Promise<Recording>;
-};
+const { curatedRecording } =
+  require('../utils/imu-replay/curated-recording.cjs') as {
+    curatedRecording: (recording: Recording) => Promise<Recording>;
+  };
 
 let mockRoute: { stops: RouteStop[] };
 let mockNext: Map<number, Station>;
@@ -173,7 +174,7 @@ async function replay(
   samples: { observedAtMs: number; sample: MotionSample }[],
   origin = stops[0],
   bound = stops[stops.length - 1],
-  startMoving = false
+  start: 'station' | 'movingFix' | 'midLeg' = 'station'
 ) {
   const store = createStore();
   store.set(enabledLanguagesAtom, ['JA']);
@@ -194,14 +195,16 @@ async function replay(
     name: string;
     header: string | null;
   }[] = [];
-  // Simulate opening guidance in motion, with a recent moving fix from
-  // the observed origin. Neither position nor speed comes from a ride label.
-  const initialFix = startMoving
-    ? ({
-        timestamp: now - 6000,
-        coords: { accuracy: 2000, speed: 8, latitude: 0, longitude: 0 },
-      } as LocationObject)
-    : null;
+  if (start === 'midLeg') store.set(arrivedAtom, false);
+  // Only the moving-fix control has a recent GPS departure. Neither
+  // position nor speed comes from a ride label.
+  const initialFix =
+    start === 'movingFix'
+      ? ({
+          timestamp: now - 6000,
+          coords: { accuracy: 2000, speed: 8, latitude: 0, longitude: 0 },
+        } as LocationObject)
+      : null;
   if (initialFix) {
     store.set(observeStationVisitAtom, origin, now - 15000, 'gps');
     store.set(arrivedAtom, false);
@@ -320,6 +323,57 @@ it('excludes an early header lost before arrival and a header first shown after 
   });
 });
 
+// Leave a full 24 s primary window and a margin for sample alignment.
+// The marks select the replay range only. A fresh store and detector
+// see neither the elapsed travel time nor the arrival mark.
+const lateStart = (travelSeconds: number) => Math.floor(travelSeconds) - 25;
+
+async function replayMidLeg(
+  stops: Station[],
+  motion: Parameters<typeof replay>[1],
+  origin: Station,
+  target: Station,
+  bound: Station,
+  departureMs: number,
+  arrivalMs: number,
+  nextDepartureMs: number | undefined,
+  delay: number
+) {
+  const segment = motion.filter(
+    ({ observedAtMs }) =>
+      observedAtMs >= departureMs + delay * 1000 &&
+      (nextDepartureMs == null || observedAtMs < nextDepartureMs)
+  );
+  const { updates, currentChanges } = await replay(
+    stops,
+    segment,
+    origin,
+    bound,
+    delay < 0 ? 'station' : 'midLeg'
+  );
+  const targetId = required(target.id, 'target station ID');
+  const score = scoreDwell(
+    currentChanges,
+    targetId,
+    departureMs,
+    arrivalMs,
+    nextDepartureMs ?? motion[motion.length - 1].observedAtMs,
+    nextDepartureMs == null
+  );
+  // The next CURRENT header must stay on the target until the segment ends.
+  expect(updates.map((update) => update.id)).toEqual([targetId]);
+  expect(currentChanges.map((change) => change.stationId)).toEqual([
+    null,
+    targetId,
+  ]);
+  // A platform control can display the target before departure and keep
+  // displaying it through arrival without any change during the run.
+  expect(score.firstOffsetMs).toBeGreaterThanOrEqual(0);
+  expect(score.currentStartedDuringRun).toBe(false);
+  expect(score.duringDwell).toBe(true);
+  return { delay, ...score };
+}
+
 // StationAPI cumulative arrival/departure minutes for the matching stop sequence.
 const routes = [
   {
@@ -355,10 +409,13 @@ const routes = [
 
 it.each(
   routes.flatMap((route) =>
-    ['fixed', 'route'].map((schedule) => ({ ...route, schedule }))
+    ['fixed', 'route', 'midLeg', 'through'].map((schedule) => ({
+      ...route,
+      schedule,
+    }))
   )
 )(
-  'replays $folder with $schedule ETA',
+  'replays $folder ($schedule)',
   async ({ folder, names, minutes, schedule }) => {
     const bytes = readFileSync(join(root, folder, 'input.json'));
     const data: {
@@ -378,9 +435,9 @@ it.each(
         stationId: s.id,
         stopsHere: true,
         cumulativeMinutes:
-          schedule === 'route' ? minutes[i][0] : (i * 91.29) / 60,
+          schedule !== 'fixed' ? minutes[i][0] : (i * 91.29) / 60,
         departureCumulativeMinutes:
-          schedule === 'route' ? minutes[i][1] : (i * 91.29) / 60,
+          schedule !== 'fixed' ? minutes[i][1] : (i * 91.29) / 60,
       })),
     };
     jest.spyOn(trackDistances, 'getTrackDistance').mockReturnValue(null);
@@ -396,8 +453,58 @@ it.each(
         },
       })
     );
-    const { updates, decisions, currentChanges } = await replay(stops, samples);
     expect(data.marks.length).toBe(2 * (stops.length - 1));
+    if (schedule === 'midLeg') {
+      const results = [];
+      for (const [i, origin] of stops.slice(0, -1).entries()) {
+        const nextDeparture = data.marks[2 * i + 2];
+        // Only start a platform control inside the preceding dwell.
+        // A shaky departure must not advance the header as the train speeds up.
+        const travel = data.marks[2 * i + 1] - data.marks[2 * i];
+        const delays = [0.2, 5, 14, 15, 30, 45, lateStart(travel)];
+        if (i > 0) {
+          const dwell = data.marks[2 * i] - data.marks[2 * i - 1];
+          for (const seconds of [15, 20]) {
+            if (seconds <= dwell) delays.push(-seconds);
+          }
+        }
+        for (const delay of delays) {
+          results.push(
+            await replayMidLeg(
+              stops,
+              samples,
+              origin,
+              stops[i + 1],
+              stops[stops.length - 1],
+              epoch + data.marks[2 * i] * 1000,
+              epoch + data.marks[2 * i + 1] * 1000,
+              nextDeparture == null ? undefined : epoch + nextDeparture * 1000,
+              delay
+            )
+          );
+        }
+      }
+      process.stdout.write(
+        `${JSON.stringify({
+          folder,
+          schedule,
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+          summary: summarizeDwells(results),
+          results,
+        })}\n`
+      );
+      return;
+    }
+    const through = schedule === 'through';
+    const { updates, decisions, currentChanges } = await replay(
+      stops,
+      through
+        ? samples.filter((s) => s.sample.timeMs >= (data.marks[0] + 15) * 1000)
+        : samples,
+      stops[0],
+      stops[stops.length - 1],
+      through ? 'midLeg' : 'station'
+    );
     const rows = stops.slice(1).map((s, i) => {
       const markedSeconds = data.marks[2 * i + 1];
       const update = updates.find((u) => u.id === s.id);
@@ -446,6 +553,10 @@ it.each(
     // A correct dwell alone can hide a skipped station followed by a rollback.
     expect(updates.map((u) => u.name)).toEqual(names.slice(1));
     expect(updates.map((u) => u.header)).toEqual(names.slice(1));
+    if (through) {
+      expect(summarizeDwells(rows).firstShownEarly).toBe(0);
+      return;
+    }
     if (folder === 'marked-namboku-replay') {
       // The first brake easing used to advance the header 12 seconds early.
       expect(rows[0].currentStartedDuringRun).toBe(false);
@@ -478,7 +589,13 @@ it.each(
     if (folder === 'marked-oedo-replay') {
       // Use a fixed start offset; arrival labels are read only for scoring.
       const moving = samples.filter((row) => row.sample.timeMs >= 20000);
-      const resumed = await replay(stops, moving, stops[0], stops[1], true);
+      const resumed = await replay(
+        stops,
+        moving,
+        stops[0],
+        stops[1],
+        'movingFix'
+      );
       expect(resumed.updates.map((u) => u.name)).toEqual(names.slice(1));
       const offset = (resumed.updates[0].atMs - epoch) / 1000 - data.marks[1];
       process.stdout.write(
@@ -501,9 +618,19 @@ it.each(
   }
 );
 
-it.each([true, false])(
-  'replays the four archived timetables with distances enabled=%s',
-  async (useDistances) => {
+it.each([
+  { useDistances: true, delay: null, through: false },
+  { useDistances: false, delay: null, through: false },
+  { useDistances: true, delay: 15, through: true },
+  // Shift the brief rebound across score ticks and the 24 s boundary.
+  ...[5, 15, 30, 33.5, 34.5, 35, 'late' as const].map((delay) => ({
+    useDistances: true,
+    delay,
+    through: false,
+  })),
+])(
+  'replays four archived timetables (distances=$useDistances, seconds after IMU departure=$delay, through=$through)',
+  async ({ useDistances, delay, through }) => {
     const dir = join(root, 'handoff-2026-11-28/raw/shadow');
     const files = readdirSync(dir, { recursive: true, encoding: 'utf8' })
       .filter((n) => n.endsWith('.json'))
@@ -535,20 +662,62 @@ it.each([true, false])(
               null)
             : null
         );
-      const { updates, currentChanges } = await replay(
-        stops,
-        data.motion,
-        required(byId.get(legs[0].fromId), 'origin station'),
-        required(byId.get(legs[legs.length - 1].toId), 'bound station')
-      );
       const arrivals = data.events.filter((e) => e.kind === 'arrival');
-      expect(updates.map((u) => u.id)).toEqual(
-        arrivals.map((e) => legs[e.legIndex].toId)
-      );
       const departures = data.events.filter(
         (event) => event.kind === 'departure'
       );
       const scored = await curatedRecording(data);
+      const bound = required(
+        byId.get(legs[legs.length - 1].toId),
+        'bound station'
+      );
+      if (delay != null && !through) {
+        // These recordings carry IMU departure events. For the late
+        // start, measure the available replay range from the arrival tap.
+        const results = [];
+        for (const event of scored.events) {
+          if (event.kind !== 'arrival') continue;
+          const leg = legs[event.legIndex];
+          const departure = required(
+            departures.find((d) => d.legIndex === event.legIndex),
+            'IMU departure'
+          );
+          results.push(
+            await replayMidLeg(
+              stops,
+              data.motion,
+              required(byId.get(leg.fromId), 'origin station'),
+              required(byId.get(leg.toId), 'target station'),
+              bound,
+              departure.atMs,
+              event.atMs,
+              departures.find((d) => d.atMs > departure.atMs)?.atMs,
+              delay === 'late'
+                ? lateStart((event.atMs - departure.atMs) / 1000)
+                : delay
+            )
+          );
+        }
+        total += results.length;
+        process.stdout.write(
+          `${JSON.stringify({ delay, summary: summarizeDwells(results), results })}\n`
+        );
+        continue;
+      }
+      const start =
+        typeof delay === 'number' ? departures[0].atMs + delay * 1000 : null;
+      const { updates, currentChanges } = await replay(
+        stops,
+        start == null
+          ? data.motion
+          : data.motion.filter((s) => s.observedAtMs >= start),
+        required(byId.get(legs[0].fromId), 'origin station'),
+        bound,
+        through ? 'midLeg' : 'station'
+      );
+      expect(updates.map((u) => u.id)).toEqual(
+        arrivals.map((e) => legs[e.legIndex].toId)
+      );
       const dwellScores = arrivals.flatMap((arrival, i) => {
         if (!scored.events.includes(arrival)) return [];
         const start = required(
@@ -556,25 +725,31 @@ it.each([true, false])(
           'IMU departure'
         );
         const next = departures.find((e) => e.atMs > arrival.atMs);
-        return [scoreDwell(
-          currentChanges,
-          updates[i].id,
-          start.atMs,
-          arrival.atMs,
-          next?.atMs ?? data.motion[data.motion.length - 1].observedAtMs,
-          next == null
-        )];
+        return [
+          scoreDwell(
+            currentChanges,
+            updates[i].id,
+            start.atMs,
+            arrival.atMs,
+            next?.atMs ?? data.motion[data.motion.length - 1].observedAtMs,
+            next == null
+          ),
+        ];
       });
       expect(dwellScores.every((row) => row.duringDwell)).toBe(true);
+      if (through) expect(summarizeDwells(dwellScores).firstShownEarly).toBe(0);
       total += arrivals.length;
       process.stdout.write(
         `${JSON.stringify({
           file,
           useDistances,
+          delay,
           dwellEndSource: 'imu-departure-or-record-end',
           summary: summarizeDwells(dwellScores),
           dwellScores,
-          offsetsMs: arrivals.flatMap((e, i) => scored.events.includes(e) ? [updates[i].atMs - e.atMs] : []),
+          offsetsMs: arrivals.flatMap((e, i) =>
+            scored.events.includes(e) ? [updates[i].atMs - e.atMs] : []
+          ),
         })}\n`
       );
     }

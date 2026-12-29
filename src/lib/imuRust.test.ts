@@ -5,6 +5,9 @@ import { compareTrial, type ImuEvent, imuDifference } from './imuParity';
 import { ImuShadowEstimator, type Leg } from './imuShadow';
 import { ImuStopTrial } from './imuStopTrial';
 
+jest.mock('expo-location', () => ({
+  Accuracy: { Highest: 6, High: 4, Balanced: 3 },
+}));
 jest.mock('expo', () => ({ requireOptionalNativeModule: jest.fn() }));
 jest.mock('./imuShadowRecording', () => ({
   getLastImuShadowRecording: jest.fn(),
@@ -24,27 +27,19 @@ const sample = {
   rotationDegPerSecond: 0,
 };
 
-const engine = process.env.EXPO_PUBLIC_IMU_ENGINE;
 beforeEach(() => {
-  delete process.env.EXPO_PUBLIC_IMU_ENGINE;
   jest.spyOn(console, 'warn').mockImplementation(() => {});
 });
 afterEach(() => {
-  if (engine === undefined) delete process.env.EXPO_PUBLIC_IMU_ENGINE;
-  else process.env.EXPO_PUBLIC_IMU_ENGINE = engine;
   jest.restoreAllMocks();
   jest.clearAllMocks();
 });
 
-test('missing binaries and explicit opt-out keep the original instances', () => {
+test('missing binaries keep the original instances', () => {
   lookup.mockReturnValue(null);
   const trial = new ImuStopTrial();
   expect(rideTrial(trial)).toBe(trial);
   expect(rideEstimator(leg)).toBeInstanceOf(ImuShadowEstimator);
-  process.env.EXPO_PUBLIC_IMU_ENGINE = 'typescript';
-  lookup.mockClear();
-  expect(rideTrial(trial)).toBe(trial);
-  expect(lookup).not.toHaveBeenCalled();
 });
 
 test('a conflicting Rust stop never reaches the caller or repeats diagnostics', () => {
@@ -222,9 +217,24 @@ test('the native profile sends one batch without station, GPS or wall clock meta
       legs: [{ leg, startedAtMs: 15 }],
       observations: [{ reference: { stationId: 123 } }],
     } as import('./imuShadowRecording').Recording);
-  const first = profileLastRide('rust');
+  let energy = 0;
+  const first = profileLastRide('rust', () => ({
+    value: energy++,
+    unit: 'mWh',
+    scope: 'app',
+    method: 'measured',
+  }));
   await expect(profileLastRide('typescript')).rejects.toThrow('Unavailable');
-  await expect(first).resolves.toMatchObject({ engine: 'rust', samples: 1 });
+  await expect(first).resolves.toMatchObject({
+    engine: 'rust',
+    samples: 1,
+    energyValue: 1,
+    energyUnit: 'mWh',
+    energyScope: 'app',
+    energyMethod: 'measured',
+    processCpuMs: null,
+    jsCpuMs: null,
+  });
   expect(profile).toHaveBeenCalledTimes(1);
   expect(JSON.parse(profile.mock.calls[0][0])).toEqual({
     kind: 'profile',
@@ -237,10 +247,91 @@ test('the native profile sends one batch without station, GPS or wall clock meta
   });
   await expect(profileLastRide('typescript')).resolves.toMatchObject({
     engine: 'typescript',
+    energyValue: null,
+    durationMs: expect.any(Number),
     samples: 1,
     decisions: 0,
   });
   expect(profile).toHaveBeenCalledTimes(1);
   source.mockReturnValue(null);
   await expect(profileLastRide('rust')).rejects.toThrow('Finish');
+});
+
+test('reselecting comparison immediately after a failed open retries the same trial', () => {
+  const { createStore } = require('jotai') as typeof import('jotai');
+  const { rideGuidanceAtom } =
+    require('./rideGuidance/engine') as typeof import('./rideGuidance/engine');
+  const { rideTrial } =
+    jest.requireActual<typeof import('./imuRust')>('./imuRust');
+  const store = createStore();
+  const engine = store.get(rideGuidanceAtom);
+  engine.switchTo('compare');
+  lookup.mockReturnValueOnce(null);
+  const trial = rideTrial(undefined, store);
+  expect(engine.mode).toBe('typescript');
+  const send = jest
+    .fn()
+    .mockReturnValueOnce('null')
+    .mockReturnValueOnce('true');
+  lookup.mockReturnValue({
+    available: true,
+    ImuSession: class {
+      send = send;
+    },
+  });
+  engine.switchTo('compare');
+  expect(trial.addField(100, 42)).toBe(true);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(engine.mode).toBe('compare');
+});
+
+test('records stopped comparisons without publishing Rust output or native keys', () => {
+  const { createStore } = require('jotai') as typeof import('jotai');
+  const { startImuWindow } =
+    require('./imuMetrics') as typeof import('./imuMetrics');
+  const store = createStore();
+  const { rideGuidanceAtom } =
+    require('./rideGuidance/engine') as typeof import('./rideGuidance/engine');
+  const engine = store.get(rideGuidanceAtom);
+  engine.switchTo('compare');
+  const finish = startImuWindow(store);
+  const send = jest
+    .fn()
+    .mockReturnValueOnce('null')
+    .mockReturnValueOnce(
+      JSON.stringify({
+        decision: null,
+        lastMotionTimeMs: 100,
+        restartLookbackMs: 12800,
+        privateValue: 1,
+      })
+    );
+  lookup.mockReturnValue({
+    available: true,
+    ImuSession: class {
+      send = send;
+    },
+  });
+  const { rideTrial: createTrial, rideEstimator: createEstimator } =
+    jest.requireActual<typeof import('./imuRust')>('./imuRust');
+  const trial = createTrial(undefined, store);
+  expect(trial.step(sample)).toBeNull();
+  expect(trial.step({ ...sample, timeMs: 200 })).toBeNull();
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(engine.mode).toBe('typescript');
+  engine.switchTo('compare');
+  lookup.mockReturnValue(null);
+  createEstimator(leg, undefined, store).step(sample);
+  expect(engine.mode).toBe('typescript');
+  const summary = finish();
+  expect(summary).toMatchObject({
+    imuTrials: 2,
+    imuEstimates: 1,
+    imuDecisions: 0,
+    imuMatches: 0,
+    imuMismatches: 1,
+    imuMismatchField: 'unknown',
+    imuBridgeErrors: 1,
+  });
+  expect(JSON.stringify(summary)).not.toContain('privateValue');
 });

@@ -382,7 +382,7 @@ export const ImuShadowPanel = () => {
     recording.legs.push({ startedAtMs: Date.now(), leg: result.leg });
     legRideKeyRef.current = rideKey;
     nextIndexRef.current = result.nextIndex;
-    estimatorRef.current = rideEstimator(result.leg, performance.now());
+    estimatorRef.current = rideEstimator(result.leg, performance.now(), store);
     lastCandidateRef.current = false;
     departureRecordedRef.current = false;
     // Keep the actual line-specific station ID even if it is absent from ETA stops.
@@ -608,7 +608,7 @@ export const ImuShadowPanel = () => {
       const trial = rideTrial((entry) => {
         recordStopScore('recording', entry);
         monitor.current?.score(entry);
-      });
+      }, store);
       setTrialOutput(null);
       setTrialMotionFresh(false);
       let latestTrialMotion = Number.NEGATIVE_INFINITY;
@@ -769,6 +769,9 @@ export const ImuShadowPanel = () => {
         // Use the current guidance route even while collecting manual observations.
         const guidanceLeg = store.get(recordedGuidanceLegAtom);
         trial.guidanceLeg = guidanceLeg;
+        // Waiting samples are not published as guidance phase changes.
+        if (lastAcceptedTimeMs == null)
+          guidanceLeg?.onFirstMotion?.(sample.timeMs);
         const decision = advances
           ? trial.step(
               sample,
@@ -782,6 +785,9 @@ export const ImuShadowPanel = () => {
             lastAcceptedTimeMs != null &&
             sample.timeMs - lastAcceptedTimeMs > MAX_GAP_SECONDS * 1000
           ) {
+            // A gap while waiting won't change an already-null phase.
+            // Drop the initial observation even if no phase was published.
+            guidanceLeg?.onInvalidMotion?.();
             lastGuidancePhase = 'waiting';
             store.set(recordedRidePhaseAtom, null);
             setTrialOutput(null);

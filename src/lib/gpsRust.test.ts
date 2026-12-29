@@ -10,7 +10,6 @@ jest.mock('~/lib/remoteConfig', () => ({
   isEtaAssistEnabled: () => false,
 }));
 
-const engine = process.env.EXPO_PUBLIC_IMU_ENGINE;
 const profile = process.env.EXPO_PUBLIC_IMU_PROFILE;
 const debug = globalThis as typeof globalThis & {
   trainLCDGpsStatus?: () => Record<string, number>;
@@ -18,14 +17,11 @@ const debug = globalThis as typeof globalThis & {
 const previous = debug.trainLCDGpsStatus;
 
 beforeEach(() => {
-  delete process.env.EXPO_PUBLIC_IMU_ENGINE;
   process.env.EXPO_PUBLIC_IMU_PROFILE = '1';
   jest.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
 afterEach(() => {
-  if (engine == null) delete process.env.EXPO_PUBLIC_IMU_ENGINE;
-  else process.env.EXPO_PUBLIC_IMU_ENGINE = engine;
   if (profile == null) delete process.env.EXPO_PUBLIC_IMU_PROFILE;
   else process.env.EXPO_PUBLIC_IMU_PROFILE = profile;
   if (previous) debug.trainLCDGpsStatus = previous;
@@ -98,17 +94,22 @@ test.each(['mismatch', 'exception', 'null', 'malformed'])(
   }
 );
 
-test('the TypeScript-only switch bypasses the GPS native module', () => {
-  process.env.EXPO_PUBLIC_IMU_ENGINE = 'typescript';
-  jest.isolateModules(() => {
-    const { gpsComparison } =
-      require('./gpsRust') as typeof import('./gpsRust');
-    expect(gpsComparison()).toBeNull();
-    const { requireOptionalNativeModule } =
-      require('expo') as typeof import('expo');
-    expect(requireOptionalNativeModule).not.toHaveBeenCalled();
-    expect(debug.trainLCDGpsStatus?.().sessions).toBe(0);
-  });
+test('production does not open the GPS comparison harness', () => {
+  const runtime = globalThis as typeof globalThis & { __DEV__: boolean };
+  const dev = runtime.__DEV__;
+  try {
+    runtime.__DEV__ = false;
+    jest.isolateModules(() => {
+      const { gpsComparison } =
+        require('./gpsRust') as typeof import('./gpsRust');
+      expect(gpsComparison()).toBeNull();
+      const { requireOptionalNativeModule } =
+        require('expo') as typeof import('expo');
+      expect(requireOptionalNativeModule).not.toHaveBeenCalled();
+    });
+  } finally {
+    runtime.__DEV__ = dev;
+  }
 });
 
 test('the GPS tolerance applies only to coordinates, never to route indices or radii', () => {

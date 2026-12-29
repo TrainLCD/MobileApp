@@ -1,6 +1,7 @@
 import * as Device from 'expo-device';
 import { atom, type createStore } from 'jotai';
 import { TransportType } from '~/@types/graphql';
+import { startImuWindow } from '~/lib/imuMetrics';
 import { type ModeChange, rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import {
   durationStats,
@@ -128,6 +129,7 @@ export function measureRide(store: Store) {
   let origin = context(store);
   let mode = engine.mode;
   let start = sample(engine.energyMeter);
+  let finishImu = startImuWindow(store);
   let durations: number[] = [];
   const rustDurations: number[] = [];
   const typescriptDurations: number[] = [];
@@ -150,6 +152,8 @@ export function measureRide(store: Store) {
 
   function close(final: boolean, change?: ModeChange) {
     const end = sample(engine.energyMeter);
+    const imu = finishImu();
+    if (!final) finishImu = startImuWindow(store);
     const summary = {
       ...origin,
       kind: 'summary',
@@ -161,6 +165,7 @@ export function measureRide(store: Store) {
       inputSetId: null,
       final,
       ...interval(start, end),
+      ...imu,
       ...processingTimes(durations, queries, notices),
       ...(mode === 'compare' && comparisonTimes()),
     };
@@ -231,5 +236,6 @@ export function measureRide(store: Store) {
     active.delete(store);
     stopTiming(store);
     if (store.get(telemetryEnabledAtom)) close(true);
+    else finishImu();
   };
 }

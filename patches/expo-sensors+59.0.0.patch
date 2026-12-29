@@ -188,10 +188,16 @@ index dc9e5ba69..6af33830b 100644
    val accelerationIncludingGravity: ThreeAxisSensorEvent?,
    val rotation: RotationSensorEvent?,
 diff --git a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt
-index 60d59e07e..20e841b80 100644
+index 60d59e0..e8bab47 100644
 --- a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt
 +++ b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt
-@@ -6,10 +6,15 @@ import android.hardware.SensorEvent
+@@ -1,15 +1,21 @@
+ package expo.modules.sensors.modules
+
+ import android.content.Context
++import org.json.JSONObject
+ import android.hardware.Sensor
+ import android.hardware.SensorEvent
  import android.hardware.SensorEventListener2
  import android.hardware.SensorManager
  import android.os.Build
@@ -207,7 +213,28 @@ index 60d59e07e..20e841b80 100644
  import expo.modules.sensors.DefaultUpdateInterval
  import expo.modules.sensors.DeviceMotionEvent
  import expo.modules.sensors.PermissionResponse
-@@ -56,27 +61,107 @@ private val sensorTypes = arrayListOf(
+@@ -44,6 +50,20 @@ import kotlin.time.Duration
+ import kotlin.time.Duration.Companion.milliseconds
+ import kotlin.time.DurationUnit
+
++// The ride consumer receives the very same clock-aligned readings as Expo.
++// The recorder and opt-in waveform subscriber still own their JS listeners.
++object RideMotionFeed {
++  @Volatile var receive: ((String, String, Boolean) -> Unit)? = null
++}
++
++private fun ThreeAxisSensorEvent.json() = JSONObject()
++  .put("x", x.toDouble()).put("y", y.toDouble()).put("z", z.toDouble())
++  .put("timestamp", timestamp.toDouble(DurationUnit.SECONDS))
++
++private fun RotationSensorEvent.json() = JSONObject()
++  .put("alpha", alpha.toDouble()).put("beta", beta.toDouble()).put("gamma", gamma.toDouble())
++  .put("timestamp", timestamp.toDouble(DurationUnit.SECONDS))
++
+ private val sensorTypes = arrayListOf(
+   Sensor.TYPE_GYROSCOPE,
+   Sensor.TYPE_ACCELEROMETER,
+@@ -56,27 +76,112 @@ private val sensorTypes = arrayListOf(
  class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListener {
    @Volatile
    private var updateInterval: Duration = DefaultUpdateInterval.milliseconds
@@ -240,7 +267,11 @@ index 60d59e07e..20e841b80 100644
 +  private var gravityVector: Reading<ThreeAxisSensorEvent>? = null
 
    private val dataChanged = Channel<Unit>(Channel.CONFLATED)
- 
+
++  @Volatile private var rawObserver = false
++  @Volatile private var rideId = ""
++  private var magnetic = false
++  private val field by lazy { SensorSubscription(androidContext, Sensor.TYPE_MAGNETIC_FIELD, this, 100L) }
    private var isObserving = false
 +  @Volatile private var inBackground = false
 +  private var allowBackground = false
@@ -293,6 +324,7 @@ index 60d59e07e..20e841b80 100644
 +      allRegistered = false
 +      subscriptions.forEach { it.stopObserving() }
 +    }
++    if (needed && magnetic) field.startObserving() else if (magnetic || registered || isObserving) field.stopObserving()
 +    // The SDK dispatcher is for foreground samples. During a ride only linear
 +    // acceleration events drive delivery while the screen is off.
 +    if (registered && !inBackground) {
@@ -316,17 +348,57 @@ index 60d59e07e..20e841b80 100644
 +      releaseWakeLockLocked()
 +    }
 +  }
- 
+
    private val dispatchScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
    private var dispatchJob: Job? = null
-@@ -125,28 +210,29 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+@@ -94,8 +199,8 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+
+   @Event(name = "deviceMotionDidUpdate")
+   private val onUpdate = event<DeviceMotionEvent>(
+-    onStartObserving = { startObservingSensors() },
+-    onStopObserving = { stopObservingSensors() }
++    onStartObserving = { synchronized(this) { rawObserver = true; updateOwners() } },
++    onStopObserving = { synchronized(this) { rawObserver = false; updateOwners() } }
+   )
+
+   @JS(name = "Gravity")
+@@ -125,28 +230,58 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
      return Promise.resolve(result)
    }
- 
+
 +  @JS
 +  fun setRideBackgroundEnabled(enabled: Boolean) = synchronized(this) {
 +    allowBackground = enabled
 +    updateRegistration()
++  }
++
++  @JS
++  fun setRideStream(id: String, useMagnetic: Boolean) = synchronized(this) {
++    rideId = id
++    if (magnetic && !useMagnetic) field.stopObserving()
++    magnetic = useMagnetic
++    updateOwners()
++  }
++
++  private fun updateOwners() {
++    val needed = rawObserver || rideId.isNotEmpty()
++    if (needed == isObserving) updateRegistration()
++    else if (needed) startObservingSensors()
++    else stopObservingSensors()
++  }
++
++  private fun deliver(event: DeviceMotionEvent) {
++    val id = rideId
++    if (id.isNotEmpty()) {
++      val data = try {
++        JSONObject().put("acceleration", event.acceleration?.json())
++          .put("accelerationIncludingGravity", event.accelerationIncludingGravity?.json())
++          .put("rawGravity", event.rawGravity?.json())
++          .put("rotation", event.rotation?.json()).put("rotationRate", event.rotationRate?.json())
++      } catch (_: org.json.JSONException) { JSONObject() }
++      RideMotionFeed.receive?.invoke(id, data.toString(), false)
++    }
++    if (rawObserver) onUpdate(event)
 +  }
 +
    override fun onDestroy() {
@@ -338,7 +410,7 @@ index 60d59e07e..20e841b80 100644
 +    onHostDestroy()
 +    dispatchScope.cancel()
    }
- 
+
 -  private fun startObservingSensors() {
 +  private fun startObservingSensors() = synchronized(this) {
      reactContext.addLifecycleEventListener(this)
@@ -348,7 +420,7 @@ index 60d59e07e..20e841b80 100644
      isObserving = true
 +    updateRegistration()
    }
- 
+
 -  private fun stopObservingSensors() {
 +  private fun stopObservingSensors() = synchronized(this) {
      reactContextOrNull?.removeLifecycleEventListener(this)
@@ -361,10 +433,10 @@ index 60d59e07e..20e841b80 100644
      acceleration = null
      accelerometer = null
      rotation = null
-@@ -154,25 +240,20 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+@@ -154,25 +289,20 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
      gravityVector = null
    }
- 
+
 -  override fun onHostResume() {
 -    if (isObserving) {
 -      subscriptions.forEach { it.startObserving() }
@@ -374,7 +446,7 @@ index 60d59e07e..20e841b80 100644
 +    inBackground = false
 +    updateRegistration()
    }
- 
+
 -  override fun onHostPause() {
 -    if (isObserving) {
 -      subscriptions.forEach { it.stopObserving() }
@@ -384,7 +456,7 @@ index 60d59e07e..20e841b80 100644
 +    inBackground = true
 +    updateRegistration()
    }
- 
+
 -  override fun onHostDestroy() {
 -    if (isObserving) {
 -      subscriptions.forEach { it.stopObserving() }
@@ -395,17 +467,36 @@ index 60d59e07e..20e841b80 100644
 +    allowBackground = false
 +    updateRegistration()
    }
- 
+
    @Synchronized
-@@ -201,18 +282,26 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+@@ -186,7 +316,7 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+         if (event == lastEvent) {
+           continue
+         }
+-        onUpdate(event)
++        deliver(event)
+         lastEvent = event
+         delay(updateInterval)
+       }
+@@ -201,18 +331,36 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
    }
- 
+
    override fun onSensorChanged(sensorEvent: SensorEvent) {
 +    if (!registered) return
      when (sensorEvent.sensor.type) {
 -      Sensor.TYPE_GYROSCOPE -> rotationRate = sensorEvent.toRotationRateEvent()
 -      Sensor.TYPE_ACCELEROMETER -> accelerometer = sensorEvent.toThreeAxisSensorEvent()
 -      Sensor.TYPE_LINEAR_ACCELERATION -> acceleration = sensorEvent.toThreeAxisSensorEvent()
++      Sensor.TYPE_MAGNETIC_FIELD -> {
++        val id = rideId
++        val (x,y,z,timestamp) = sensorEvent.toThreeAxisSensorEvent()
++        val magnitude = Math.hypot(Math.hypot(x.toDouble(),y.toDouble()),z.toDouble())
++        if (id.isNotEmpty() && magnitude.isFinite()) {
++          val ms = timestamp.toDouble(DurationUnit.SECONDS) * 1000.0
++          RideMotionFeed.receive?.invoke(id, """{"op":"field","timeMs":$ms,"magnitude":$magnitude}""", true)
++        }
++        return
++      }
 +      Sensor.TYPE_GYROSCOPE -> rotationRate = Reading(sensorEvent.toRotationRateEvent())
 +      Sensor.TYPE_ACCELEROMETER -> accelerometer = Reading(sensorEvent.toThreeAxisSensorEvent())
 +      Sensor.TYPE_LINEAR_ACCELERATION -> acceleration = Reading(sensorEvent.toThreeAxisSensorEvent())
@@ -424,12 +515,12 @@ index 60d59e07e..20e841b80 100644
 +      sensorEvent.timestamp - lastBackgroundSampleNs >= updateInterval.inWholeNanoseconds
 +    ) {
 +      lastBackgroundSampleNs = sensorEvent.timestamp
-+      onUpdate(createEvent())
++      deliver(createEvent())
 +    }
    }
- 
+
    override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) = Unit
-@@ -220,8 +309,12 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+@@ -220,8 +368,12 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
    override fun onFlushCompleted(sensor: Sensor) = Unit
 
    private fun createEvent(): DeviceMotionEvent {
@@ -444,7 +535,7 @@ index 60d59e07e..20e841b80 100644
      val accelerationIncludingGravity = if (accelerometer != null && gravity != null) {
        ThreeAxisSensorEvent(
          x = accelerometer.x - 2 * gravity.x,
-@@ -234,10 +327,16 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+@@ -234,10 +386,16 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
      }
 
      return DeviceMotionEvent(
@@ -607,7 +698,7 @@ index 49351b7..8fd23cc 100644
    }
  }
 diff --git a/node_modules/expo-sensors/ios/SensorsUtils.swift b/node_modules/expo-sensors/ios/SensorsUtils.swift
-index f482733..dfabab6 100644
+index f482733..26ed0cb 100644
 --- a/node_modules/expo-sensors/ios/SensorsUtils.swift
 +++ b/node_modules/expo-sensors/ios/SensorsUtils.swift
 @@ -28,3 +28,87 @@ internal func getDeviceOrientationRotation() -> Int {
@@ -617,8 +708,8 @@ index f482733..dfabab6 100644
 +
 +// Share one CMMotionManager across DeviceMotion and Magnetometer so both
 +// streams stay active in background without CoreMotion rate contention.
-+internal final class SharedDeviceMotionHub {
-+  static let shared = SharedDeviceMotionHub()
++public final class SharedDeviceMotionHub {
++  public static let shared = SharedDeviceMotionHub()
 +
 +  private let motionManager = CMMotionManager()
 +  private let operationQueue: OperationQueue = {
@@ -641,7 +732,7 @@ index f482733..dfabab6 100644
 +    return motionManager.deviceMotionUpdateInterval
 +  }
 +
-+  func setUpdateInterval(_ intervalSeconds: TimeInterval, for id: UUID) {
++  public func setUpdateInterval(_ intervalSeconds: TimeInterval, for id: UUID) {
 +    lock.lock()
 +    defer { lock.unlock() }
 +    if intervalSeconds > 0 {
@@ -650,7 +741,7 @@ index f482733..dfabab6 100644
 +    applyIntervalLocked()
 +  }
 +
-+  func addSubscriber(id: UUID, handler: @escaping (CMDeviceMotion) -> Void) {
++  public func addSubscriber(id: UUID, handler: @escaping (CMDeviceMotion) -> Void) {
 +    lock.lock()
 +    defer { lock.unlock() }
 +    subscribers[id] = handler
@@ -672,7 +763,7 @@ index f482733..dfabab6 100644
 +    }
 +  }
 +
-+  func removeSubscriber(id: UUID, clearInterval: Bool = false) {
++  public func removeSubscriber(id: UUID, clearInterval: Bool = false) {
 +    lock.lock()
 +    defer { lock.unlock() }
 +    subscribers.removeValue(forKey: id)

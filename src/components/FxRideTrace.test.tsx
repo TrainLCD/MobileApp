@@ -244,6 +244,54 @@ test('late motion summaries keep the source visit separate from the current revi
   });
 });
 
+test('a new native subscription separates visits before collecting the next sample', () => {
+  const { store, consent } = setup();
+  consent(true);
+  const monitor = observeMotion(store, 'sensor');
+  const first = rideTrace(store).context;
+  function reader(time: number) {
+    const counts = {
+      first: time,
+      last: time,
+      complete: 1,
+      incomplete: 0,
+      past: 0,
+      duplicate: 0,
+      invalidGravity: 0,
+      invalidWhileTurning: 0,
+      realigned: 0,
+    };
+    return jest
+      .fn()
+      .mockReturnValueOnce(null)
+      .mockReturnValueOnce(counts)
+      .mockReturnValue(null);
+  }
+  const releaseFirst = monitor.attach(reader(100));
+  store.set(stationAtom, stops[2]);
+  const next = rideTrace(store).context;
+  releaseFirst();
+  const releaseNext = monitor.attach(reader(200));
+  releaseNext();
+  monitor.end();
+  expect(sent().slice(-2)).toMatchObject([
+    {
+      event: 'visit-end',
+      summaryContext: JSON.stringify(first),
+      first: 100,
+      last: 100,
+      complete: 1,
+    },
+    {
+      event: 'end',
+      summaryContext: JSON.stringify(next),
+      first: 200,
+      last: 200,
+      complete: 1,
+    },
+  ]);
+});
+
 test('a retained estimator reports its first invalidation after each consent', () => {
   const { store, consent } = setup();
   render(

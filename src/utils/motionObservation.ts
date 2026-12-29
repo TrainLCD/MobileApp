@@ -14,6 +14,18 @@ import { rideTrace } from './rideTrace';
 type Store = ReturnType<typeof createStore>;
 type Source = 'sensor' | 'recording';
 let serial = 0;
+type Counts = {
+  first: number | null;
+  last: number | null;
+  complete: number;
+  incomplete: number;
+  duplicate: number;
+  past: number;
+  invalidGravity: number;
+  invalidWhileTurning: number;
+  realigned: number;
+};
+type ReadCounts = (enabled: boolean) => Counts | null;
 
 // A recording can outlive the active route. Keep one cache per consent
 // interval in this store, even if consent changes between estimator ticks.
@@ -39,7 +51,22 @@ export function observeMotion(store: Store, source: Source) {
   let realigned = 0;
   let received: number | null = null;
   let scores: StopScoreDiagnostic[] = [];
+  let native: ReadCounts | undefined;
+  function collect(enabled: boolean) {
+    const counts = native?.(enabled);
+    if (!counts || !context) return;
+    first ??= counts.first;
+    last = counts.last ?? last;
+    complete += counts.complete;
+    duplicate += counts.duplicate;
+    past += counts.past;
+    incomplete += counts.incomplete;
+    invalidGravity += counts.invalidGravity;
+    invalidWhileTurning += counts.invalidWhileTurning;
+    realigned += counts.realigned;
+  }
   function flush(event: string, state = AppState.currentState) {
+    collect(!!context && store.get(telemetryEnabledAtom));
     if (context && store.get(telemetryEnabledAtom))
       void observeRide(store, 'motion', Date.now(), {
         // The event clock belongs to the active visit. A final summary can
@@ -66,7 +93,16 @@ export function observeMotion(store: Store, source: Source) {
     invalidGravity = invalidWhileTurning = realigned = 0;
     scores = [];
   }
+  function syncVisit() {
+    if (!context) return;
+    const next = rideTrace(store).context;
+    if (next === context) return;
+    flush('visit-end');
+    context = next;
+    first = last = received = null;
+  }
   function start() {
+    native?.(false);
     context = undefined;
     first = last = received = null;
     complete = duplicate = past = incomplete = 0;
@@ -83,6 +119,32 @@ export function observeMotion(store: Store, source: Source) {
     flush('state', state)
   );
   return {
+    // Read aggregate counters at the same consent and lifecycle boundaries as
+    // the raw listener. A packet delivery timestamp is unavailable in JS.
+    attach(read: ReadCounts) {
+      // Detaching drained the previous reader into the previous visit.
+      // Attribute those counters before enabling the replacement.
+      syncVisit();
+      received = null;
+      native = read;
+      read(!!context);
+      const timer = setInterval(() => {
+        if (!context) return;
+        flush('summary');
+        const next = rideTrace(store).context;
+        if (next !== context) {
+          context = next;
+          first = last = null;
+        }
+      }, 10000);
+      return () => {
+        clearInterval(timer);
+        if (native === read) {
+          collect(false);
+          native = undefined;
+        }
+      };
+    },
     score(entry: StopScoreDiagnostic) {
       if (context) scores.push(entry);
     },
@@ -91,12 +153,7 @@ export function observeMotion(store: Store, source: Source) {
       rawTotal = sample?.accelerationIncludingGravity
     ) {
       if (!context) return;
-      const next = rideTrace(store).context;
-      if (next !== context) {
-        flush('visit-end');
-        context = next;
-        first = last = received = null;
-      }
+      syncVisit();
       if (!sample || sample.rotationDegPerSecond == null) incomplete++;
       else if (last === sample.timeMs) duplicate++;
       else if (last != null && sample.timeMs < last) past++;

@@ -7,6 +7,7 @@ config.cacheVersion = JSON.stringify([
   config.cacheVersion,
   process.env.EXPO_PUBLIC_RIDE_GUIDANCE,
   process.env.EXPO_PUBLIC_RIDE_PROFILE,
+  process.env.EXPO_PUBLIC_IMU_PROFILE,
 ]);
 
 // Add .d.ts to source extensions

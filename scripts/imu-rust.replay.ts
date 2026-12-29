@@ -104,6 +104,251 @@ function sample(
   };
 }
 
+// A completed observation at 5.4 s can support the first vote at 29 s.
+// After a real loss, 24 s of full samples are available at the 29.5 s vote.
+const partialMotion = new Map<
+  string,
+  {
+    timestamps: (number | null)[];
+    skipSample?: boolean;
+    nextPartialMs?: number;
+    stopMs: number;
+  }
+>([
+  [
+    'complete window after partial input',
+    { timestamps: [5400], skipSample: true, stopMs: 29500 },
+  ],
+  ['completed at the same timestamp', { timestamps: [5400], stopMs: 29000 }],
+  [
+    'repeated partial at the same timestamp',
+    { timestamps: [5400, 5400], stopMs: 29000 },
+  ],
+  [
+    'two distinct partial timestamps',
+    { timestamps: [5350, 5400], stopMs: 29500 },
+  ],
+  ['missing partial timestamp', { timestamps: [null], stopMs: 29500 }],
+  [
+    'matched after a real loss',
+    {
+      timestamps: [5400],
+      skipSample: true,
+      nextPartialMs: 6000,
+      stopMs: 29500,
+    },
+  ],
+]);
+
+test.each([
+  'release',
+  'station start',
+  'quiet stretch while coasting',
+  'waiting at rest',
+  'departed after rest',
+  'missing departure',
+  'missing ETA',
+  'before window',
+  'weak reversal',
+  'smooth departure',
+  'no reversal',
+  'still accelerating',
+  'phone turn',
+  'turn without attitude',
+  'motion interrupted',
+  ...partialMotion.keys(),
+  'active field',
+  'tunnel wave',
+])('mid-leg braking after a missed departure (%s)', (scenario) => {
+  const run = replay();
+  const trial = run.trial();
+  const pressure = new BarometerWindow();
+  const partial = partialMotion.get(scenario);
+  let departure: number | null = null;
+  const initiallyStill =
+    scenario === 'waiting at rest' || scenario === 'departed after rest';
+  const etaSeconds = scenario === 'departed after rest' ? 40 : 50;
+  trial.guidanceLeg = {
+    distanceM: null,
+    etaSeconds:
+      scenario === 'missing ETA'
+        ? null
+        : scenario === 'before window'
+          ? 50.001
+          : etaSeconds,
+    getDepartureSensorMs: () =>
+      scenario === 'missing departure' ? null : departure,
+    getMidLegStartMs: () => (scenario === 'station start' ? null : 0),
+  };
+  const releases = [];
+  let last: ReturnType<typeof trial.step> = null;
+  for (let i = 0; i <= 300; i++) {
+    // The first detectable acceleration is braking. Even the entire
+    // observation is shorter than 60% of ETA in "before window".
+    const t = i * 100;
+    let x = 0.25;
+    const quiet = scenario === 'quiet stretch while coasting' && i <= 40;
+    if (i <= 60) x = initiallyStill || quiet ? 0 : 0.2 * (-1) ** i;
+    else if (i <= 100) x = -0.9;
+    else if (i <= 140) x = -0.45;
+    else if (i <= 240) x = -0.1;
+    else if (i <= 260) x = scenario === 'weak reversal' ? -0.1 : 0.45;
+    else if (i <= 280) x = scenario === 'weak reversal' ? 0.5 : 0.7;
+    else if (scenario === 'still accelerating') x = 0.7;
+    if (scenario === 'no reversal' && i > 240) x = -Math.abs(x);
+    const vibration = i > 60 && i <= 100 && scenario !== 'smooth departure';
+    const motion = sample(t, x, 0, 0, vibration ? 0.2 * (-1) ** i : 0);
+    if (scenario === 'phone turn' && motion.rotation && i >= 160)
+      motion.rotation.alpha = Math.PI;
+    if (scenario === 'turn without attitude') {
+      motion.rotation = undefined;
+      if (i > 150 && i <= 160) motion.rotationDegPerSecond = 180;
+    }
+    if (scenario === 'motion interrupted' && i === 170)
+      trial.noteIncompleteMotion(t);
+    if (partial && t === 5400) {
+      for (const stamp of partial.timestamps) trial.noteIncompleteMotion(stamp);
+      if (partial.skipSample) continue;
+    }
+    if (t === partial?.nextPartialMs) trial.noteIncompleteMotion(t);
+    if (scenario === 'active field') trial.addField(t, 40 + 8 * (i % 2));
+    if (i % 10 === 0 && scenario === 'tunnel wave')
+      pressure.add(t, i < 220 ? 1020 : 1020.5);
+    const decision = trial.step(motion, true, undefined, pressure);
+    if (decision?.guardedRestart === 'running')
+      departure ??= decision.accelerationStartMs ?? t;
+    if (decision?.midLegStopConfirmed) releases.push(t);
+    if (decision) last = decision;
+  }
+  expect(departure).toBeGreaterThan(0);
+  if (partial) {
+    expect(releases).toEqual([partial.stopMs]);
+  } else {
+    expect(releases).toEqual(
+      ['release', 'before window', 'quiet stretch while coasting'].includes(
+        scenario
+      )
+        ? [29000]
+        : []
+    );
+  }
+  if (scenario === 'release') expect(last?.assistedPhase).toBe('stop');
+  if (scenario === 'departed after rest') {
+    expect(last?.brakeReleaseConfirmed).toBe(true);
+    expect(last?.assistedPhase).toBe('stop');
+  }
+  if (scenario === 'tunnel wave') {
+    expect(last?.guardedRestart).toBe('stop');
+    expect(last?.assistedPhase).toBe('running');
+  }
+  run.verify();
+});
+
+test.each([
+  ['completed sample after braking', 18200],
+  ['lost sample after braking', null],
+  ['unknown timestamp after braking', null],
+  ['braking after a lost sample', 18300],
+] as const)(
+  'brake history before the first score (%s)',
+  (scenario, expected) => {
+    const run = replay();
+    const trial = run.trial();
+    let departure: number | null = null;
+    trial.guidanceLeg = {
+      distanceM: null,
+      etaSeconds: 90,
+      getDepartureSensorMs: () => departure,
+      getMidLegStartMs: () => 0,
+    };
+    const stops = [];
+    for (let i = 0; i <= 185; i++) {
+      const t = i * 100;
+      if (i === 22) {
+        trial.noteIncompleteMotion(
+          scenario === 'unknown timestamp after braking' ? null : t
+        );
+        if (
+          scenario === 'lost sample after braking' ||
+          scenario === 'braking after a lost sample'
+        )
+          continue;
+      }
+      // Keep the rebound fixed. Only the position of the brake relative
+      // to the incomplete notification changes.
+      const braking =
+        scenario === 'braking after a lost sample'
+          ? i >= 23 && i <= 43
+          : i <= 20;
+      const x = braking ? -0.8 : i <= 145 ? -0.1 : i <= 165 ? 0.6 : 0.25;
+      const z = braking ? 0.2 * (-1) ** i : 0;
+      const decision = trial.step(sample(t, x, 3, 0, z), true);
+      if (decision?.guardedRestart === 'running')
+        departure ??= decision.accelerationStartMs ?? t;
+      if (decision?.midLegStopConfirmed) stops.push(t);
+    }
+    expect(departure).not.toBeNull();
+    expect(stops).toEqual(expected == null ? [] : [expected]);
+    run.verify();
+  }
+);
+
+test.each([
+  ['moving', 16000, 100],
+  ['thinned updates', 16080, 120],
+  ['coasting after motion', 16000, 100],
+  ['moving after warm-up', 25000, 100],
+  ['station start', null, 100],
+  ['missing ETA', null, 100],
+  ['platform wait', null, 100],
+  ['no vibration', null, 100],
+  ['alternating direction', null, 100],
+  ['phone rotation', null, 100],
+  ['interrupted', null, 100],
+] as const)(
+  'recognizes a run without a continuous departure impulse (%s)',
+  (scenario, expected, intervalMs) => {
+    const run = replay();
+    const trial = run.trial();
+    trial.guidanceLeg = {
+      distanceM: null,
+      etaSeconds: scenario === 'missing ETA' ? null : 90,
+      getDepartureSensorMs: () => null,
+      getMidLegStartMs: () => (scenario === 'station start' ? null : 0),
+    };
+    const late = scenario === 'moving after warm-up';
+    const starts = [];
+    for (let i = 0; i * intervalMs <= (late ? 25000 : 16080); i++) {
+      const t = i * intervalMs;
+      const sign = (-1) ** i;
+      // Every other sample is below the departure threshold. Look for
+      // consistent mean direction and vibration over the whole interval.
+      const alternating =
+        scenario === 'alternating direction' || (late && i < 230);
+      let x = alternating ? 0.45 * sign : 0.42 + 0.18 * sign;
+      let z = scenario === 'no vibration' ? 0 : 0.18 * sign;
+      if (
+        i <= 65 &&
+        ['platform wait', 'coasting after motion'].includes(scenario)
+      ) {
+        // The initial three-second window includes the first sample.
+        x = scenario === 'coasting after motion' && i < 3 ? 0.9 : 0;
+        z = 0;
+      }
+      if (scenario === 'interrupted' && i === 80) trial.noteIncompleteMotion(t);
+      const motion = sample(t, x, scenario === 'phone rotation' ? 20 : 3, 0, z);
+      const decision = trial.step(motion, true);
+      if (decision?.guardedRestart === 'running') {
+        expect(decision.accelerationStartMs).toBeUndefined();
+        expect(decision.vibrationStartMs).toBe(motion.timeMs);
+        starts.push(motion.timeMs);
+      }
+    }
+    expect(starts).toEqual(expected == null ? [] : [expected]);
+    run.verify();
+  }
+);
+
 test('continued running invalidates the stop score before a smooth section', () => {
   const run = replay();
   const trial = run.trial();
@@ -514,6 +759,20 @@ if (process.env.IMU_VALIDATION_ROOT) {
       const run = replay();
       const trial = run.trial();
       const estimator = run.estimator(leg);
+      // Reconstruct the device packet from this recording's scalar rotation
+      // norm. Keep the trial across gaps, as on a background handoff.
+      const live = [
+        JSON.stringify({
+          kind: 'live',
+          input: {
+            op: 'configure',
+            magnetic: false,
+            keepGap: true,
+            moving: false,
+          },
+        }),
+      ];
+      const expected: ReturnType<typeof trial.step>[] = [];
       for (const [
         seconds,
         x,
@@ -530,11 +789,48 @@ if (process.env.IMU_VALIDATION_ROOT) {
           accelerationIncludingGravity: { x: x + gx, y: y + gy, z: z + gz },
           rotationDegPerSecond,
         };
-        trial.step(s);
+        expected.push(trial.step(s));
         estimator.step(s);
+        live.push(
+          JSON.stringify({
+            kind: 'live',
+            input: {
+              op: 'motion',
+              distance: false,
+              data: {
+                acceleration: { ...s.acceleration, timestamp: seconds },
+                accelerationIncludingGravity: {
+                  ...s.accelerationIncludingGravity,
+                  timestamp: seconds,
+                },
+                rotationRate: {
+                  alpha: rotationDegPerSecond,
+                  beta: 0,
+                  gamma: 0,
+                  timestamp: seconds,
+                },
+              },
+            },
+          })
+        );
       }
       const counts = run.verify();
       expect(counts.motion).toBe(samples.length);
+      const result = spawnSync(binary, [], {
+        input: live.join('\n') + '\n',
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      expect(result.status).toBe(0);
+      const updates = result.stdout.trimEnd().split('\n').slice(1);
+      expect(updates).toHaveLength(expected.length);
+      for (const [index, row] of updates.entries()) {
+        const field = imuDifference(
+          expected[index],
+          JSON.parse(row)?.decision ?? null
+        );
+        if (field) throw new Error(`live frame ${index} differs at ${field}`);
+      }
       // This diagnostic recording has only three short bursts (longest 1.07 s).
       if (name === 'recovery-diagnostic' && id === '89843682') {
         expect(samples).toHaveLength(24);
