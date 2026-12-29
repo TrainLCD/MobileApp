@@ -32,6 +32,11 @@ public final class TrainLCDImuModule: Module {
     lock.lock()
     defer { lock.unlock() }
     guard id == nil || active == id else { return }
+    detachLocked()
+  }
+
+  // Both callers already own lock. The hub invokes us outside its own lock.
+  private func detachLocked() {
     active = nil
     SharedDeviceMotionHub.shared.removeSubscriber(id: subscriber, clearInterval: true)
   }
@@ -61,7 +66,7 @@ public final class TrainLCDImuModule: Module {
         "rotationRate": ["alpha": r.z * 180 / Double.pi, "beta": r.y * 180 / Double.pi, "gamma": r.x * 180 / Double.pi, "timestamp": t]
       ]
       func fail(_ retry: String? = nil, trial: String? = nil, field: String? = nil) {
-        self.active = nil
+        self.detachLocked()
         var failure: [String: Any] = ["id": id, "failed": true, "receivedMs": receivedMs]
         if let retry { failure["retry"] = retry }
         if let trial { failure["trial"] = trial }

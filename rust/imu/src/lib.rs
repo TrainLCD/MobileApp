@@ -137,7 +137,7 @@ impl Leg {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize, Clone, Copy)]
 #[serde(rename_all = "camelCase")]
 struct Comparison {
     observed_ms: f64,
@@ -240,6 +240,9 @@ impl Session {
         let received = std::time::Instant::now();
         let event: Event = serde_json::from_str(input).map_err(|e| e.to_string())?;
         use Event::*;
+        // A native motion callback cannot run between recording a control
+        // and applying it: both happen under this session's single send lock.
+        self.live.record_control(&event);
         match event {
             Gps(input) => return self.gps.send(input),
             Live { input } => return self.live_input(input, received),

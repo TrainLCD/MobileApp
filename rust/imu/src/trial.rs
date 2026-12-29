@@ -596,6 +596,9 @@ impl Trial {
             self.committed = self.assisted.take()
         }
     }
+    pub(super) fn running(&self) -> bool {
+        self.live().phase == Running
+    }
     pub fn calibrating(&self) -> bool {
         self.live().calibrating()
     }

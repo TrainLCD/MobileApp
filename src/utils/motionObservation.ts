@@ -93,6 +93,14 @@ export function observeMotion(store: Store, source: Source) {
     invalidGravity = invalidWhileTurning = realigned = 0;
     scores = [];
   }
+  function syncVisit() {
+    if (!context) return;
+    const next = rideTrace(store).context;
+    if (next === context) return;
+    flush('visit-end');
+    context = next;
+    first = last = received = null;
+  }
   function start() {
     native?.(false);
     context = undefined;
@@ -114,6 +122,9 @@ export function observeMotion(store: Store, source: Source) {
     // Read aggregate counters at the same consent and lifecycle boundaries as
     // the raw listener. A packet delivery timestamp is unavailable in JS.
     attach(read: ReadCounts) {
+      // Detaching drained the previous reader into the previous visit.
+      // Attribute those counters before enabling the replacement.
+      syncVisit();
       received = null;
       native = read;
       read(!!context);
@@ -142,12 +153,7 @@ export function observeMotion(store: Store, source: Source) {
       rawTotal = sample?.accelerationIncludingGravity
     ) {
       if (!context) return;
-      const next = rideTrace(store).context;
-      if (next !== context) {
-        flush('visit-end');
-        context = next;
-        first = last = received = null;
-      }
+      syncVisit();
       if (!sample || sample.rotationDegPerSecond == null) incomplete++;
       else if (last === sample.timeMs) duplicate++;
       else if (last != null && sample.timeMs < last) past++;

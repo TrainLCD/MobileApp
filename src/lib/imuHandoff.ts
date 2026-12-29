@@ -48,26 +48,17 @@ export function followGuidance<T extends object>(
   let mode = selected();
   let restoring = false;
   let native: NativeSession | undefined;
-  const controls: { at: number; apply: (target: T) => void }[] = [];
   // The journal stays in Rust throughout normal guidance, even on a leg
   // change. Only a publisher handoff needs the inputs on the JS side.
   function transfer() {
     if (!native) return;
-    const [offset, records] = liveCommand<[number, ImuEvent[]]>(native, {
+    const [, records] = liveCommand<[number, ImuEvent[]]>(native, {
       op: 'take',
     });
     native = undefined;
-    const reset = records[0]?.kind === 'resetTrial';
-    if (reset) history.length = 0;
-    // A control exactly at the discarded prefix belongs to the old trial.
-    const ordered = controls.splice(0).filter((c) => !reset || c.at > offset);
+    if (records[0]?.kind === 'resetTrial') history.length = 0;
     history.push((target) => {
-      let next = 0;
-      for (let i = 0; i <= records.length; i++) {
-        while (next < ordered.length && ordered[next].at <= i + offset)
-          ordered[next++].apply(target);
-        if (i < records.length) replayInput(target, records[i]);
-      }
+      for (const input of records) replayInput(target, input);
     });
   }
   const report: Report = (event, result, field) => {
@@ -115,13 +106,8 @@ export function followGuidance<T extends object>(
     try {
       if (mode !== selected()) target = restore(selected());
       result = apply(target);
-      if (engine && replay && native) {
-        controls.push({
-          at: liveCommand<number>(native, { op: 'cursor' }),
-          apply: replay,
-        });
-        return result;
-      }
+      // Rust has already recorded the operation alongside the sensor inputs.
+      if (native) return result;
     } catch (error) {
       target = fallback(error);
       result = apply(target);

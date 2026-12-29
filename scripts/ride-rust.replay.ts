@@ -1131,3 +1131,91 @@ test.each([false, true])(
     });
   }
 );
+
+test('an undelivered background departure survives the gap and replays the arrival before the next motion', () => {
+  const expo = require('expo') as typeof import('expo');
+  jest
+    .mocked(expo.requireNativeModule)
+    .mockReturnValue({ ImuSession: CliSession });
+  const { createStore } = require('jotai') as typeof import('jotai');
+  const { rideGuidanceAtom } =
+    require('~/lib/rideGuidance/engine') as typeof import('~/lib/rideGuidance/engine');
+  const { rideTrial } =
+    require('~/lib/imuRust') as typeof import('~/lib/imuRust');
+  const { liveTargets, liveCommand } =
+    require('~/lib/imuHandoff') as typeof import('~/lib/imuHandoff');
+  const { ImuStopTrial } =
+    require('~/lib/imuStopTrial') as typeof import('~/lib/imuStopTrial');
+  const store = createStore();
+  const engine = store.get(rideGuidanceAtom);
+  engine.switchTo('rust');
+  const trial = rideTrial(undefined, store);
+  const reference = new ImuStopTrial();
+  const session = liveTargets.get(trial)?.();
+  if (!session) throw new Error('Expected a native session');
+  liveCommand(session, {
+    op: 'configure',
+    magnetic: false,
+    moving: false,
+    keepGap: false,
+    background: true,
+  });
+  function frame(i: number, x: number) {
+    const timestamp = i / 10;
+    return {
+      acceleration: { timestamp, x, y: 0, z: 0 },
+      accelerationIncludingGravity: { timestamp, x, y: 0, z: 9.81 },
+      rotationRate: { timestamp, alpha: 0, beta: 0, gamma: 0 },
+    };
+  }
+  const motion = (i: number, x: number) =>
+    liveCommand<{
+      decision: ReturnType<typeof reference.step>;
+      reset: boolean;
+      gap: boolean;
+    } | null>(session, { op: 'motion', distance: false, data: frame(i, x) });
+  let i = 0;
+  for (; i < 20; i++) {
+    const x = i ? 1 : 0;
+    const decision = reference.step({
+      ...frame(i, x),
+      timeMs: i * 100,
+      rotationDegPerSecond: 0,
+    });
+    const actual = motion(i, x);
+    expect(actual?.decision?.guardedRestart).toBe(decision?.guardedRestart);
+    if (decision?.guardedRestart === 'running') break;
+  }
+  expect(i).toBeLessThan(20);
+  // Do not acknowledge the running decision until after the 600 ms gap.
+  i += 6;
+  const afterGap = reference.step({
+    ...frame(i, 0),
+    timeMs: i * 100,
+    rotationDegPerSecond: 0,
+  });
+  const result = motion(i, 0);
+  expect(result).toMatchObject({ gap: true, reset: false });
+  expect(result?.decision?.guardedRestart).toBe(afterGap?.guardedRestart);
+  const comparison = { observedMs: i * 100, acceptedMs: i * 100 };
+  const send = session.send.bind(session);
+  jest.spyOn(session, 'send').mockImplementation((input) => {
+    const output = send(input);
+    // Simulate a sensor callback immediately after Rust releases its lock.
+    if (JSON.parse(input).kind === 'applied') motion(i + 1, 0);
+    return output;
+  });
+  trial.markArrivalApplied(comparison);
+  const applied = jest.spyOn(ImuStopTrial.prototype, 'markArrivalApplied');
+  const step = jest.spyOn(ImuStopTrial.prototype, 'step');
+  engine.switchTo('typescript');
+  expect(trial.lastMotionTimeMs).toBe((i + 1) * 100);
+  expect(applied).toHaveBeenCalledTimes(1);
+  expect(applied).toHaveBeenCalledWith(comparison);
+  expect(applied.mock.invocationCallOrder[0]).toBeGreaterThan(
+    step.mock.invocationCallOrder.at(-2) ?? Number.POSITIVE_INFINITY
+  );
+  expect(applied.mock.invocationCallOrder[0]).toBeLessThan(
+    step.mock.invocationCallOrder.at(-1) ?? 0
+  );
+});

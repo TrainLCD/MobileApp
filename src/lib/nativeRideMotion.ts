@@ -1,6 +1,6 @@
 import { requireNativeModule } from 'expo';
 import type { createStore } from 'jotai';
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { ridePressureAssistAtom } from '~/store/atoms/imuShadow';
 import type { observeMotion } from '~/utils/motionObservation';
 import { liveCommand, liveTargets } from './imuHandoff';
@@ -136,6 +136,7 @@ export function startNativeRide(options: Options) {
       magnetic,
       previousMs: options.previousMs,
       keepGap: options.keepGap(),
+      background: AppState.currentState !== 'active',
       moving: options.moving,
     });
     if (estimator)
@@ -154,6 +155,7 @@ export function startNativeRide(options: Options) {
           op: 'context',
           leg: guidance(leg),
           keepGap: options.keepGap(),
+          background: AppState.currentState !== 'active',
           wakeAfterMs: options.wakeAfterMs(),
         });
       } catch {

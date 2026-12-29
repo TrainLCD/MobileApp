@@ -47,7 +47,13 @@ export function rideEstimator(
           ? comparison.rideEstimator(leg, receivedAtMs, report)
           : new ImuShadowEstimator(leg, receivedAtMs),
     (target, input) => {
-      if (input.kind === 'estimate') target.step(input.sample);
+      if (input.kind === 'estimate')
+        target.step(input.sample, input.receivedAtMs);
+      else if (input.kind === 'invalidate') target.invalidate(input.reason);
+      else if (input.kind === 'observe') {
+        if (input.periodic) target.snapshotForPeriodicObservation(input.nowMs);
+        else target.snapshotAtReceiptTime(input.nowMs);
+      }
     }
   );
   const update = (apply: (target: RideEstimator) => Estimate) =>
@@ -70,6 +76,12 @@ function replayTrial(target: RideTrial, input: ImuEvent) {
   switch (input.kind) {
     case 'incompleteMotion':
       target.noteIncompleteMotion(input.timeMs);
+      break;
+    case 'applied':
+      target.markArrivalApplied(input.comparison);
+      break;
+    case 'stopped':
+      target.syncStopped(input.timeMs);
       break;
     case 'moving':
       target.startFromMovingFix(input.timeMs);
@@ -222,11 +234,11 @@ function rustTrial(): RideTrial {
     },
     syncStopped(timeMs) {
       send({ kind: 'stopped', timeMs });
-      phase = status().phase;
+      if (!streamed.has(send.session)) phase = status().phase;
     },
     markArrivalApplied(comparison) {
       send({ kind: 'applied', comparison });
-      phase = status().phase;
+      if (!streamed.has(send.session)) phase = status().phase;
     },
     step(sample, useMagnetic, diagnose, window) {
       const magnetic = useMagnetic ?? false;

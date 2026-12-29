@@ -11,11 +11,15 @@ pub(super) enum Input {
         magnetic: bool,
         previous_ms: Option<f64>,
         keep_gap: bool,
+        #[serde(default)]
+        background: bool,
         moving: bool,
     },
     Context {
         leg: Option<Leg>,
         keep_gap: bool,
+        #[serde(default)]
+        background: bool,
         wake_after_ms: Option<f64>,
     },
     Summary {
@@ -60,6 +64,8 @@ pub(super) struct Feed {
     leg: Option<Leg>,
     magnetic: bool,
     keep_gap: bool,
+    background: bool,
+    configured: bool,
     moving: bool,
     last: Option<f64>,
     wake: Option<f64>,
@@ -130,6 +136,20 @@ enum Record {
     Moving {
         time_ms: f64,
     },
+    Stopped {
+        time_ms: f64,
+    },
+    Applied {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        comparison: Option<Comparison>,
+    },
+    Observe {
+        now_ms: f64,
+        periodic: bool,
+    },
+    Invalidate {
+        reason: String,
+    },
     ResetTrial,
     Motion {
         sample: Sample,
@@ -139,10 +159,52 @@ enum Record {
     },
     Estimate {
         sample: Sample,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        received_at_ms: Option<f64>,
     },
 }
 
 impl Feed {
+    // Only sessions handed to the live sensor owner journal JS operations.
+    // Prior inputs are already retained by the JS owner. Reads are not inputs.
+    pub(super) fn record_control(&mut self, event: &Event) {
+        if !self.configured {
+            return;
+        }
+        let record = match *event {
+            Event::Stopped { time_ms } => Record::Stopped { time_ms },
+            Event::Applied { comparison } => Record::Applied { comparison },
+            Event::Moving { time_ms } => Record::Moving { time_ms },
+            Event::IncompleteMotion { time_ms } => Record::IncompleteMotion { time_ms },
+            Event::Field { time_ms, magnitude } => Record::Field { time_ms, magnitude },
+            Event::Motion {
+                sample,
+                leg,
+                magnetic,
+                pressure,
+                ..
+            } => Record::Motion {
+                sample,
+                leg,
+                magnetic,
+                pressure,
+            },
+            Event::Estimate {
+                sample,
+                received_at_ms,
+            } => Record::Estimate {
+                sample,
+                received_at_ms,
+            },
+            Event::Observe { now_ms, periodic } => Record::Observe { now_ms, periodic },
+            Event::Invalidate { ref reason } => Record::Invalidate {
+                reason: reason.clone(),
+            },
+            _ => return,
+        };
+        self.history.push(record);
+    }
+
     fn evidence(&self, time: f64) -> Option<trial::Pressure> {
         let (series, readings) = self.pressure.as_ref()?;
         let sample = readings.iter().rev().find(|s| s.time_ms <= time);
@@ -189,25 +251,30 @@ impl Session {
                 magnetic,
                 previous_ms,
                 keep_gap,
+                background,
                 moving,
             } => {
                 feed.leg = leg;
+                feed.configured = true;
                 feed.magnetic = magnetic;
                 feed.last = match (feed.last, previous_ms) {
                     (Some(a), Some(b)) => Some(a.max(b)),
                     (a, b) => a.or(b),
                 };
                 feed.keep_gap = keep_gap;
+                feed.background = background;
                 feed.moving = moving;
                 feed.wake = None;
             }
             Context {
                 leg,
                 keep_gap,
+                background,
                 wake_after_ms,
             } => {
                 feed.leg = leg;
                 feed.keep_gap = keep_gap;
+                feed.background = background;
                 feed.wake = feed.last.zip(wake_after_ms).map(|(t, delay)| t + delay);
             }
             Pressure {
@@ -288,13 +355,19 @@ impl Session {
                     let phase = state.phase;
                     state.step(&sample, None);
                     let estimate = state.snapshot();
-                    feed.history.push(Record::Estimate { sample });
+                    feed.history.push(Record::Estimate {
+                        sample,
+                        received_at_ms: None,
+                    });
                     feed.measured(start, false);
                     if phase != state.phase || estimate.arrival_candidate {
                         return Ok(serde_json::json!({"timeMs":t,"estimate":estimate}).to_string());
                     }
                 } else {
-                    let reset = gap && !feed.keep_gap;
+                    // A background running decision may still be queued on JS.
+                    // Use the effective (including assisted) phase before reset.
+                    let preserve = feed.keep_gap || (feed.background && self.trial.running());
+                    let reset = gap && !preserve;
                     if reset {
                         self.trial = Trial::new();
                         feed.offset += feed.history.len();
@@ -356,6 +429,64 @@ mod tests {
             "rotationRate":{"timestamp":t,"alpha":0,"beta":0,"gamma":0}
         }})
     }
+    #[test]
+    fn pending_departure_survives_only_a_background_gap() {
+        for background in [true, false] {
+            let s = &mut Session::default();
+            send(
+                s,
+                json!({"op":"configure","background":background,"keepGap":false,"moving":false,"magnetic":false}),
+            );
+            let mut departure = None;
+            for i in 0..=20 {
+                let mut frame = motion(i as f64 / 10.);
+                let x = if i == 0 { 0. } else { 1. };
+                frame["data"]["acceleration"]["x"] = json!(x);
+                frame["data"]["accelerationIncludingGravity"]["x"] = json!(x);
+                let result = send(s, frame);
+                if result["decision"]["guardedRestart"] == "running" {
+                    departure = Some(i);
+                    break;
+                }
+            }
+            let i = departure.expect("expected a running notification");
+            // JS has not yet received the running decision or sent its context.
+            let result = send(s, motion(i as f64 / 10. + 0.6));
+            assert_eq!(result["gap"], true);
+            assert_eq!(result["reset"], !background);
+            assert_eq!(s.trial.status().0 == detector::Phase::Running, background);
+            let history = send(s, json!({"op":"take"}));
+            assert_eq!(history[1][0]["kind"] == "resetTrial", !background);
+        }
+    }
+
+    #[test]
+    fn journal_orders_arrival_and_stop_before_the_next_sample() {
+        let s = &mut Session::default();
+        send(
+            s,
+            json!({"op":"configure","magnetic":false,"keepGap":false,"moving":false}),
+        );
+        send(s, motion(1.));
+        s.send(r#"{"kind":"applied","comparison":{"observedMs":900,"acceptedMs":1000}}"#)
+            .unwrap();
+        send(s, motion(1.1));
+        s.send(r#"{"kind":"stopped","timeMs":1100}"#).unwrap();
+        send(s, motion(1.2));
+        let history = send(s, json!({"op":"take"}));
+        let records = history[1].as_array().unwrap();
+        assert_eq!(
+            records
+                .iter()
+                .map(|v| v["kind"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["motion", "applied", "motion", "stopped", "motion"]
+        );
+        assert_eq!(records[1]["comparison"]["observedMs"], 900.);
+        assert_eq!(records[1]["comparison"]["acceptedMs"], 1000.);
+        assert_eq!(records[3]["timeMs"], 1100.);
+    }
+
     #[test]
     fn quiet_inputs_do_not_wake_js_or_hide_gaps_and_bad_timestamps() {
         let s = &mut Session::default();
