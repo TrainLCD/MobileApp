@@ -644,13 +644,16 @@ test.each([
 );
 
 test.each([
-  [30.3, [0.35, 0.35, 0.35], true],
-  [30.301, [0.35, 0.35, 0.35], false],
-  [40, [0.55, 0.4, 0.2], true],
-  [40, [0.55, 0.2, 0.2], false],
+  [30.3, null, [0.35, 0.35, 0.35], 35000],
+  [30.301, null, [0.35, 0.35, 0.35], null],
+  [40, null, [0.55, 0.4, 0.2], 35000],
+  [40, null, [0.55, 0.2, 0.2], null],
+  [30.3, 32.3, [0.35, 0.35, 0.35], 37000],
+  [30.3, 30.2, [0.35, 0.35, 0.35], 37000],
+  [30.3, 30.3, [0.35, 0.35, 0.35], 35000],
 ] as const)(
-  'phone handling with delayed pressure, ETA %s s and ranges %j',
-  (etaSeconds, ranges, expected) => {
+  'phone handling with delayed pressure, ETA %s s, refresh %s and ranges %j',
+  (etaSeconds, refreshedEta, ranges, expectedMs) => {
     const run = replay();
     const trial = run.trial();
     const pressure = new BarometerWindow();
@@ -658,8 +661,15 @@ test.each([
     trial.guidanceLeg = { ...leg, etaSeconds, getDepartureSensorMs: () => 0 };
     const stops: number[] = [];
     let yaw = 0;
-    for (let i = 0; i <= 350; i++) {
+    for (let i = 0; i <= (expectedMs ?? 35000) / 100; i++) {
       const t = i * 100;
+      if (i === 350 && refreshedEta != null) {
+        trial.guidanceLeg = {
+          ...leg,
+          etaSeconds: refreshedEta,
+          getDepartureSensorMs: () => 0,
+        };
+      }
       trial.addField(t, 50 + (i % 2) * (i <= 300 ? 60 : 10));
       // At 33 s, the latest delivered pressure is from 30.3 s. Earlier
       // samples set the 15 s ranges at 33, 34 and 35 s, with flat last 3 s.
@@ -686,7 +696,7 @@ test.each([
       if (decision?.pressureReleaseConfirmed) stops.push(t);
     }
     run.verify();
-    expect(stops).toEqual(expected ? [35000] : []);
+    expect(stops).toEqual(expectedMs == null ? [] : [expectedMs]);
   }
 );
 

@@ -2712,7 +2712,11 @@ describe('pressure-assisted stops and restarts', () => {
     ['delayed pressure', true],
     ['before ETA', false],
     ['pressure clock before ETA', false],
+    ['ETA extended', true],
+    ['ETA shortened', true],
+    ['same ETA refreshed', true],
     ['falling range before ETA', true],
+    ['falling range with changed ETA', false],
     ['falling range before arrival window', false],
     ['falling range with excessive delivery lag', false],
     ['falling range with weak release', false],
@@ -2774,8 +2778,23 @@ describe('pressure-assisted stops and restarts', () => {
           : (33_000 - lag + (early ? 1 : 0)) / 1000,
         getDepartureSensorMs: () => departure,
       };
+      const refreshAt35s = new Map<string, number>([
+        ['ETA extended', 35],
+        ['ETA shortened', 32],
+        ['same ETA refreshed', 33],
+        ['falling range with changed ETA', 41],
+      ]).get(scenario);
+      const end =
+        scenario === 'ETA extended' || scenario === 'ETA shortened'
+          ? 37_000
+          : 35_000;
       const stops: number[] = [];
-      for (let t = 0; t <= 35_000; t += 100) {
+      for (let t = 0; t <= end; t += 100) {
+        if (t === 35_000 && refreshAt35s != null)
+          trial.guidanceLeg = {
+            ...trial.guidanceLeg,
+            etaSeconds: refreshAt35s,
+          };
         if (t === 34_000 && scenario === 'changed departure') departure = 1000;
         if (falling && t === 33_000) {
           primary.replaceValue([
@@ -2855,7 +2874,7 @@ describe('pressure-assisted stops and restarts', () => {
           stops.push(t);
         }
       }
-      expect(stops).toEqual(expected ? [35_000] : []);
+      expect(stops).toEqual(expected ? [end] : []);
     }
   );
 

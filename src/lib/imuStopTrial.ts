@@ -840,7 +840,7 @@ type HandlingScore = {
   pressureMs: number;
   rangeHpa: number;
   shortRangeSettled: boolean;
-  afterEta: boolean;
+  etaSeconds: number;
   rotating: boolean;
   lowFieldVariation: boolean;
   horizontalMean: number;
@@ -850,7 +850,10 @@ type HandlingScore = {
 
 // Compare complete windows. A brief dip in pressure followed by a brief
 // dip in the field must not count as sustained agreement from either one.
-function corroboratesHandlingStop(scores: HandlingScore[]) {
+function corroboratesHandlingStop(
+  scores: HandlingScore[],
+  departureMs: number
+) {
   const last = scores.at(-1);
   const previous = scores.at(-2);
   if (
@@ -877,7 +880,7 @@ function corroboratesHandlingStop(scores: HandlingScore[]) {
     if (
       last.stop >= 0.5 &&
       previous.stop >= 0.5 &&
-      scores.every((s) => s.afterEta)
+      (scores[0].pressureMs - departureMs) / 1000 >= last.etaSeconds
     )
       return true;
 
@@ -1882,8 +1885,10 @@ export class ImuStopTrial {
   ) {
     const evidence = this.handlingStop;
     if (!evidence && magneticSd <= ROTATION_FIELD_CUTOFF) return false;
+    const etaSeconds = this.guidanceLeg?.etaSeconds;
     const departureMs = eligibleDepartureSensorMs(this.guidanceLeg, t);
     if (
+      etaSeconds == null ||
       departureMs == null ||
       t - departureMs < BRAKE_MEMORY_MS ||
       t - this.liveDetector.runStartMs < BRAKE_MEMORY_MS
@@ -1923,14 +1928,19 @@ export class ImuStopTrial {
       return false;
     }
     const previous = scores.at(-1);
-    if (previous && t - previous.timeMs > MAX_SCORE_GAP_MS) scores.length = 0;
+    // A route refresh can change the ETA without changing the departure.
+    // Rebuild the two-second window against one timetable.
+    if (
+      previous &&
+      (t - previous.timeMs > MAX_SCORE_GAP_MS ||
+        previous.etaSeconds !== etaSeconds)
+    )
+      scores.length = 0;
     scores.push({
       timeMs: t,
       pressureMs: pressure.sampleSensorMs,
       rangeHpa: pressure.rangeHpa,
-      afterEta:
-        (pressure.sampleSensorMs - departureMs) / 1000 >=
-        (this.guidanceLeg?.etaSeconds ?? Number.POSITIVE_INFINITY),
+      etaSeconds,
       shortRangeSettled:
         (pressureWindow?.lastDeliveredRangeHpa(t) ??
           Number.POSITIVE_INFINITY) <= TUNNEL_STOP_RANGE_HPA,
@@ -1943,7 +1953,7 @@ export class ImuStopTrial {
     while (scores.length > 1 && t - scores[1].timeMs >= BRAKE_WINDOW_MS)
       scores.shift();
     return (
-      corroboratesHandlingStop(scores) &&
+      corroboratesHandlingStop(scores, departureMs) &&
       hasSettledHorizontalAcceleration(this.frames, t / 1000)
     );
   }

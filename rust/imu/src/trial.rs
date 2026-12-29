@@ -100,7 +100,7 @@ struct HandlingScore {
     pressure_time: f64,
     range: f64,
     short_range_settled: bool,
-    after_eta: bool,
+    eta_seconds: f64,
     rotating: bool,
     quiet: bool,
     horizontal: f64,
@@ -139,7 +139,10 @@ impl HandlingStop {
                 .iter()
                 .all(|v| v.rotating && v.horizontal < SUSTAINED && v.short_range_settled)
         {
-            if last.stop >= 0.5 && previous.stop >= 0.5 && scores.iter().all(|v| v.after_eta) {
+            if last.stop >= 0.5
+                && previous.stop >= 0.5
+                && (scores[0].pressure_time - self.departure) / 1000. >= last.eta_seconds
+            {
                 return true;
             }
             // Before ETA both models must agree throughout a decline
@@ -180,11 +183,12 @@ impl Tunnel {
         stop: f64,
     ) -> bool {
         let t = s.sample.time_ms;
-        let Some(departure) = s
-            .leg
-            .and_then(|l| l.eligible(t))
-            .filter(|d| t - d >= BRAKE_MEMORY && t - context.run_start >= BRAKE_MEMORY)
-        else {
+        let (Some(departure), Some(eta_seconds)) = (
+            s.leg
+                .and_then(|l| l.eligible(t))
+                .filter(|d| t - d >= BRAKE_MEMORY && t - context.run_start >= BRAKE_MEMORY),
+            s.leg.and_then(|l| l.eta_seconds),
+        ) else {
             self.handling = None;
             return false;
         };
@@ -214,17 +218,18 @@ impl Tunnel {
             scores.clear();
             return false;
         };
-        if scores.last().is_some_and(|v| t - v.time > SCORE_GAP) {
+        // A route refresh can change the ETA while keeping this departure.
+        if scores
+            .last()
+            .is_some_and(|v| t - v.time > SCORE_GAP || v.eta_seconds != eta_seconds)
+        {
             scores.clear();
         }
         scores.push(HandlingScore {
             time: t,
             pressure_time,
             range,
-            after_eta: s
-                .leg
-                .and_then(|l| l.eta_seconds)
-                .is_some_and(|eta| (pressure_time - departure) / 1000. >= eta),
+            eta_seconds,
             short_range_settled: pressure.delivered.is_some_and(|r| r <= SETTLED_RANGE),
             rotating: context.rotating,
             quiet: field <= FIELD_CUTOFF,
