@@ -3,6 +3,7 @@ import { atom, type createStore } from 'jotai';
 import { TransportType } from '~/@types/graphql';
 import { type ModeChange, rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import {
+  durationStats,
   interval,
   processingTimes,
   sample,
@@ -128,11 +129,24 @@ export function measureRide(store: Store) {
   let mode = engine.mode;
   let start = sample(engine.energyMeter);
   let durations: number[] = [];
+  const rustDurations: number[] = [];
+  const typescriptDurations: number[] = [];
   let queries = 0;
   let notices = 0;
   active.add(store);
   pending.get(store)?.(origin);
   trackWindow(store, runId, windowIndex);
+
+  function comparisonTimes() {
+    const rust = durationStats(rustDurations);
+    const typescript = durationStats(typescriptDurations);
+    return {
+      rustTotalMs: rust.totalMs,
+      rustP95Ms: rust.p95Ms,
+      typescriptTotalMs: typescript.totalMs,
+      typescriptP95Ms: typescript.p95Ms,
+    };
+  }
 
   function close(final: boolean, change?: ModeChange) {
     const end = sample(engine.energyMeter);
@@ -148,6 +162,7 @@ export function measureRide(store: Store) {
       final,
       ...interval(start, end),
       ...processingTimes(durations, queries, notices),
+      ...(mode === 'compare' && comparisonTimes()),
     };
     void sendRideEvent(store, 'ride_guidance', end.timestamp, summary);
     if (final) return;
@@ -165,11 +180,16 @@ export function measureRide(store: Store) {
     mode = engine.mode;
     start = end;
     durations = [];
+    rustDurations.length = typescriptDurations.length = 0;
     queries = notices = 0;
   }
 
   engine.metrics = {
     switched: (change) => close(false, change),
+    compared(rustMs, typescriptMs) {
+      rustDurations.push(rustMs);
+      typescriptDurations.push(typescriptMs);
+    },
     measured(elapsed, count) {
       durations.push(elapsed);
       if (count === null) queries++;
