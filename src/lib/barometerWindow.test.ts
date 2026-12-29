@@ -39,6 +39,21 @@ it('uses continuous, fresh readings for the short pressure range without future 
   expect(window.recentRangeHpa(4300)).toBeCloseTo(0.03);
 });
 
+it.each([
+  [[0, 1500, 3000], null],
+  [[0, 1000, 2000, 3000], 1],
+  [[0, 1000, 2000, 3001], 0],
+] as const)(
+  'counts the boundary reading but excludes values older than 3 s from the range (%j)',
+  (times, expected) => {
+    const window = new BarometerWindow();
+    for (const t of times) window.add(t, t === 0 ? 999 : 1000);
+    const latest = times[times.length - 1];
+    expect(window.recentRangeHpa(latest)).toBe(expected);
+    expect(window.lastDeliveredRangeHpa(latest)).toBe(expected);
+  }
+);
+
 it('tracks steady hardware delivery lag on interleaved streams without excusing stalls or backfilled batches', () => {
   const live = new BarometerWindow();
   // Simulate iOS CMAltimeter timestamps trailing CMDeviceMotion by 2.7 s.
