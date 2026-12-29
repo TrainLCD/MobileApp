@@ -576,6 +576,13 @@ export const DevImuArrival = () => {
         ? anchor
         : null;
     };
+    // Opening guidance after departure can miss the AT_STATION → DEPARTED
+    // transition. Listen from waiting, without assuming any prior travel.
+    // A recorded departure still has to pass movingDeparture's checks.
+    const canObserveMidLeg = () =>
+      matchesVisit() &&
+      (movingDeparture() != null ||
+        (!ride.correction && store.get(etaAnchorAtom)?.kind !== 'DEPARTED'));
     let observation: StopTrialObservation | null = null;
     const record = (
       outcome: Parameters<typeof recordImuDecision>[0]['outcome'],
@@ -1063,7 +1070,7 @@ export const DevImuArrival = () => {
       sensor: Awaited<ReturnType<typeof loadImuShadowSensor>>
     ) => {
       const midLeg = !store.get(arrivedAtom) && ride.timeMs == null;
-      if (midLeg && (!matchesVisit() || !movingDeparture())) {
+      if (midLeg && !canObserveMidLeg()) {
         return false;
       }
       // Mid-leg observations cannot reconstruct distance traveled before subscribing.
@@ -1120,21 +1127,22 @@ export const DevImuArrival = () => {
         if (midLeg && ride.timeMs == null && !store.get(arrivedAtom)) {
           // A refreshed route can reach the store before React replaces its
           // listener. Leave the first sample to the matching subscription.
-          if (!matchesVisit()) return;
+          if (!canObserveMidLeg()) return;
           const anchor = movingDeparture();
-          if (!anchor) return;
-          ride.trial?.startFromMovingFix(sample.timeMs);
-          ride.firstDeparture = observeDeparture(
-            sample.timeMs,
-            anchor.observedAtMs
-          );
-          ride.phase = 'running';
-          const speed = freshRailSpeed(store.get(locationAtom), Date.now());
-          ride.awaitingMovingSpeed =
-            !store.get(activeImuDepartureAtom) &&
-            speed != null &&
-            speed <= MAX_STOP_SPEED_MPS;
-          showDeparture();
+          if (anchor) {
+            ride.trial?.startFromMovingFix(sample.timeMs);
+            ride.firstDeparture = observeDeparture(
+              sample.timeMs,
+              anchor.observedAtMs
+            );
+            ride.phase = 'running';
+            const speed = freshRailSpeed(store.get(locationAtom), Date.now());
+            ride.awaitingMovingSpeed =
+              !store.get(activeImuDepartureAtom) &&
+              speed != null &&
+              speed <= MAX_STOP_SPEED_MPS;
+            showDeparture();
+          }
         }
         if (ride.timeMs == null) ride.pendingMovingAnchor = null;
         if (
@@ -1245,7 +1253,7 @@ export const DevImuArrival = () => {
       if (started) return;
       if (!store.get(arrivedAtom) && ride.timeMs == null) {
         ride.pendingMovingAnchor = movingDeparture();
-        if (!ride.pendingMovingAnchor) {
+        if (!canObserveMidLeg()) {
           stopNativeSensors();
           return;
         }

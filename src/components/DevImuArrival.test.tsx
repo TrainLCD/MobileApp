@@ -173,6 +173,7 @@ it.each([
   { recording: false, hasRoute: true, repeatedTarget: true },
   { recording: false, hasRoute: true, earlyFix: true },
   { recording: true, hasRoute: true, earlyFix: true },
+  { recording: false, hasRoute: true, midRide: true },
   { recording: false, hasRoute: true, anchorSpeed: 8 },
   { recording: false, hasRoute: true, anchorSpeed: 8, slowPermission: true },
   {
@@ -202,6 +203,7 @@ it.each([
     gap,
     heldStop,
     earlyFix,
+    midRide,
     anchorSpeed,
     slowPermission,
     stoppedBeforeSample,
@@ -301,6 +303,7 @@ it.each([
     if (recording)
       store.set(recordedRidePhaseAtom, { phase: 'running', timeMs: 1000 });
     const departureWallMs = Date.now();
+    if (midRide) store.set(arrivedAtom, false);
     if (anchorSpeed != null) {
       jest.spyOn(Date, 'now').mockReturnValue(departureWallMs);
       store.set(
@@ -394,6 +397,19 @@ it.each([
       ) {
         expect(mockListener).toBeUndefined();
         expect(store.get(displayArrivedAtom)).toBe(false);
+        return;
+      }
+      if (midRide) {
+        expect(mockListener).toBeDefined();
+        await send('stop', 900);
+        expect(seed).not.toHaveBeenCalled();
+        expect(store.get(activeImuDepartureAtom)).toBeNull();
+        expect(store.get(stationAtom)).toBe(stops[0]);
+        await send('running', 13000);
+        await send('stop', 50000);
+        expect(store.get(stationAtom)).toBe(stops[1]);
+        expect(store.get(stationForHeaderAtom)).toBe(stops[1]);
+        expect(store.get(displayArrivedAtom)).toBe(true);
         return;
       }
       if (recording) expect(mockListener).toBeUndefined();
