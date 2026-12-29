@@ -4,7 +4,7 @@
 [駅の確定](https://github.com/TrainLCD/MobileApp/issues/7792)と
 [案内元の切り替え](https://github.com/TrainLCD/MobileApp/issues/7793)を扱います。
 iOS と Android で共通の [Rust ライブラリ](../rust/imu/src/guidance/mod.rs)を使います。
-[GPS の前処理と IMU の走行推定](imu-rust.md)はどの設定でも Rust で実行します。
+GPS の前処理は Rust で実行します。[IMU の案内元](imu-rust.md)は駅の確定と別に指定します。
 [Android 実機での検証結果](ride-guidance-android.md)に、案内の確認範囲と実装ごとの測定値をまとめました。
 
 ## 案内元を選ぶ
@@ -91,7 +91,7 @@ iOS では[同じ識別子による通知の置き換え](https://developer.appl
 駅の確定と描画用の問い合わせには、iOS と Android で共通の
 [Nitro Modules のオブジェクト](../modules/trainlcd-imu/cpp/Guidance.hpp)を使います。
 乗車中の判定と計測用の再生では、それぞれ独立した Rust のセッションを使います。
-GPS の前処理や IMU の走行推定は従来どおり Expo Modules から呼び出します。
+GPS の前処理と、IMU の Rust 版は Expo Modules から呼び出します。
 
 測位と速度失効の再判定では、毎回の座標や時刻を文字列に変換すると短い経路でも時間がかかります。
 [端末からの状態更新](../src/lib/rideGuidance/update.ts)では、これらの数値を 64 ビット浮動小数点数のまま渡します。

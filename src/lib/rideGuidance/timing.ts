@@ -58,6 +58,11 @@ export function withReceipt<T>(
   }
 }
 
+export function motionReceipt(store: Store) {
+  const active = tracking.get(store)?.active;
+  return active?.trigger === 'imu' ? active.start : undefined;
+}
+
 export function onMotion<T>(store: Store, listener: (data: T) => void) {
   return (data: T) =>
     withReceipt(store, received(store, 'imu'), () => listener(data));

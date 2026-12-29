@@ -1,3 +1,6 @@
+import type { createStore } from 'jotai';
+import * as comparison from './imuComparisonHarness';
+import { imuMode, timeEstimator, timeTrial } from './imuMetrics';
 import {
   guidance,
   motionInput,
@@ -6,7 +9,12 @@ import {
   type RideTrial,
   segment,
 } from './imuParity';
-import { type Estimate, type Leg, MAX_GAP_SECONDS } from './imuShadow';
+import {
+  type Estimate,
+  ImuShadowEstimator,
+  type Leg,
+  MAX_GAP_SECONDS,
+} from './imuShadow';
 import type {
   StopScoreDiagnostic,
   StopTrialObservation,
@@ -14,7 +22,38 @@ import type {
 } from './imuStopTrial';
 import { openRideSession } from './rideSession';
 
-export function rideEstimator(leg: Leg, receivedAtMs?: number): RideEstimator {
+type Store = ReturnType<typeof createStore>;
+
+export function rideEstimator(
+  leg: Leg,
+  receivedAtMs?: number,
+  store?: Store
+): RideEstimator {
+  const estimator =
+    imuMode === 'rust'
+      ? rustEstimator(leg, receivedAtMs)
+      : imuMode === 'compare'
+        ? comparison.rideEstimator(leg, receivedAtMs, store)
+        : new ImuShadowEstimator(leg, receivedAtMs);
+  return timeEstimator(store, estimator);
+}
+
+export function rideTrial(
+  diagnose?: (entry: StopScoreDiagnostic) => void,
+  store?: Store
+): RideTrial {
+  if (imuMode === 'rust') return timeTrial(store, rustTrial(diagnose));
+  // Keep the reference model lazy for Rust-only rides.
+  const { ImuStopTrial } =
+    require('./imuStopTrial') as typeof import('./imuStopTrial');
+  const trial = new ImuStopTrial(diagnose);
+  return timeTrial(
+    store,
+    imuMode === 'compare' ? comparison.rideTrial(trial, store) : trial
+  );
+}
+
+function rustEstimator(leg: Leg, receivedAtMs?: number): RideEstimator {
   const send = openRideSession();
   send({ kind: 'leg', leg: segment(leg), receivedAtMs });
   return {
@@ -34,7 +73,7 @@ export function rideEstimator(leg: Leg, receivedAtMs?: number): RideEstimator {
   };
 }
 
-export function rideTrial(
+function rustTrial(
   defaultDiagnostic?: (entry: StopScoreDiagnostic) => void
 ): RideTrial {
   const send = openRideSession();
@@ -149,9 +188,12 @@ export function rideTrial(
 
 if (__DEV__ && process.env.EXPO_PUBLIC_IMU_PROFILE === '1') {
   Object.assign(globalThis, {
-    trainLCDImuProfile: (engine: 'rust' | 'typescript') =>
+    trainLCDImuProfile: (
+      engine: 'rust' | 'typescript',
+      meter?: import('./rideGuidance/measurements').EnergyMeter
+    ) =>
       (
         require('./imuProfile') as typeof import('./imuProfile')
-      ).profileLastRide(engine),
+      ).profileLastRide(engine, meter),
   });
 }

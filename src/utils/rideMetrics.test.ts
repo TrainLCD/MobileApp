@@ -526,3 +526,54 @@ test('a recording finished before boarding cannot inherit another ride', () => {
   tools.clear();
   finish();
 });
+
+test('IMU decisions retain their receipt and trial across station switches but never cross consent windows', () => {
+  const { store, engine, consent } = setup();
+  const { rideTrial } =
+    jest.requireActual<typeof import('~/lib/imuRust')>('~/lib/imuRust');
+  const { onMotion } =
+    require('~/lib/rideGuidance/timing') as typeof import('~/lib/rideGuidance/timing');
+  const finish = measureRide(store);
+  const trial = rideTrial(undefined, store);
+  const accept = onMotion(store, (i: number) => {
+    jest.advanceTimersByTime(4);
+    const x = i ? 1 : 0;
+    return trial.step({
+      timeMs: i * 100,
+      acceleration: { x, y: 0, z: 0 },
+      accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+      rotationDegPerSecond: 0,
+    });
+  });
+  for (let i = 0; i <= 11; i++) accept(i);
+  engine.switchTo('typescript');
+  accept(12);
+  finish();
+  expect(sent()[0]).toMatchObject({
+    mode: 'rust',
+    imuTrials: 12,
+    imuEstimates: 0,
+    imuDecisions: 1,
+    imuP95Ms: 0,
+    imuDecisionP95Ms: 4,
+    imuTotalMs: 0,
+  });
+  expect(sent()[1]).not.toHaveProperty('imuMode');
+  expect(sent()[2]).toMatchObject({
+    mode: 'typescript',
+    imuTrials: 1,
+    imuEstimates: 0,
+  });
+  const withdraw = measureRide(store);
+  accept(13);
+  consent(false);
+  withdraw();
+  expect(sent()).toHaveLength(3);
+  consent(true);
+  measureRide(store)();
+  expect(sent()[3]).toMatchObject({
+    imuTrials: 0,
+    imuP95Ms: null,
+    imuDecisionP95Ms: null,
+  });
+});

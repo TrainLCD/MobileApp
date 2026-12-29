@@ -1,4 +1,5 @@
 import { requireOptionalNativeModule } from 'expo';
+import { isDevApp } from '~/utils/isDevApp';
 import { imuDifference } from './imuParity';
 
 type NativeModule = {
@@ -19,13 +20,24 @@ export function nativeComparison<E extends { kind: string }, R>(
   label: 'GPS' | 'IMU',
   totals: ReturnType<typeof comparisonTotals>,
   time: (event: E) => number | undefined,
-  onStop?: () => void
+  onStop?: () => void,
+  report?: (
+    event: E,
+    result: 'match' | 'mismatch' | 'error',
+    field?: string
+  ) => void
 ): ((event: E, expected: R) => void) | null {
-  if (!__DEV__ || process.env.EXPO_PUBLIC_IMU_ENGINE === 'typescript')
+  if (
+    !(label === 'IMU' ? isDevApp : __DEV__) ||
+    process.env.EXPO_PUBLIC_IMU_ENGINE === 'typescript'
+  )
     return null;
   try {
     const module = requireOptionalNativeModule<NativeModule>('TrainLCDImu');
-    if (!module?.available) return null;
+    if (!module?.available) {
+      if (totals) totals.errors++;
+      return null;
+    }
     const session = new module.ImuSession();
     if (totals) totals.sessions++;
     let active = true;
@@ -39,6 +51,7 @@ export function nativeComparison<E extends { kind: string }, R>(
         if (field) {
           active = false;
           onStop?.();
+          report?.(event, 'mismatch', field);
           if (totals) totals.mismatches++;
           console.warn(
             `[${label}] Rust mismatch`,
@@ -46,10 +59,14 @@ export function nativeComparison<E extends { kind: string }, R>(
             field,
             time(event)
           );
-        } else if (totals) totals.matches++;
+        } else {
+          report?.(event, 'match');
+          if (totals) totals.matches++;
+        }
       } catch {
         active = false;
         onStop?.();
+        report?.(event, 'error');
         if (totals) totals.errors++;
         console.warn(`[${label}] Rust comparison failed`, operation);
       }

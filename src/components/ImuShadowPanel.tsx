@@ -382,7 +382,7 @@ export const ImuShadowPanel = () => {
     recording.legs.push({ startedAtMs: Date.now(), leg: result.leg });
     legRideKeyRef.current = rideKey;
     nextIndexRef.current = result.nextIndex;
-    estimatorRef.current = rideEstimator(result.leg, performance.now());
+    estimatorRef.current = rideEstimator(result.leg, performance.now(), store);
     lastCandidateRef.current = false;
     departureRecordedRef.current = false;
     // Keep the actual line-specific station ID even if it is absent from ETA stops.
@@ -608,7 +608,7 @@ export const ImuShadowPanel = () => {
       const trial = rideTrial((entry) => {
         recordStopScore('recording', entry);
         monitor.current?.score(entry);
-      });
+      }, store);
       setTrialOutput(null);
       setTrialMotionFresh(false);
       let latestTrialMotion = Number.NEGATIVE_INFINITY;

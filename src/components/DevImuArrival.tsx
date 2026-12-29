@@ -1079,11 +1079,11 @@ export const DevImuArrival = () => {
           ride.distanceEstimator.leg.fromId !== leg.fromId ||
           ride.distanceEstimator.leg.toId !== leg.toId)
       ) {
-        ride.distanceEstimator = rideEstimator(leg);
+        ride.distanceEstimator = rideEstimator(leg, undefined, store);
       } else if (!leg.distanceM || ride.distanceInterrupted) {
         ride.distanceEstimator = null;
       }
-      ride.trial ??= rideTrial();
+      ride.trial ??= rideTrial(undefined, store);
       ensureFieldSubscription();
       const previousSub = nativeSensor.current.motionSub;
       if (!previousSub) sensor.setUpdateInterval(100);
@@ -1159,7 +1159,7 @@ export const DevImuArrival = () => {
             !ride.awaitingHandoffSample &&
             (ride.phase !== 'running' || AppState.currentState === 'active')
           ) {
-            ride.trial = rideTrial();
+            ride.trial = rideTrial(undefined, store);
             ride.phase = 'waiting';
             ride.comparisonStop = undefined;
             record('gap-reset', sample.timeMs);

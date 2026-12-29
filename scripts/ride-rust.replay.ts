@@ -9,7 +9,10 @@ import { mockEncodeUpdate } from './ride-guidance.transport';
 jest.unmock('~/lib/imuRust');
 jest.unmock('~/lib/gpsRust');
 jest.unmock('~/lib/rideGuidance/session');
-jest.mock('expo', () => ({ requireNativeModule: jest.fn() }));
+jest.mock('expo', () => ({
+  requireNativeModule: jest.fn(),
+  requireOptionalNativeModule: jest.fn(),
+}));
 jest.mock('react-native-nitro-modules', () => ({
   NitroModules: { createHybridObject: jest.fn() },
 }));
@@ -65,8 +68,11 @@ const fix = (
 });
 const runtime = globalThis as typeof globalThis & { __DEV__: boolean };
 const previous = runtime.__DEV__;
+const previousEngine = process.env.EXPO_PUBLIC_IMU_ENGINE;
 afterEach(() => {
   runtime.__DEV__ = previous;
+  if (previousEngine === undefined) delete process.env.EXPO_PUBLIC_IMU_ENGINE;
+  else process.env.EXPO_PUBLIC_IMU_ENGINE = previousEngine;
   operations.length = 0;
   jest.restoreAllMocks();
   jest.clearAllMocks();
@@ -76,6 +82,7 @@ test.each([true, false])(
   'mobile ride engine uses Rust with __DEV__=%s',
   (dev) => {
     runtime.__DEV__ = dev;
+    process.env.EXPO_PUBLIC_IMU_ENGINE = 'rust';
     jest.isolateModules(() => {
       const { ImuShadowEstimator } =
         require('~/lib/imuShadow') as typeof import('~/lib/imuShadow');
@@ -178,8 +185,73 @@ test.each([true, false])(
   }
 );
 
+test.each([true, false])(
+  'default IMU publisher is TypeScript and comparison is development-only (__DEV__=%s)',
+  (dev) => {
+    runtime.__DEV__ = dev;
+    delete process.env.EXPO_PUBLIC_IMU_ENGINE;
+    jest.isolateModules(() => {
+      const expo = require('expo') as typeof import('expo');
+      jest
+        .mocked(expo.requireOptionalNativeModule)
+        .mockReturnValue({ available: true, ImuSession: CliSession });
+      const { createStore } = require('jotai') as typeof import('jotai');
+      const { rideTrial, rideEstimator } =
+        require('~/lib/imuRust') as typeof import('~/lib/imuRust');
+      const { startImuWindow } =
+        require('~/lib/imuMetrics') as typeof import('~/lib/imuMetrics');
+      const { ImuStopTrial } =
+        require('~/lib/imuStopTrial') as typeof import('~/lib/imuStopTrial');
+      const { ImuShadowEstimator } =
+        require('~/lib/imuShadow') as typeof import('~/lib/imuShadow');
+      const classify = jest.spyOn(ImuStopTrial.prototype, 'step');
+      const estimate = jest.spyOn(ImuShadowEstimator.prototype, 'step');
+      const store = createStore();
+      const finish = startImuWindow(store);
+      const trial = rideTrial(undefined, store);
+      const estimator = rideEstimator(
+        {
+          fromId: 1,
+          toId: 2,
+          distanceM: 300,
+          etaSeconds: 40,
+          missingPairs: [],
+        },
+        undefined,
+        store
+      );
+      const sample = {
+        timeMs: 100,
+        acceleration: { x: 0, y: 0, z: 0 },
+        accelerationIncludingGravity: { x: 0, y: 0, z: 9.81 },
+        rotationDegPerSecond: 0,
+      };
+      expect(trial.step(sample)).toBeNull();
+      // Three departure detectors also integrate acceleration inside the trial.
+      expect(estimate).toHaveBeenCalledTimes(3);
+      estimate.mockClear();
+      expect(estimator.step(sample)).toEqual(estimator.snapshot());
+      expect(classify).toHaveBeenCalledTimes(1);
+      expect(estimate).toHaveBeenCalledTimes(1);
+      expect(operations).toEqual(
+        dev ? ['resetTrial', 'leg', 'motion', 'estimate'] : []
+      );
+      expect(finish()).toMatchObject({
+        imuMode: dev ? 'compare' : 'typescript',
+        imuTrials: 1,
+        imuEstimates: 1,
+        imuDecisions: 0,
+        imuMatches: dev ? 2 : 0,
+        imuMismatches: 0,
+        imuBridgeErrors: 0,
+        imuDecisionP95Ms: null,
+      });
+    });
+  }
+);
+
 it('keeps Metro transforms separate for each ride publisher and the optional profiler', () => {
-  const cacheVersion = (mode?: string, profile?: string) =>
+  const cacheVersion = (mode?: string, profile?: string, imu?: string) =>
     execFileSync(
       process.execPath,
       ['-e', "process.stdout.write(require('./metro.config.js').cacheVersion)"],
@@ -189,6 +261,7 @@ it('keeps Metro transforms separate for each ride publisher and the optional pro
           ...process.env,
           EXPO_PUBLIC_RIDE_GUIDANCE: mode,
           EXPO_PUBLIC_RIDE_PROFILE: profile,
+          EXPO_PUBLIC_IMU_ENGINE: imu,
         },
       }
     );
@@ -197,8 +270,9 @@ it('keeps Metro transforms separate for each ride publisher and the optional pro
     cacheVersion('compare'),
     cacheVersion('rust'),
     cacheVersion('rust', '1'),
+    cacheVersion('rust', '1', 'rust'),
   ];
-  expect(new Set(versions).size).toBe(4);
+  expect(new Set(versions).size).toBe(5);
   expect(cacheVersion('rust')).toBe(versions[2]);
 });
 
