@@ -6,7 +6,7 @@ import type { observeMotion } from '~/utils/motionObservation';
 import { liveCommand, liveTargets } from './imuHandoff';
 import { imuComparisonResult, trackNativeImu } from './imuMetrics';
 import { guidance, type RideEstimator, type RideTrial } from './imuParity';
-import type { Estimate } from './imuShadow';
+import { type Estimate, getMotionSampleTimeMs } from './imuShadow';
 import type { readMotionSample } from './imuShadowSensor';
 import type {
   StopScoreDiagnostic,
@@ -174,6 +174,8 @@ export function startNativeRide(
       });
     configure();
     let distanceCutoff: number | null = null;
+    const belongsToDistance = (timeMs: number | null) =>
+      distanceCutoff == null || (timeMs != null && timeMs > distanceCutoff);
     const configureDistance = (target: NativeSession) =>
       liveCommand(target, {
         op: 'configure',
@@ -287,39 +289,45 @@ export function startNativeRide(
           receipt = undefined;
         }
       }
+      let result: TrialUpdate | null;
+      let traveled: { timeMs: number; estimate: Estimate } | null = null;
       if (packet.failed) {
-        // Only the rejected packet crosses the bridge on failure. A completed
-        // trial is already in the journal, so retry only its distance step.
+        // The completed trial belongs to the visit, but a failed distance
+        // sample belongs only to the estimator that received it.
         partial = packet.trial != null;
         fail();
-        withReceipt(store, receipt, () => {
-          if (packet.field) {
-            const field = JSON.parse(packet.field);
-            trial.addField(field.timeMs, field.magnitude);
-          }
-          if (packet.retry)
-            options.retry(
-              JSON.parse(packet.retry),
-              partial ? JSON.parse(packet.trial) : undefined
-            );
-        });
-        return;
+        if (packet.field) {
+          const field = JSON.parse(packet.field);
+          withReceipt(store, receipt, () =>
+            trial.addField(field.timeMs, field.magnitude)
+          );
+          return;
+        }
+        if (!packet.retry) return;
+        const data: Parameters<typeof readMotionSample>[0] = JSON.parse(
+          packet.retry
+        );
+        result = partial ? JSON.parse(packet.trial) : null;
+        if (
+          !partial ||
+          belongsToDistance(getMotionSampleTimeMs(data.acceleration?.timestamp))
+        ) {
+          withReceipt(store, receipt, () =>
+            options.retry(data, partial ? result : undefined)
+          );
+          return;
+        }
+        // Deliver a queued phase change below without feeding the new estimator.
+      } else {
+        try {
+          result = JSON.parse(packet.trial);
+          traveled = JSON.parse(packet.distance);
+        } catch {
+          fail();
+          return;
+        }
+        if (traveled && !belongsToDistance(traveled.timeMs)) traveled = null;
       }
-      let result: TrialUpdate | null;
-      let traveled: { timeMs: number; estimate: Estimate } | null;
-      try {
-        result = JSON.parse(packet.trial);
-        traveled = JSON.parse(packet.distance);
-      } catch {
-        fail();
-        return;
-      }
-      if (
-        traveled &&
-        distanceCutoff != null &&
-        traveled.timeMs <= distanceCutoff
-      )
-        traveled = null;
       const sensorMs = result?.timeMs ?? traveled?.timeMs;
       if (
         sensorMs == null ||
