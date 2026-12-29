@@ -29,29 +29,29 @@ const transitions = {
 const newOutcomes = new Set<string>(['WAITING', 'RUNNING', 'GAP_RESET']);
 
 const holdReasons = {
-  // THQ accepts a closed enum. Preserve the held outcome and sensor evidence.
-  'ambiguous-stop': null,
+  'ambiguous-stop': 'AMBIGUOUS_STOP',
   moving: 'MOVING',
   'auto-mode': 'AUTO_MODE',
   'route-changed': 'ROUTE_CHANGED',
   'manual-correction': 'MANUAL_CORRECTION',
   'fresh-location': 'FRESH_LOCATION',
-} satisfies Record<ImuArrivalHoldReason, string | null>;
+} satisfies Record<ImuArrivalHoldReason, string>;
 
-// async-graphql reports unknown input fields before invoking the mutation.
-const rejectsDiagnosticFields = (result: {
-  data?: unknown;
-  errors: { message?: unknown; path?: unknown }[];
-}) =>
+// Only retry a smaller input if async-graphql rejected it before execution.
+const rejectsInput = (
+  result: {
+    data?: unknown;
+    errors: { message?: unknown; path?: unknown }[];
+  },
+  matches: (message: string) => boolean
+) =>
   result.data == null &&
   result.errors.every(
     (error) =>
       error != null &&
       error.path == null &&
       typeof error.message === 'string' &&
-      /^Invalid value for argument "input", unknown field "(holdReason|fixSpeedMps|evidence)" of type "ImuArrivalDecisionInput"$/.test(
-        error.message
-      )
+      matches(error.message)
   );
 
 const measurement = (value: number | null) =>
@@ -165,19 +165,13 @@ export const scheduleImuDecision = (
       ...legacyInput
     } = input;
     let includeDiagnostics = true;
-    let includeBarometer = true;
-    const { barometer: _barometer, ...priorEvidence } = input.evidence;
-    const priorInput = { ...input, evidence: priorEvidence };
+    let diagnosticInput = input;
     const requestBody = () =>
       JSON.stringify({
         query:
           'mutation SendImuArrivalDecision($input: ImuArrivalDecisionInput!) { sendImuArrivalDecision(input: $input) { eventId } }',
         variables: {
-          input: includeDiagnostics
-            ? includeBarometer
-              ? input
-              : priorInput
-            : legacyInput,
+          input: includeDiagnostics ? diagnosticInput : legacyInput,
         },
       });
     for (let attempt = 0; attempt < 2 && enabled(); attempt++) {
@@ -201,26 +195,42 @@ export const scheduleImuDecision = (
           if (Array.isArray(result?.errors) && result.errors.length) {
             if (
               includeDiagnostics &&
-              includeBarometer &&
-              input.evidence.barometer &&
-              result.data == null &&
-              result.errors.every(
-                (error: { path?: unknown; message?: unknown } | null) =>
-                  error &&
-                  error.path == null &&
-                  typeof error.message === 'string' &&
-                  error.message ===
-                    'Invalid value for argument "input.evidence", unknown field "barometer" of type "ImuDecisionEvidenceInput"'
+              diagnosticInput.holdReason === 'AMBIGUOUS_STOP' &&
+              rejectsInput(
+                result,
+                (message) =>
+                  message ===
+                  'Invalid value for argument "input.holdReason", enumeration type "ImuArrivalHoldReason" does not contain the value "AMBIGUOUS_STOP"'
               )
             ) {
-              includeBarometer = false;
+              diagnosticInput = { ...diagnosticInput, holdReason: null };
+              attempt--;
+              continue;
+            }
+            if (
+              includeDiagnostics &&
+              diagnosticInput.evidence.barometer &&
+              rejectsInput(
+                result,
+                (message) =>
+                  message ===
+                  'Invalid value for argument "input.evidence", unknown field "barometer" of type "ImuDecisionEvidenceInput"'
+              )
+            ) {
+              const { barometer: _barometer, ...evidence } =
+                diagnosticInput.evidence;
+              diagnosticInput = { ...diagnosticInput, evidence };
               attempt--;
               continue;
             }
             if (
               includeDiagnostics &&
               !newOutcomes.has(outcome) &&
-              rejectsDiagnosticFields(result)
+              rejectsInput(result, (message) =>
+                /^Invalid value for argument "input", unknown field "(holdReason|fixSpeedMps|evidence)" of type "ImuArrivalDecisionInput"$/.test(
+                  message
+                )
+              )
             ) {
               includeDiagnostics = false;
               // This request never executed. Keep the normal delivery retry budget.
