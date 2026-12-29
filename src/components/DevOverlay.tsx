@@ -2,7 +2,7 @@ import * as Application from 'expo-application';
 import { LinearGradient } from 'expo-linear-gradient';
 import type * as Location from 'expo-location';
 import getDistance from 'geolib/es/getDistance';
-import { useAtomValue } from 'jotai';
+import { useAtomValue, useStore } from 'jotai';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
@@ -29,6 +29,7 @@ import { useNearestStation } from '~/hooks/useNearestStation';
 import { useTelemetryEnabled } from '~/hooks/useTelemetryEnabled';
 import { useThreshold } from '~/hooks/useThreshold';
 import { getMaxPermitAccuracy, isEtaAssistEnabled } from '~/lib/remoteConfig';
+import { buildGuidanceMode, rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import {
@@ -40,6 +41,7 @@ import {
   smoothingDecisionAtom,
 } from '~/store/atoms/location';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
+import { rideGuidancePreferenceAtom } from '~/store/atoms/rideGuidance';
 import {
   approachingAtom,
   arrivedAtom,
@@ -72,6 +74,27 @@ import { ImuShadowPanel } from './ImuShadowPanel';
 import Typography from './Typography';
 
 const EXPAND_DURATION = 280;
+
+const guidanceLabels = {
+  typescript: 'TypeScript',
+  rust: 'Rust',
+  compare: 'Compare',
+};
+
+// Sample the selection and the live engine together, even if a switch
+// happened between ticks while the settings screen was open.
+const readDiagnostics = (store: ReturnType<typeof useStore>) => {
+  const preference = store.get(rideGuidancePreferenceAtom);
+  const configured = preference === 'default' ? buildGuidanceMode : preference;
+  const active = store.get(rideGuidanceAtom).mode;
+  return {
+    nowTick: Date.now(),
+    guidanceLabel:
+      configured === active
+        ? guidanceLabels[active]
+        : `${guidanceLabels[configured]} → ${guidanceLabels[active]}`,
+  };
+};
 
 // 1Hzで現在の測位精度をサンプリングして履歴に積む。
 // 位置情報イベントの到着有無に依存せず確実にチャートを描き換えることで、
@@ -424,11 +447,14 @@ const DevOverlay: React.FC<Props> = ({ unrotated = false }) => {
     (Platform.OS === 'ios' || Platform.OS === 'android');
   // 診断JSONに含めるETAフェーズの評価時刻。レンダー中に Date.now() を直接呼ぶと純粋性違反に
   // なる(React Compilerの自動メモ化で更新されなくなる)ため、1秒間隔でstateへ取り込む。
-  const [nowTick, setNowTick] = useState(() => Date.now());
+  const store = useStore();
+  const [{ nowTick, guidanceLabel }, setDiagnostics] = useState(() =>
+    readDiagnostics(store)
+  );
   useEffect(() => {
-    const id = setInterval(() => setNowTick(Date.now()), 1000);
+    const id = setInterval(() => setDiagnostics(readDiagnostics(store)), 1000);
     return () => clearInterval(id);
-  }, []);
+  }, [store]);
   // DevOverlayは診断用途のため、速度・精度ともにEMAスムージングやMAX_PERMIT_ACCURACY
   // フィルタを通らない生の測位値（rawLocationAtom）から取得する。
   // 継続測位（watch/background両経路）はhandleTrackingLocation経由でフィルタ前に
@@ -1075,6 +1101,8 @@ const DevOverlay: React.FC<Props> = ({ unrotated = false }) => {
 
       {showImuShadow && <ImuShadowPanel />}
       <Typography style={[styles.footerText, footerTextStyle]}>
+        GUIDANCE / {guidanceLabel}
+        {'\n'}
         LIVE SENSOR TRACE / INTERNAL BUILD
       </Typography>
     </View>

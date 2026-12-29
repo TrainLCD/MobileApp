@@ -127,6 +127,101 @@ test('same-time switches, route changes and empty windows retain separate counte
   expect(JSON.stringify(sent())).not.toContain('latitude');
 });
 
+test('times matched queries and decisions separately from validation and comparison', () => {
+  const { store, engine } = setup();
+  engine.switchTo('compare');
+  const finish = measureRide(store);
+  // Outer start, native return, reference start/end, outer end.
+  const ticks = [0, 1, 3, 7, 10, 10, 13, 14, 16, 19];
+  const clock = jest
+    .spyOn(performance, 'now')
+    .mockImplementation(() => ticks.shift() ?? 19);
+  const reference = jest.fn(() => -1);
+  mockSend.mockReturnValueOnce(-1);
+  engine.query(
+    { op: 'nearestStop', point: { latitude: 1, longitude: 2 }, stops: [] },
+    reference
+  );
+  mockSend.mockImplementationOnce(({ previous, ...input }) =>
+    decide(previous, input)
+  );
+  engine.send({ op: 'restart' });
+  expect(reference).toHaveBeenCalledTimes(1);
+  expect(mockSend).toHaveBeenCalledTimes(2);
+  clock.mockRestore();
+  store.set(selectedDirectionAtom, 'OUTBOUND');
+  engine.switchTo('rust');
+  finish();
+  expect(sent()).toMatchObject([
+    {
+      mode: 'compare',
+      events: 2,
+      queries: 1,
+      totalMs: 19,
+      p95Ms: 10,
+      rustTotalMs: 4,
+      rustP95Ms: 3,
+      typescriptTotalMs: 6,
+      typescriptP95Ms: 4,
+    },
+    {
+      mode: 'compare',
+      events: 0,
+      queries: 0,
+      rustTotalMs: 0,
+      rustP95Ms: null,
+      typescriptTotalMs: 0,
+      typescriptP95Ms: null,
+    },
+    { kind: 'switch', reason: 'manual' },
+    { mode: 'rust', final: true },
+  ]);
+  for (const row of sent().slice(2)) {
+    expect(row).not.toHaveProperty('rustTotalMs');
+    expect(row).not.toHaveProperty('typescriptTotalMs');
+  }
+});
+
+test.each(['bridge_error', 'mismatch'])(
+  'excludes the failed pair on compare %s',
+  (reason) => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const { store, engine, query } = setup();
+    engine.switchTo('compare');
+    const finish = measureRide(store);
+    mockSend.mockImplementationOnce(() => {
+      jest.advanceTimersByTime(3);
+      return -1;
+    });
+    query();
+    mockSend.mockImplementationOnce(() => {
+      jest.advanceTimersByTime(20);
+      if (reason === 'bridge_error') throw new Error('private');
+      return -1;
+    });
+    const point = { latitude: 1, longitude: 2 };
+    engine.query({ op: 'nearestStop', point, stops: [point] }, () => {
+      jest.advanceTimersByTime(9);
+      return 0;
+    });
+    finish();
+    expect(sent()).toMatchObject([
+      {
+        mode: 'compare',
+        events: 1,
+        rustTotalMs: 3,
+        rustP95Ms: 3,
+        typescriptTotalMs: 0,
+        typescriptP95Ms: 0,
+      },
+      { kind: 'switch', reason },
+      { mode: 'typescript', events: 1, queries: 1, final: true },
+    ]);
+    expect(sent()[2]).not.toHaveProperty('rustTotalMs');
+    expect(sent()[2]).not.toHaveProperty('typescriptTotalMs');
+  }
+);
+
 test.each(['bridge_error', 'mismatch'])(
   'counts the input once after %s',
   (reason) => {
@@ -258,6 +353,10 @@ test('keeps the recording origin across route changes, pairs replays and forgets
   tools.profile('rust');
   tools.profile('typescript');
   const pair = sent().slice(-2);
+  for (const row of pair) {
+    expect(row).not.toHaveProperty('rustTotalMs');
+    expect(row).not.toHaveProperty('typescriptTotalMs');
+  }
   expect(pair).toMatchObject(
     ['rust', 'typescript'].map((mode) => ({
       mode,

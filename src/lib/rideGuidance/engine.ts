@@ -1,6 +1,7 @@
 import type { LocationObject } from 'expo-location';
 import { atom } from 'jotai';
 import type { Station } from '~/@types/graphql';
+import { initialRideGuidancePreferenceAtom } from '~/store/atoms/rideGuidance';
 import { memoizeWeak } from '~/utils/memoizeLastCalls';
 import { imuDifference } from '../imuParity';
 import type { EnergyMeter } from './measurements';
@@ -70,7 +71,7 @@ export type Mode = 'typescript' | 'compare' | 'rust';
 // The iOS archive cache treats an empty setting as unset. Keep the
 // TypeScript fallback for unrecognized non-empty values.
 const configured = configuredMode || 'rust';
-const initialMode: Mode =
+export const buildGuidanceMode: Mode =
   configured === 'rust' || configured === 'compare' ? configured : 'typescript';
 
 export type ModeChange = {
@@ -185,7 +186,7 @@ type QueuedNotice = {
 export class RideGuidance {
   private native?: ReturnType<typeof openGuidanceSession>;
   private history = emptyHistory();
-  private selected: Mode = initialMode;
+  private selected: Mode;
   private matches = 0;
   private failures = 0;
   private generation = 0;
@@ -194,9 +195,14 @@ export class RideGuidance {
   energyMeter?: EnergyMeter;
   metrics?: {
     switched(change: ModeChange): void;
+    compared(rustMs: number, typescriptMs: number): void;
     measured(elapsed: number, notices: number | null): void;
   };
   observer?: (frame: Frame, previous: History) => void;
+
+  constructor(mode: Mode = buildGuidanceMode) {
+    this.selected = mode;
+  }
 
   get mode() {
     return this.selected;
@@ -341,7 +347,7 @@ export class RideGuidance {
     reference: () => Answers[Q['op']]
   ): Answers[Q['op']] {
     const start = this.metrics && performance.now();
-    const answer = this.read(input, reference);
+    const answer = this.read(input, reference, start);
     if (start !== undefined)
       this.metrics?.measured(performance.now() - start, null);
     this.observer?.(
@@ -353,25 +359,46 @@ export class RideGuidance {
 
   private read<Q extends Query>(
     input: Q,
-    reference: () => Answers[Q['op']]
+    reference: () => Answers[Q['op']],
+    start: number | undefined
   ): Answers[Q['op']] {
     if (this.selected === 'typescript') return reference();
     let answer: Answers[Q['op']];
+    let rustMs: number | undefined;
     try {
       answer = this.session()<Answers[Q['op']]>({
         kind: 'rideQuery',
         query: input,
       });
+      if (start !== undefined && this.selected === 'compare')
+        rustMs = performance.now() - start;
       if (!validAnswer(input, answer)) throw new Error('Invalid query result');
     } catch {
       this.rollback(input.op);
       return reference();
     }
     if (this.selected === 'rust') return answer;
+    return this.compare(input.op, answer, reference, rustMs);
+  }
+
+  // Stop both clocks before comparing. A mismatch closes the old window
+  // immediately, so only matched pairs may contribute to its timings.
+  private compare<T>(
+    op: NonNullable<ModeChange['op']>,
+    actual: T,
+    reference: () => T,
+    rustMs: number | undefined
+  ): T {
+    const start = rustMs === undefined ? undefined : performance.now();
     const expected = reference();
-    const diff = guidanceDifference(expected, answer);
-    if (diff) this.rollback(input.op, diff);
-    else this.matches++;
+    const end = start === undefined ? undefined : performance.now();
+    const diff = guidanceDifference(expected, actual);
+    if (diff) this.rollback(op, diff);
+    else {
+      this.matches++;
+      if (rustMs !== undefined && start !== undefined && end !== undefined)
+        this.metrics?.compared(rustMs, end - start);
+    }
     return expected;
   }
 
@@ -419,6 +446,7 @@ export class RideGuidance {
     if (this.selected === 'typescript') result = decide(previous, input);
     else {
       let rust: Decision | undefined;
+      let rustMs: number | undefined;
       try {
         const output = this.session()<Decision>({
           kind: 'guidance',
@@ -427,6 +455,8 @@ export class RideGuidance {
           epoch,
           previous,
         });
+        if (start !== undefined && this.selected === 'compare')
+          rustMs = performance.now() - start;
         if (
           !output?.state?.notified ||
           !Number.isSafeInteger(output.state.epoch) ||
@@ -442,15 +472,15 @@ export class RideGuidance {
         // process this one event from the last published checkpoint.
         this.rollback(action.op);
       }
-      if (rust && this.selected === 'rust') result = rust;
-      else {
-        result = decide(previous, input);
-        if (rust) {
-          const diff = guidanceDifference(result, rust);
-          if (diff) this.rollback(action.op, diff);
-          else this.matches++;
-        }
-      }
+      if (!rust) result = decide(previous, input);
+      else if (this.selected === 'rust') result = rust;
+      else
+        result = this.compare(
+          action.op,
+          rust,
+          () => decide(previous, input),
+          rustMs
+        );
     }
     if (start !== undefined)
       this.metrics?.measured(performance.now() - start, result.notices.length);
@@ -462,5 +492,9 @@ export class RideGuidance {
   }
 }
 
-// Derived without dependencies so different Jotai stores never share a ride.
-export const rideGuidanceAtom = atom(() => new RideGuidance());
+export const rideGuidanceAtom = atom((get) => {
+  const preference = get(initialRideGuidancePreferenceAtom);
+  return new RideGuidance(
+    preference === 'default' ? buildGuidanceMode : preference
+  );
+});
