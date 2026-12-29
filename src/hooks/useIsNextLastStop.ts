@@ -1,5 +1,4 @@
 import { useAtomValue } from 'jotai';
-import { useMemo } from 'react';
 import type { Station } from '~/@types/graphql';
 import { selectedBoundAtom } from '../store/atoms/station';
 import { useLoopLine } from './useLoopLine';
@@ -9,15 +8,16 @@ export const useIsNextLastStop = (displayedNextStation?: Station): boolean => {
   const selectedBound = useAtomValue(selectedBoundAtom);
   const routeNextStation = useNextStation();
   const nextStation = displayedNextStation ?? routeNextStation;
-  const { isLoopLine } = useLoopLine();
+  const { isLoopLine, isOedoLine } = useLoopLine();
 
-  const isNextLastStop = useMemo(() => {
-    if (isLoopLine) {
-      return false;
-    }
+  if (isLoopLine || !nextStation || !selectedBound) return false;
 
-    return nextStation?.groupId === selectedBound?.groupId;
-  }, [isLoopLine, nextStation?.groupId, selectedBound?.groupId]);
+  // 大江戸線では途中駅と終点の都庁前が同じ駅グループに属する。
+  if (isOedoLine) {
+    return nextStation.id != null && nextStation.id === selectedBound.id;
+  }
 
-  return isNextLastStop;
+  return (
+    nextStation.groupId != null && nextStation.groupId === selectedBound.groupId
+  );
 };

@@ -72,7 +72,6 @@ export const useUpdateLiveActivities = (): void => {
   // collapse 時のフォールバック用に記録基準の次駅も保持する(下の nextStation で使用)
   const recordNextStation = useNextStation();
   const { directionalStops } = useBounds(stations);
-  const isNextLastStop = useIsNextLastStop();
   const getStationNumberIndex = useStationNumberIndexFunc();
   // iOSロック画面ウィジェットのナンバリングサークル表示用
   const [currentNumbering] = useNumbering();
@@ -155,6 +154,8 @@ export const useUpdateLiveActivities = (): void => {
       ),
     [displayNextStation, recordNextStation, stoppedStation]
   );
+
+  const isNextLastStop = useIsNextLastStop(nextStation) && !!nextStation;
 
   const nextStationName = useMemo(
     () => (isJapanese ? nextStation?.name : nextStation?.nameRoman) ?? '',
