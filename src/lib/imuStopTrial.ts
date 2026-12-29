@@ -1586,7 +1586,6 @@ class MidLeg {
     }
     const afterHandling =
       this.handling && !shaking && rest != null && rest >= 0.7 && veto == null;
-    this.handling = shaking;
     if (p < 0.5 || shaking || magneticActive) this.vote = null;
     else this.vote ??= t;
 
@@ -1639,6 +1638,10 @@ class MidLeg {
         this.smoothPeak.last - this.smoothPeak.since >= 1000);
     const continuing = continuingAcceleration(frames, now);
     const hold = shaking || smooth || continuing;
+    // The first clear score can precede the two-second confirmation.
+    this.handling =
+      shaking ||
+      (afterHandling && !hold && !sustained && p >= STOP_PROBABILITY);
     const scored = this.acceleratingPeak != null && p >= 0.5;
     this.prior =
       !shaking &&

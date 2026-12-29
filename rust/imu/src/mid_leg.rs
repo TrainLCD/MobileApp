@@ -188,7 +188,6 @@ impl MidLeg {
             self.handling = false;
         }
         let after_handling = self.handling && !shaking && s.rest >= Some(0.7) && s.veto.is_none();
-        self.handling = shaking;
         if p < 0.5 || shaking || s.magnetic_active {
             self.vote = None;
         } else {
@@ -245,6 +244,10 @@ impl MidLeg {
                 .is_some_and(|(first, last)| last - first >= 1000.);
         let continuing = continuing_acceleration(s.frames, now);
         let hold = shaking || smooth || continuing;
+        // The first clear score can precede the two-second confirmation.
+        // Retain the streak only while both scores still favor rest.
+        self.handling =
+            shaking || (after_handling && !hold && !s.sustained && p >= STOP_PROBABILITY);
         let scored = self.accelerating_peak.is_some() && p >= 0.5;
         // The braking interval can leave the rolling window while the
         // primary score is accumulating. Retain it only for this streak.

@@ -283,6 +283,57 @@ test.each([
   }
 );
 
+test.each(['agreed', 'weak rest', 'broken streak', 'still shaking'] as const)(
+  'waits for two seconds of stop evidence across phone handling (%s)',
+  (scenario) => {
+    const primary = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/stop-forest.json'
+      ),
+      'trees',
+      [[[0.1]]]
+    );
+    const auxiliary = jest.replaceProperty(
+      jest.requireActual('../../assets/imu/brake-release-forest.json'),
+      'trees',
+      [[[scenario === 'weak rest' ? 0.69 : 0.9]]]
+    );
+    try {
+      const trial = new ImuStopTrial();
+      let departure: number | null = null;
+      trial.guidanceLeg = {
+        distanceM: null,
+        etaSeconds: 90,
+        getDepartureSensorMs: () => departure,
+        getMidLegStartMs: () => 0,
+      };
+      const stops = [];
+      for (let i = 0; i <= 310; i++) {
+        // The first clear score at 30.5 s has only 1.5 s of support.
+        // The next score must still agree before the stop can be confirmed.
+        const shaking = i >= 268 && (i <= 289 || scenario === 'still shaking');
+        const motion = sample(i);
+        const x = shaking ? 4 * (-1) ** i : i <= 20 ? -0.8 : 0.2 * (-1) ** i;
+        motion.acceleration.x = motion.accelerationIncludingGravity.x = x;
+        motion.rotationDegPerSecond = shaking ? 60 : 3;
+        if (i >= 290)
+          primary.replaceValue([
+            [[scenario === 'broken streak' && i === 305 ? 0.4 : 0.8]],
+          ]);
+        const obs = trial.step(motion, true);
+        if (obs?.guardedRestart === 'running')
+          departure ??= obs.accelerationStartMs ?? motion.timeMs;
+        if (obs?.midLegStopConfirmed) stops.push(motion.timeMs);
+      }
+      expect(departure).not.toBeNull();
+      expect(stops).toEqual(scenario === 'agreed' ? [31000] : []);
+    } finally {
+      auxiliary.restore();
+      primary.restore();
+    }
+  }
+);
+
 test.each([
   'release',
   'short score',
