@@ -2,6 +2,8 @@ import { requireNativeModule } from 'expo';
 import type { createStore } from 'jotai';
 import { AppState, Platform } from 'react-native';
 import { ridePressureAssistAtom } from '~/store/atoms/imuShadow';
+import type { ImuEtaDeparture } from '~/store/atoms/station';
+import { monotonicNow } from '~/utils/monotonicNow';
 import type { observeMotion } from '~/utils/motionObservation';
 import { liveCommand, liveTargets } from './imuHandoff';
 import { imuComparisonResult, trackNativeImu } from './imuMetrics';
@@ -77,6 +79,7 @@ function readTrial(raw: string): TrialUpdate | null {
 }
 
 export type NativeUpdate = {
+  confirmedAt?: ImuEtaDeparture;
   timeMs: number;
   decision: StopTrialObservation | null;
   estimate?: Estimate;
@@ -86,6 +89,7 @@ export type NativeUpdate = {
 
 type Options = {
   owner: object;
+  originObservedAt?: number;
   store: Store;
   trial: RideTrial;
   distance: RideEstimator | null;
@@ -125,8 +129,23 @@ const rawTrials = new WeakSet<RideTrial>();
 // transfer an undelivered departure with a trial reused at the next station.
 const pendingDepartures = new WeakMap<
   object,
-  { trial: RideTrial; update: TrialUpdate; last: number }
+  {
+    trial: RideTrial;
+    update: TrialUpdate;
+    last: number;
+    originObservedAt?: number;
+    confirmedAt: ImuEtaDeparture;
+  }
 >();
+
+export function pendingDepartureMatchesVisit(
+  owner: object,
+  originObservedAt?: number
+) {
+  const visit = pendingDepartures.get(owner)?.originObservedAt;
+  // The first GPS fix can confirm a previously unobserved origin.
+  return visit == null || visit === originObservedAt;
+}
 
 export function discardPendingDeparture(owner: object) {
   const pending = pendingDepartures.get(owner);
@@ -150,7 +169,8 @@ export function startNativeRide(
   function deliver(
     result: TrialUpdate | null,
     traveled: { timeMs: number; estimate: Estimate } | null,
-    receipt: ReturnType<typeof received>
+    receipt: ReturnType<typeof received>,
+    confirmedAt?: ImuEtaDeparture
   ) {
     const sensorMs = result?.timeMs ?? traveled?.timeMs;
     if (sensorMs == null || !isFresh(sensorMs)) return false;
@@ -197,6 +217,7 @@ export function startNativeRide(
     options.previousMs = sensorMs;
     withReceipt(store, receipt, () =>
       options.accept({
+        confirmedAt,
         timeMs: sensorMs,
         decision,
         estimate: traveled?.estimate,
@@ -211,9 +232,14 @@ export function startNativeRide(
   // TypeScript while inactive. Apply the edge before advancing either clock.
   const pending = pendingDepartures.get(options.owner);
   if (pending && options.current()) {
+    const sameVisit = pendingDepartureMatchesVisit(
+      options.owner,
+      options.originObservedAt
+    );
     pendingDepartures.delete(options.owner);
     if (pending.trial === trial) {
-      deliver(pending.update, null, undefined);
+      if (sameVisit)
+        deliver(pending.update, null, undefined, pending.confirmedAt);
       if (isFresh(pending.last)) options.clock(pending.last);
       options.previousMs = Math.max(options.previousMs ?? 0, pending.last);
     }
@@ -601,7 +627,18 @@ export function startNativeRide(
           (decision.assistedPhase ?? decision.guardedRestart) === 'running'
         ) {
           if (!options.current()) {
-            pendingDepartures.set(options.owner, { trial, update, last });
+            // Reconstruct confirmation on both clocks before the inactive interval.
+            const elapsed = last - update.timeMs;
+            pendingDepartures.set(options.owner, {
+              trial,
+              update,
+              last,
+              originObservedAt: options.originObservedAt,
+              confirmedAt: {
+                observedAtMs: Date.now() - elapsed,
+                clockMs: monotonicNow() - elapsed,
+              },
+            });
             return;
           }
           deliver(update, null, undefined);

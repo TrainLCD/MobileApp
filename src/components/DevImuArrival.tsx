@@ -43,6 +43,7 @@ import type {
 import {
   discardPendingDeparture,
   type NativeUpdate,
+  pendingDepartureMatchesVisit,
   type RideSubscription,
   startNativeRide,
 } from '~/lib/nativeRideMotion';
@@ -117,9 +118,10 @@ import { FxRideBarometer } from './FxRideBarometer';
 const observeDeparture = (
   sensorMs: number,
   gpsTimeMs?: number,
-  departureStartMs?: number
+  departureStartMs?: number,
+  confirmedAt?: NativeUpdate['confirmedAt']
 ) => {
-  const now = Date.now();
+  const now = confirmedAt?.observedAtMs ?? Date.now();
   const leadMs = gpsTimeMs == null ? 0 : Math.max(0, now - gpsTimeMs);
   return {
     // Count the measured acceleration or running-vibration interval on the
@@ -127,7 +129,7 @@ const observeDeparture = (
     sensorMs:
       gpsTimeMs == null ? (departureStartMs ?? sensorMs) : sensorMs - leadMs,
     observedAtMs: now - leadMs,
-    clockMs: monotonicNow() - leadMs,
+    clockMs: (confirmedAt?.clockMs ?? monotonicNow()) - leadMs,
   };
 };
 
@@ -446,6 +448,7 @@ export const DevImuArrival = () => {
       saved.direction === direction;
     const canKeepRide =
       sameRide &&
+      pendingDepartureMatchesVisit(saved, originObservedAt) &&
       !(
         saved.firstDeparture &&
         originObservedAt != null &&
@@ -824,7 +827,11 @@ export const DevImuArrival = () => {
       if (applyArrival(timeMs, { comparison }))
         acceptStop(timeMs, comparison.sensorMs);
     };
-    const applyPhase = (phase: StopTrialPhase | null, timeMs: number) => {
+    const applyPhase = (
+      phase: StopTrialPhase | null,
+      timeMs: number,
+      confirmedAt?: NativeUpdate['confirmedAt']
+    ) => {
       if (session.current !== ride) return;
       // A settings change is not a train restart. Discard a held assisted
       // arrival before normal motion can retry it after the fix expires.
@@ -901,7 +908,8 @@ export const DevImuArrival = () => {
             firstDeparture: observeDeparture(
               timeMs,
               undefined,
-              observation?.accelerationStartMs ?? observation?.vibrationStartMs
+              observation?.accelerationStartMs ?? observation?.vibrationStartMs,
+              confirmedAt
             ),
             heldAtTarget: false,
             telemetryStop: {},
@@ -941,7 +949,8 @@ export const DevImuArrival = () => {
           ride.firstDeparture = observeDeparture(
             timeMs,
             anchor?.observedAtMs,
-            observation?.accelerationStartMs ?? observation?.vibrationStartMs
+            observation?.accelerationStartMs ?? observation?.vibrationStartMs,
+            confirmedAt
           );
         }
         ride.correction = store.get(manualStationCorrectionAtom);
@@ -1283,7 +1292,8 @@ export const DevImuArrival = () => {
         if (decision)
           applyPhase(
             decision.assistedPhase ?? decision.guardedRestart,
-            decision.timeMs
+            decision.timeMs,
+            native?.confirmedAt
           );
         if (session.current === ride && ride.distanceEstimator) {
           const estimate = sample
@@ -1324,6 +1334,7 @@ export const DevImuArrival = () => {
       const stream = startNativeRide(
         {
           owner: ride,
+          originObservedAt,
           monitor: nativeSensor.current.monitor,
           store,
           trial: ride.trial,

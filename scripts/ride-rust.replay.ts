@@ -1209,6 +1209,8 @@ test.each([
   'queuedDepartureInactive',
   'queuedDepartureInactiveSwitch',
   'queuedDepartureInactiveVisit',
+  'queuedDepartureInactiveRevisit',
+  'queuedDepartureInactiveFirstFix',
   'queuedDepartureInactiveDelivered',
   'corruptPair',
   'corruptPartial',
@@ -1296,6 +1298,8 @@ test.each([
     let active = true;
     const options = {
       owner: {},
+      originObservedAt:
+        failure === 'queuedDepartureInactiveFirstFix' ? undefined : 1000,
       resume: recover ? resume : undefined,
       retry,
       store,
@@ -1377,7 +1381,12 @@ test.each([
         if (failure.startsWith('queuedDepartureInactive')) {
           const delivered = failure === 'queuedDepartureInactiveDelivered';
           const changed = failure === 'queuedDepartureInactiveVisit';
+          const revisit = failure === 'queuedDepartureInactiveRevisit';
           const switched = failure === 'queuedDepartureInactiveSwitch';
+          const wall = jest.spyOn(Date, 'now').mockReturnValue(30100);
+          const timer = jest
+            .spyOn(require('~/utils/monotonicNow'), 'monotonicNow')
+            .mockReturnValue(15100);
           if (delivered) emit(packet);
           active = false;
           stream?.remove();
@@ -1391,21 +1400,26 @@ test.each([
             trial.syncStopped(last);
           }
           if (switched) engine.switchTo('typescript');
+          wall.mockReturnValue(80000);
+          timer.mockReturnValue(55000);
           active = true;
           const resumed = jest.fn();
           const next = startNativeRide({
             ...options,
             owner: changed ? {} : options.owner,
+            originObservedAt: revisit ? 75000 : 1000,
             previousMs: delivered || changed ? last : 4900,
             accept: resumed,
           });
           expect(!!next).toBe(!switched);
-          if (changed || delivered) {
+          if (changed || delivered || revisit) {
+            if (revisit) expect(clock).toHaveBeenCalledWith(last);
             expect(resumed).not.toHaveBeenCalled();
           } else {
             expect(resumed).toHaveBeenCalledWith(
               expect.objectContaining({
                 timeMs: 5000,
+                confirmedAt: { observedAtMs: 30000, clockMs: 15000 },
                 decision: expect.objectContaining(departure),
               })
             );
@@ -1428,7 +1442,9 @@ test.each([
             next.remove();
           }
           emit(packet);
-          expect(resumed).toHaveBeenCalledTimes(changed || delivered ? 0 : 1);
+          expect(resumed).toHaveBeenCalledTimes(
+            changed || delivered || revisit ? 0 : 1
+          );
           finish();
           return;
         }
