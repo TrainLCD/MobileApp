@@ -2,6 +2,7 @@ import * as Location from 'expo-location';
 import { useAtomValue } from 'jotai';
 import { useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
+import { reportLocationSampleTime } from '~/store/atoms/locationSampleTime';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import {
   getTrackedLocationAgeMs,
@@ -82,6 +83,7 @@ const watchSingleLocation = (
             LOCATION_HEARTBEAT_STALE_THRESHOLD ||
           !isNewTrackingLocation(location.timestamp)
         ) {
+          reportLocationSampleTime(location.timestamp);
           return;
         }
         stop();

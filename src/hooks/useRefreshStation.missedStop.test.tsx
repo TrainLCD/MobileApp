@@ -35,12 +35,26 @@ import { themePreferenceAtom } from '~/store/atoms/theme';
 import tuningState from '~/store/atoms/tuning';
 import { setI18nConfig } from '~/translation';
 import { getTimetableService } from '~/utils/isPass';
+import { updateLiveUpdate } from '~/utils/native/android/liveUpdateModule';
+import { updateLiveActivity } from '~/utils/native/ios/liveActivityModule';
 import { createStation, createStationNumber } from '~/utils/test/factories';
 import { useDisplayNextStation } from './useDisplayNextStation';
 import { useEtaAnchor } from './useEtaAnchor';
 import { useRefreshStation } from './useRefreshStation';
 import { useStoppingState } from './useStoppingState';
 import { useTransitionHeaderState } from './useTransitionHeaderState';
+import { useUpdateLiveActivities } from './useUpdateLiveActivities';
+
+jest.mock('~/utils/native/ios/liveActivityModule', () => ({
+  startLiveActivity: jest.fn(),
+  updateLiveActivity: jest.fn(),
+  stopLiveActivity: jest.fn(),
+}));
+jest.mock('~/utils/native/android/liveUpdateModule', () => ({
+  startLiveUpdate: jest.fn(),
+  updateLiveUpdate: jest.fn(),
+  stopLiveUpdate: jest.fn(),
+}));
 
 jest.mock('~/hooks', () => ({
   ...jest.requireActual('./useHeaderCommonData'),
@@ -332,6 +346,39 @@ it.each([APP_THEME.LED, APP_THEME.LOW_POWER])(
     expect(screen.queryByText('Next')).toBeNull();
   }
 );
+
+it('停車駅を保留中はライブ表示にも発車時の次駅を渡し、復帰後は現在駅を更新する', () => {
+  const { store, receive, nerima, result } = setup();
+  renderHook(useUpdateLiveActivities, {
+    wrapper: ({ children }) => <Provider store={store}>{children}</Provider>,
+  });
+  const departure = store.get(activeImuDepartureAtom);
+  if (!departure) throw new Error('Missing departure');
+  act(() => {
+    store.set(applyImuArrivalWithReasonAtom, departure, 222);
+  });
+  expect(result.current).toBeUndefined();
+  for (const update of [updateLiveActivity, updateLiveUpdate]) {
+    expect(update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        approaching: false,
+        stopped: false,
+        nextStationNumber: 'T36',
+        nextStationName: expect.stringMatching(/^(駅|Station)36$/),
+        lineSymbol: 'T',
+      })
+    );
+  }
+  receive(Number(nerima.latitude), 12, Date.now() + 1000);
+  expect(updateLiveActivity).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      stopped: true,
+      stationNumber: 'T35',
+      nextStationNumber: 'T34',
+      isNextLastStop: true,
+    })
+  );
+});
 
 it('駅名を保留し、停車前の後着測位を無視して新しい測位で復帰する', () => {
   const { store, result, receive, nerima, kasugacho } = setup();

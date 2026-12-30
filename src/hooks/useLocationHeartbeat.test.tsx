@@ -2,6 +2,8 @@ import { act, renderHook } from '@testing-library/react-native';
 import * as Location from 'expo-location';
 import { StrictMode } from 'react';
 import { AppState } from 'react-native';
+import { store } from '~/store';
+import { locationSampleTimeAtom } from '~/store/atoms/locationSampleTime';
 import {
   LOCATION_ACCURACY,
   LOCATION_HEARTBEAT_MAX_PENDING,
@@ -209,9 +211,11 @@ describe('useLocationHeartbeat', () => {
       if (kind === 'duplicate') {
         (isNewTrackingLocation as jest.Mock).mockReturnValue(false);
       }
+      const timestamp = kind === 'stale' ? NOW - 65_000 : Date.now();
       await act(async () => {
-        watch.emit(makeLocation(kind === 'stale' ? NOW - 65_000 : Date.now()));
+        watch.emit(makeLocation(timestamp));
       });
+      expect(store.get(locationSampleTimeAtom)).toBe(timestamp);
       expect(watch.remove).not.toHaveBeenCalled();
       expect(mockHandleTrackingLocation).not.toHaveBeenCalled();
       expect(getLocationHeartbeatStats().succeeded).toBe(0);

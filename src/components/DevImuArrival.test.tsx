@@ -18,7 +18,9 @@ import {
   type StopTrialObservation,
   type StopTrialPhase,
 } from '~/lib/imuStopTrial';
+import * as nativeRideMotion from '~/lib/nativeRideMotion';
 import * as trackDistances from '~/lib/trackDistances';
+import * as appStore from '~/store';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import {
   holdingImuArrivalAtom,
@@ -34,6 +36,7 @@ import {
 import {
   backgroundLocationTrackingAtom,
   locationAtom,
+  resetLocationState,
 } from '~/store/atoms/location';
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
 import { stationForHeaderAtom } from '~/store/atoms/navigation';
@@ -55,6 +58,12 @@ import stationState, {
   stationsAtom,
 } from '~/store/atoms/station';
 import tuningState from '~/store/atoms/tuning';
+import { handleLocationTaskBatch } from '~/utils/handleLocationTaskBatch';
+import {
+  handleTrackingLocation,
+  resetTrackingLocationDedup,
+  setOneShotLocation,
+} from '~/utils/handleTrackingLocation';
 import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
 import * as imuTelemetry from '~/utils/imuDecisionTelemetry';
 import * as appVariant from '~/utils/isDevApp';
@@ -136,6 +145,56 @@ beforeEach(() => {
     .mockImplementation((event, listener) =>
       DeviceEventEmitter.addListener(event, listener)
     );
+});
+
+it('can start after a rejected mid-leg sensor recovery before the first sample', async () => {
+  const store = createStore();
+  const stops = [1, 2].map((id) =>
+    createStation(id, {
+      line: { lineType: LineType.Subway, transportType: TransportType.Rail },
+    })
+  );
+  mockNextByOrigin = new Map([[1, stops[1]]]);
+  mockHasRoute = false;
+  const previous = AppState.currentState;
+  AppState.currentState = 'active';
+  store.set(imuShadowEnabledAtom, true);
+  store.set(stationsAtom, stops);
+  store.set(stationAtom, stops[0]);
+  store.set(selectedBoundAtom, stops[1]);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  store.set(arrivedAtom, false);
+  const remove = jest.fn();
+  const start = jest
+    .spyOn(nativeRideMotion, 'startNativeRide')
+    .mockReturnValue({ remove });
+  const view = render(
+    <Provider store={store}>
+      <EnabledImuArrival />
+    </Provider>
+  );
+  try {
+    await act(async () => {});
+    expect(start).toHaveBeenCalledTimes(1);
+    const { resume } = start.mock.calls[0][0];
+    act(() => {
+      store.set(etaAnchorAtom, {
+        stationId: 1,
+        kind: 'DEPARTED',
+        observedAtMs: Date.now(),
+      });
+      resume?.();
+    });
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      store.set(etaAnchorAtom, null);
+    });
+    expect(start).toHaveBeenCalledTimes(2);
+  } finally {
+    AppState.currentState = previous;
+    view.unmount();
+  }
 });
 
 it.each([false, true])(
@@ -1397,6 +1456,209 @@ describe('Canary ETA for a single rail leg', () => {
         route,
       };
     };
+
+    it.each([
+      'forward',
+      'reverse',
+      'first hold',
+      'wrong restart',
+      'tied restart',
+      'outside radius',
+      'arrival boundary',
+      'no restart fix',
+      'short dwell',
+      'short run',
+      'early',
+      'before stop',
+      'stale',
+      'moving',
+      'old target',
+      'two platforms',
+      'pass',
+      'gap',
+      'correction',
+      'no new fix',
+    ])('checks a new position after an unlocated dwell (%s)', (condition) => {
+      const { store, stepBy, fix, route, a, c, d, e, f } = begin(
+        condition === 'reverse',
+        (stations) => {
+          if (condition === 'two platforms')
+            stations[5].latitude = stations[4].latitude;
+          if (condition === 'pass')
+            stations[4].stopCondition = StopCondition.Not;
+        }
+      );
+      // The first hold is still unresolved. The next stop has no location
+      // during the dwell. The first fix on the run spans several stations.
+      if (condition !== 'first hold') {
+        stepBy(condition === 'arrival boundary' ? 245 : 230, 'stop');
+        stepBy(30, 'running');
+        stepBy(100, 'stop');
+      } else stepBy(360, 'stop');
+      const dwell = condition === 'short dwell' ? 15 : 30;
+      stepBy(dwell, 'running');
+      stepBy(20);
+      if (condition !== 'no restart fix') {
+        const restart =
+          condition === 'wrong restart'
+            ? c
+            : condition === 'tied restart'
+              ? { ...d, latitude: 35.025 }
+              : { ...d, longitude: 139.006 };
+        fix(4000, restart);
+      }
+      // Motion alone briefly reports a stop. The live detector keeps running.
+      stepBy(30, 'running', 'stop');
+      stepBy(10, 'running', 'running');
+      expect(store.get(stationAtom)).toBe(a);
+      if (condition === 'gap')
+        act(() => store.set(recordedRidePhaseAtom, null));
+      if (condition === 'correction')
+        act(() =>
+          store.set(manualStationCorrectionAtom, {
+            station: a,
+            stations: route,
+            location: store.get(locationAtom),
+          })
+        );
+      const run =
+        condition === 'short run' ? 80 : condition === 'early' ? 85 : 100;
+      stepBy(run - 60);
+      if (condition === 'before stop') fix(1500, e);
+      stepBy(0, 'stop');
+      expect(store.get(stationAtom)).toBe(a);
+      stepBy(12);
+      if (condition !== 'before stop' && condition !== 'no new fix')
+        fix(
+          condition === 'old target' ? 3600 : 1500,
+          condition === 'outside radius' ? { ...e, latitude: 35.043 } : e,
+          condition === 'moving' ? 8 : undefined,
+          condition === 'stale' ? -10001 : 0
+        );
+      stepBy(0.5, 'stop');
+      const accepted = condition === 'forward' || condition === 'reverse';
+      expect(store.get(stationAtom)).toBe(accepted ? e : a);
+      if (accepted) {
+        expect(store.get(stationForHeaderAtom)).toBe(e);
+        expect(store.get(currentStationVisitAtom)?.station).toBe(e);
+        expect(store.get(lastImuArrivalAtom)?.etaRoute?.targetIndex).toBe(4);
+        stepBy(17.5, 'running');
+        expect(store.get(imuEtaTargetAtom)).toBe(f);
+      }
+    });
+
+    it.each([
+      { taken: 389_000, delivered: 389_000, recover: false },
+      { taken: 389_000, delivered: 391_000, recover: false },
+      { taken: 389_000, delivered: 491_000, recover: false },
+      { taken: 360_000, delivered: 391_000, recover: false },
+      { taken: 390_000, delivered: 391_000, recover: false },
+      { taken: 359_999, delivered: 391_000, recover: true },
+    ])(
+      'checks the dwell by fix time ($taken ms), even when delivered at $delivered ms',
+      ({ taken, delivered, recover }) => {
+        const { store, stepBy, fix, a, c, d, e } = begin();
+        stepBy(230, 'stop');
+        stepBy(30, 'running');
+        stepBy(100, 'stop');
+        // The second stop spans 360–390 s. The fix points to C, not D.
+        const deliver = () => fix(500, c, 0, taken - delivered);
+        stepBy(29);
+        if (delivered === 389_000) deliver();
+        stepBy(1, 'running');
+        stepBy(1);
+        if (delivered === 391_000) deliver();
+        stepBy(19);
+        fix(1200, d);
+        stepBy(80, 'stop');
+        stepBy(1);
+        if (delivered === 491_000) deliver();
+        fix(1500, e);
+        stepBy(0.5, 'stop');
+        expect(store.get(stationAtom)).toBe(recover ? e : a);
+      }
+    );
+
+    it.each([
+      'watch',
+      'batch',
+      'one-shot',
+      'accuracy',
+      'before dwell',
+      'boundary before stop',
+      'boundary after stop',
+      'boundary redelivery',
+      'just before stop',
+    ])(
+      'checks discarded GPS timestamps without replacing the newer location (%s)',
+      (source) => {
+        const { store, stepBy, a, c, d, e } = begin();
+        jest.replaceProperty(appStore, 'store', store);
+        resetLocationState();
+        resetTrackingLocationDedup();
+        const startMs = Date.now();
+        const sample = (seconds: number, station: Station, accuracy: number) =>
+          ({
+            timestamp: startMs + seconds * 1000,
+            coords: {
+              latitude: station.latitude,
+              longitude: station.longitude,
+              accuracy,
+              speed: 0,
+            },
+          }) as LocationObject;
+        stepBy(230, 'stop');
+        stepBy(30, 'running');
+        stepBy(100);
+        const boundary = sample(360, c, 50_000);
+        const reject = (fix: LocationObject) =>
+          act(() => {
+            expect(handleTrackingLocation(fix)).toBe('rejectedByAccuracy');
+          });
+        if (
+          source === 'boundary before stop' ||
+          source === 'boundary redelivery'
+        )
+          reject(boundary);
+        if (source === 'just before stop') reject(sample(359.999, c, 50_000));
+        stepBy(0, 'stop');
+        if (source === 'boundary after stop') reject(boundary);
+        stepBy(1);
+        if (source === 'boundary redelivery')
+          act(() => {
+            expect(handleTrackingLocation(boundary)).toBe(
+              'rejectedAsDuplicate'
+            );
+          });
+        stepBy(28);
+        if (source === 'accuracy') reject(sample(389, c, 50_000));
+        stepBy(1, 'running');
+        stepBy(20);
+        const restart = sample(410, d, 1200);
+        act(() => {
+          expect(handleTrackingLocation(restart)).toBe('accepted');
+        });
+        const accepted = store.get(locationAtom);
+        expect(accepted?.timestamp).toBe(restart.timestamp);
+        stepBy(80, 'stop');
+        stepBy(1);
+        const late = sample(source === 'before dwell' ? 359 : 389, c, 500);
+        act(() => {
+          if (source === 'batch') handleLocationTaskBatch([late, restart]);
+          else if (source === 'one-shot') setOneShotLocation(late);
+          else if (source === 'watch' || source === 'before dwell')
+            expect(handleTrackingLocation(late)).toBe('rejectedAsDuplicate');
+        });
+        expect(store.get(locationAtom)).toBe(accepted);
+        act(() => {
+          expect(handleTrackingLocation(sample(491, e, 1500))).toBe('accepted');
+        });
+        stepBy(0.5, 'stop');
+        const recover =
+          source === 'before dwell' || source === 'just before stop';
+        expect(store.get(stationAtom)).toBe(recover ? e : a);
+      }
+    );
 
     const pressureOnly = {
       pressureReleaseConfirmed: true,

@@ -265,7 +265,7 @@ function rustTrial(): RideTrial {
         pressure: pressure(window, sensorMs),
       });
       // Complete all bridge reads before publishing diagnostics. If status
-      // fails the TS retry must be the only source of callbacks.
+      // fails only the successful retry may publish callbacks.
       const changed = decision && phase !== decision.guardedRestart;
       const score = decision && (changed || decision.stopProbability != null);
       const aboveThresholdMs =
