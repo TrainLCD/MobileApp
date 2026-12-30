@@ -120,6 +120,7 @@ const renderWithSmallParens = (text: string, color: string) => {
 };
 
 type Props = {
+  children?: React.ReactNode;
   visible: boolean;
   onClose: () => void;
   onCloseAnimationEnd?: () => void;
@@ -139,6 +140,7 @@ type Props = {
 };
 
 export const SelectBoundSettingListModal: React.FC<Props> = ({
+  children,
   visible,
   onClose,
   onCloseAnimationEnd,
@@ -385,6 +387,7 @@ export const SelectBoundSettingListModal: React.FC<Props> = ({
               </TouchableOpacity>
             )}
           </View>
+          {children && <View style={styles.heading}>{children}</View>}
         </ScrollView>
       )}
       <View

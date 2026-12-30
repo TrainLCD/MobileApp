@@ -2,6 +2,7 @@ import CoreMotion
 import Darwin
 import ExpoSensors
 import Foundation
+import os
 import ExpoModulesCore
 
 import TrainLCDImuCore
@@ -28,6 +29,28 @@ public final class TrainLCDImuModule: Module {
   private let lock = NSLock()
   private var active: String?
   private var handler: UUID?
+  private let energyLock = NSLock()
+  private let energyLog = OSSignposter(subsystem: "me.tinykitten.trainlcd", category: .pointsOfInterest)
+  private var energyInterval: (StaticString, OSSignpostIntervalState)?
+
+  // Mark exactly the live windows in Instruments. Power Impact is relative,
+  // so it cannot populate the mWh or mAh fields.
+  private func markEnergyWindow(_ nextMode: String) {
+    energyLock.lock()
+    defer { energyLock.unlock() }
+    if let (name, state) = energyInterval {
+      energyLog.endInterval(name, state)
+      energyInterval = nil
+    }
+    let name: StaticString
+    switch nextMode {
+    case "rust": name = "Ride Rust"
+    case "typescript": name = "Ride TypeScript"
+    case "compare": name = "Ride Compare"
+    default: return
+    }
+    energyInterval = (name, energyLog.beginInterval(name, id: energyLog.makeSignpostID()))
+  }
 
   private func stop(_ id: String? = nil) {
     lock.lock()
@@ -128,7 +151,11 @@ public final class TrainLCDImuModule: Module {
       if self.active == id { self.handler = nil }
     }
     Function("stopRide") { (id: String) in self.stop(id) }
-    OnDestroy { self.stop() }
+    Function("rideEnergy") { (nextMode: String) in self.markEnergyWindow(nextMode) }
+    OnDestroy {
+      self.stop()
+      self.markEnergyWindow("cancel")
+    }
     // Synchronous Expo functions execute on the calling JS thread.
     Function("cpuTimes") { () -> [Double] in
       func millis(_ clock: clockid_t) -> Double {

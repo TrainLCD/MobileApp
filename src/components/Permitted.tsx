@@ -21,6 +21,7 @@ import {
 } from '~/providers/RunningSettingsContext';
 import { resolvedAppColorsAtom } from '~/store/atoms/colorScheme';
 import reportModalVisibleAtom from '~/store/atoms/reportModal';
+import { supportsRideGuidanceSelection } from '~/store/atoms/rideGuidance';
 import tuningState from '~/store/atoms/tuning';
 import { getActionSheetColorOptions } from '~/utils/actionSheetColors';
 import { showDialog } from '~/utils/dialogPresentation';
@@ -67,6 +68,7 @@ import { selectedBoundAtom } from '../store/atoms/station';
 import { themePreferenceAtom } from '../store/atoms/theme';
 import { isJapanese, translate } from '../translation';
 import NewReportModal from './NewReportModal';
+import { RideGuidanceSettings } from './RideGuidanceSettings';
 import { SelectBoundSettingListModal } from './SelectBoundSettingListModal';
 import { ThemeListModal } from './ThemeListModal';
 import { TrainTypeListModal } from './TrainTypeListModal';
@@ -746,7 +748,11 @@ const PermittedLayout: React.FC<Props> = ({ children }: Props) => {
         onThemePress={handleThemePress}
         stations={selectableStations}
         onStationSelect={selectedBound ? selectStation : undefined}
-      />
+      >
+        {selectedBound && supportsRideGuidanceSelection() && (
+          <RideGuidanceSettings />
+        )}
+      </SelectBoundSettingListModal>
       <TrainTypeListModal
         visible={isTrainTypeModalVisible}
         line={trainTypeModalLine}

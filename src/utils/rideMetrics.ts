@@ -7,6 +7,7 @@ import {
   durationStats,
   interval,
   processingTimes,
+  rideEnergy,
   sample,
 } from '~/lib/rideGuidance/measurements';
 import type { ReplayReport } from '~/lib/rideGuidance/profile';
@@ -128,7 +129,7 @@ export function measureRide(store: Store) {
   let windowIndex = 1;
   let origin = context(store);
   let mode = engine.mode;
-  let start = sample(engine.energyMeter);
+  let start = sample(engine.energyMeter, mode);
   let finishImu = startImuWindow(store);
   let durations: number[] = [];
   const rustDurations: number[] = [];
@@ -151,7 +152,7 @@ export function measureRide(store: Store) {
   }
 
   function close(final: boolean, change?: ModeChange) {
-    const end = sample(engine.energyMeter);
+    const end = sample(engine.energyMeter, final ? 'end' : engine.mode);
     const imu = finishImu();
     if (!final) finishImu = startImuWindow(store);
     const summary = {
@@ -236,6 +237,9 @@ export function measureRide(store: Store) {
     active.delete(store);
     stopTiming(store);
     if (store.get(telemetryEnabledAtom)) close(true);
-    else finishImu();
+    else {
+      rideEnergy('cancel');
+      finishImu();
+    }
   };
 }

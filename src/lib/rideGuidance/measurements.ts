@@ -1,4 +1,5 @@
 import { requireNativeModule } from 'expo';
+import type { Mode } from './engine';
 
 // An instrumented build may supply a cumulative meter. A battery percentage
 // is not a counter and cannot stand in for an app measurement.
@@ -41,13 +42,59 @@ function cpuTimes() {
   }
 }
 
-export function sample(meter?: EnergyMeter) {
+// Live windows only. Android reports remaining nWh or µAh, iOS marks
+// the interval in Instruments. Neither supplies an app-level counter.
+type BatterySample = {
+  remaining: number;
+  unit: EnergyReading['unit'];
+  generation: number;
+};
+
+export function rideEnergy(next: Mode | 'end' | 'cancel') {
+  try {
+    return (
+      requireNativeModule<{
+        rideEnergy?(next: string): BatterySample | null;
+      }>('TrainLCDImu').rideEnergy?.(next) ?? null
+    );
+  } catch {
+    return null;
+  }
+}
+
+function discharge(
+  a: BatterySample | null,
+  b: BatterySample | null
+): EnergyReading | null {
+  if (
+    !a ||
+    !b ||
+    a.unit !== b.unit ||
+    !['mWh', 'mAh'].includes(a.unit) ||
+    !Number.isSafeInteger(a.generation) ||
+    a.generation !== b.generation ||
+    !Number.isSafeInteger(a.remaining) ||
+    !Number.isSafeInteger(b.remaining) ||
+    b.remaining <= 0 ||
+    a.remaining < b.remaining
+  )
+    return null;
+  return {
+    value: (a.remaining - b.remaining) / (a.unit === 'mWh' ? 1_000_000 : 1_000),
+    unit: a.unit,
+    scope: 'device',
+    method: 'estimated',
+  };
+}
+
+export function sample(meter?: EnergyMeter, next?: Mode | 'end') {
   return {
     timestamp: Date.now(),
     clock: performance.now(),
     cpu: cpuTimes(),
     meter,
     energy: readCounter(meter),
+    battery: next ? rideEnergy(next) : null,
   };
 }
 
@@ -67,7 +114,7 @@ export function interval(
 ) {
   const a = start.energy;
   const b = end.energy;
-  const energyValue =
+  const counter =
     a &&
     b &&
     start.meter === end.meter &&
@@ -76,6 +123,13 @@ export function interval(
     a.method === b.method
       ? delta(a.value, b.value)
       : null;
+  // Never replace a missing external measurement with a device estimate.
+  const energy =
+    counter != null && b
+      ? { ...b, value: counter }
+      : start.meter || end.meter
+        ? null
+        : discharge(start.battery, end.battery);
   return {
     startedAtMs: start.timestamp,
     durationMs: end.clock - start.clock,
@@ -86,10 +140,10 @@ export function interval(
       start.cpu.thread === end.cpu?.thread
         ? delta(start.cpu.js, end.cpu.js)
         : null,
-    energyValue,
-    energyUnit: energyValue == null ? null : (b?.unit ?? null),
-    energyScope: energyValue == null ? null : (b?.scope ?? null),
-    energyMethod: energyValue == null ? null : (b?.method ?? null),
+    energyValue: energy?.value ?? null,
+    energyUnit: energy?.unit ?? null,
+    energyScope: energy?.scope ?? null,
+    energyMethod: energy?.method ?? null,
   };
 }
 
