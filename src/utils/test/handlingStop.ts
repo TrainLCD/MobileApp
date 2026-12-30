@@ -1,6 +1,50 @@
 import type { DeviceMotionMeasurement } from 'expo-sensors';
 
+// At 53 s the pressure clock reads 50.3 s. Over the last two seconds
+// the 15 s range sheds the observations delivered at 38 and 39 s.
+export function gradualBrakeSample(
+  i: number,
+  wave: 'settled' | 'shrinking' | 'plateau' | 'drift',
+  forces: readonly [number, number, number] = [0.4, 0.23, 0.05],
+  fieldUntil = 390
+) {
+  const timestamp = i / 10;
+  const yaw = (Math.max(i - 510, 0) * Math.PI) / 30;
+  // Accelerate, coast, then brake. Only the phone turns during release.
+  let force = 0;
+  if (i >= 10 && i < 35) force = -0.8;
+  if (i > 350) force = 0.48;
+  if (i > 430) force = forces[0];
+  if (i > 470) force = forces[1];
+  if (i > 510) force = forces[2];
+  force += 0.05 * Math.sin(i * 1.1);
+  const x = force * Math.cos(yaw);
+  const y = -force * Math.sin(yaw);
+  const z = 0.05 * Math.sin(i * 2.4);
+  const motion = {
+    acceleration: { x, y, z, timestamp },
+    accelerationIncludingGravity: { x, y, z: z + 9.81, timestamp },
+    rotationRate: { alpha: i > 510 ? 60 : 0, beta: 0, gamma: 0, timestamp },
+    rotation: { alpha: yaw, beta: 0, gamma: 0, timestamp },
+  } as DeviceMotionMeasurement;
+  const field = 50 + (i % 2) * (i <= fieldUntil ? 60 : 10);
+  let hpa = 1020;
+  if (i < 380) hpa += 1.5;
+  else if (i < 500) {
+    if (wave === 'settled') hpa += 0.2;
+    else if (i === 380) hpa += 0.6;
+    else if (i === 390 && wave !== 'plateau') hpa += 0.48;
+    else hpa += 0.35;
+  } else if (i >= 540 && wave !== 'settled')
+    hpa += wave === 'drift' ? 0.15 : 0.08;
+  const pressure =
+    i >= 30 && i % 10 === 0 ? { timeMs: i * 100 - 2700, hpa } : null;
+  return { motion, field, pressure };
+}
+
 export const handlingStopCases = [
+  ['gradual release', true],
+  ['gradual release with pressure drift', false],
   ['stale gravity', false],
   ['missing rotation', false],
   ['missing acceleration', false],
@@ -12,14 +56,27 @@ export const handlingStopCases = [
   ['complete', true],
 ] as const;
 
-// The field settles before the pressure window clears at 33 s. Only the
-// handling path can confirm a stop by 35 s, before the five-second timer.
 export function feedHandlingStop(
   scenario: (typeof handlingStopCases)[number][0],
   motion: (data: DeviceMotionMeasurement) => void,
   field: (timeMs: number, magnitude: number) => void,
   pressure: (timeMs: number, hpa: number) => void
 ) {
+  if (
+    scenario === 'gradual release' ||
+    scenario === 'gradual release with pressure drift'
+  ) {
+    const wave = scenario === 'gradual release' ? 'shrinking' : 'drift';
+    for (let i = 0; i <= 550; i++) {
+      const row = gradualBrakeSample(i, wave);
+      field(i * 100, row.field);
+      if (row.pressure) pressure(row.pressure.timeMs, row.pressure.hpa);
+      motion(row.motion);
+    }
+    return;
+  }
+  // The field settles before the pressure window clears at 33 s. Only the
+  // handling path can confirm a stop by 35 s, before the five-second timer.
   const primary = jest.replaceProperty(
     jest.requireActual<typeof import('../../../assets/imu/stop-forest.json')>(
       '../../../assets/imu/stop-forest.json'

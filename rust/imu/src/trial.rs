@@ -138,7 +138,7 @@ struct HandlingScore {
     time: f64,
     pressure_time: f64,
     range: f64,
-    short_range_settled: bool,
+    short_range: f64,
     eta_seconds: f64,
     rotating: bool,
     quiet: bool,
@@ -154,7 +154,18 @@ struct HandlingStop {
 }
 
 impl HandlingStop {
-    fn corroborated(&self) -> bool {
+    // If a wave still occupies the 15 s window, each new reading must
+    // remove more of that range than the entire recent variation.
+    fn receding_wave(&self) -> bool {
+        self.scores[0].short_range <= SETTLED_RANGE
+            && self.scores.iter().all(|v| v.short_range < DEPARTURE_WAVE)
+            && self.scores.windows(2).all(|w| {
+                w[0].pressure_time == w[1].pressure_time
+                    || w[1].range + w[1].short_range < w[0].range
+            })
+    }
+
+    fn corroborated(&self, complete_frames: Option<&[Frame]>) -> bool {
         let scores = &self.scores;
         let n = scores.len();
         if n < 2 {
@@ -162,12 +173,13 @@ impl HandlingStop {
         }
         let last = &scores[n - 1];
         let previous = &scores[n - 2];
+        let mean_rest = scores.iter().map(|v| v.rest).sum::<f64>() / n as f64;
         if !last.rotating
             || !previous.rotating
             || last.time - scores[0].time < BRAKE_WINDOW
             || last.pressure_time <= scores[0].pressure_time
             || last.horizontal >= SUSTAINED
-            || scores.iter().map(|v| v.rest).sum::<f64>() / (n as f64) < 0.5
+            || mean_rest < 0.5
         {
             return false;
         }
@@ -176,17 +188,17 @@ impl HandlingStop {
         if last.pressure_time - scores[0].pressure_time >= BRAKE_WINDOW
             && scores
                 .iter()
-                .all(|v| v.rotating && v.horizontal < SUSTAINED && v.short_range_settled)
+                .all(|v| v.rotating && v.horizontal < SUSTAINED)
         {
-            if last.stop >= 0.5
-                && previous.stop >= 0.5
-                && (scores[0].pressure_time - self.departure) / 1000. >= last.eta_seconds
-            {
+            let after_eta = (scores[0].pressure_time - self.departure) / 1000. >= last.eta_seconds;
+            let short_settled = scores.iter().all(|v| v.short_range <= SETTLED_RANGE);
+            if short_settled && after_eta && last.stop >= 0.5 && previous.stop >= 0.5 {
                 return true;
             }
             // Before ETA both models must agree throughout a decline
             // across the departure threshold.
-            if scores[0].range >= DEPARTURE_WAVE
+            if short_settled
+                && scores[0].range >= DEPARTURE_WAVE
                 && last.range < DEPARTURE_WAVE
                 && scores
                     .iter()
@@ -194,6 +206,19 @@ impl HandlingStop {
                 && scores
                     .windows(2)
                     .all(|w| w[0].pressure_time == w[1].pressure_time || w[1].range < w[0].range)
+            {
+                return true;
+            }
+            // Rotation can mask the stop score throughout a gradual release.
+            if after_eta
+                && let Some(frames) = complete_frames
+                && mean_rest >= 0.7
+                && scores
+                    .iter()
+                    .all(|v| v.rest >= 0.5 && v.horizontal < DEPARTURE_ACCEL)
+                && ((short_settled && scores.iter().all(|v| v.range < DEPARTURE_WAVE))
+                    || self.receding_wave())
+                && projected_release(frames, last.time / 1000., ProjectedRelease::GradualBrake)
             {
                 return true;
             }
@@ -269,7 +294,7 @@ impl Tunnel {
             pressure_time,
             range,
             eta_seconds,
-            short_range_settled: pressure.delivered.is_some_and(|r| r <= SETTLED_RANGE),
+            short_range: pressure.delivered.unwrap_or(f64::INFINITY),
             rotating: context.rotating,
             quiet: field <= FIELD_CUTOFF,
             horizontal,
@@ -279,7 +304,12 @@ impl Tunnel {
         while scores.len() > 1 && t - scores[1].time >= BRAKE_WINDOW {
             scores.remove(0);
         }
-        candidate.corroborated() && settled(s.frames, t / 1000.)
+        // A fading force during a strong running field may be traction.
+        // Require all 12 s of the gradual release to follow that field.
+        let can_project_release =
+            context.complete_motion && t - candidate.field_time >= BRAKE_MEMORY / 2.;
+        candidate.corroborated(can_project_release.then_some(s.frames))
+            && settled(s.frames, t / 1000.)
     }
 }
 
@@ -443,9 +473,14 @@ impl Tunnel {
                 let overdue = leg
                     .eta_seconds
                     .is_some_and(|eta| (t - departure) / 1000. >= eta);
+                let rebound = if s.quiet {
+                    ProjectedRelease::QuietRebound
+                } else {
+                    ProjectedRelease::TurningRebound
+                };
                 confirmed = ((!s.quiet && pressure.below_wave())
                     || (overdue && pressure.delivered.is_some_and(|r| r <= SETTLED_RANGE)))
-                    && projected_rebound(s.frames, now, s.quiet);
+                    && projected_release(s.frames, now, rebound);
                 if confirmed && stop >= STOP_PROBABILITY {
                     evidence = Some(TunnelStop::ScoredRebound);
                 }

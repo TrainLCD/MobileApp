@@ -1,4 +1,6 @@
+import { gradualBrakeSample } from '../utils/test/handlingStop';
 import { BarometerWindow } from './barometerWindow';
+import { readMotionSample } from './imuShadowSensor';
 import {
   ImuStopTrial,
   type StopScoreDiagnostic,
@@ -3287,6 +3289,121 @@ describe('pressure-assisted stops and restarts', () => {
       expect(stops).toEqual(expected ? [end] : []);
     }
   );
+
+  test.each([
+    'settled short range',
+    'shrinking approach wave',
+    'before ETA on pressure clock',
+    'no preceding field',
+    'weak release',
+    'one vibration score',
+    'turn ended',
+    'plateau in approach wave',
+    'new pressure wave',
+    'pressure gap',
+    'only one second of pressure progress',
+    'stale attitude during the turn',
+    'field settles during release',
+    'field rises again',
+    'motion gap',
+    'unchanged force',
+    'turn mimics force drop',
+    'force reverses',
+    'renewed acceleration',
+    'missing attitude',
+    'incomplete motion',
+    'ETA changed',
+  ])('checks a gradual brake release while turning: %s', (scenario) => {
+    jest.replaceProperty(
+      jest.requireActual('../../assets/imu/stop-forest.json'),
+      'trees',
+      [[[0.25]]]
+    );
+    const release = jest.replaceProperty(
+      jest.requireActual<{ trees: number[][][] }>(
+        '../../assets/imu/brake-release-forest.json'
+      ),
+      'trees',
+      [[[scenario === 'weak release' ? 0.69 : 0.75]]]
+    );
+    const trial = new ImuStopTrial();
+    const pressure = new BarometerWindow();
+    trial.startFromMovingFix(0);
+    trial.guidanceLeg = {
+      distanceM: null,
+      etaSeconds: scenario === 'before ETA on pressure clock' ? 50.301 : 50.3,
+      getDepartureSensorMs: () => 0,
+    };
+    const wave =
+      scenario === 'settled short range'
+        ? 'settled'
+        : scenario === 'plateau in approach wave'
+          ? 'plateau'
+          : scenario === 'new pressure wave'
+            ? 'drift'
+            : 'shrinking';
+    const forces: [number, number, number] = [0.4, 0.23, 0.1];
+    if (scenario === 'unchanged force') forces.fill(0.2);
+    if (scenario === 'turn mimics force drop') forces[2] = 0.25;
+    if (scenario === 'force reverses') forces[2] = -0.1;
+    const stops: number[] = [];
+    for (let i = 0; i <= 550; i++) {
+      const t = i * 100;
+      const row = gradualBrakeSample(i, wave, forces);
+      if (scenario === 'ETA changed' && i === 540)
+        trial.guidanceLeg = { ...trial.guidanceLeg, etaSeconds: 50 };
+      if (scenario === 'one vibration score' && i === 540)
+        release.replaceValue([[[0.49]]]);
+      if (scenario === 'one vibration score' && i === 545)
+        release.replaceValue([[[0.9]]]);
+      if (scenario === 'no preceding field') row.field = 50 + (i % 2) * 10;
+      if (
+        (scenario === 'field settles during release' && i <= 500) ||
+        (scenario === 'field rises again' && i >= 540)
+      )
+        row.field = 50 + (i % 2) * 60;
+      trial.addField(t, row.field);
+      if (
+        row.pressure &&
+        !(scenario === 'pressure gap' && i === 520) &&
+        !(scenario === 'only one second of pressure progress' && i === 550)
+      )
+        pressure.add(row.pressure.timeMs, row.pressure.hpa);
+      if (scenario === 'incomplete motion' && i === 401) {
+        trial.noteIncompleteMotion(t);
+        continue;
+      }
+      if (scenario === 'motion gap' && (i === 401 || i === 402)) continue;
+      const motion = readMotionSample(row.motion);
+      if (!motion) throw new Error('Incomplete synthetic motion');
+      if (scenario === 'turn ended' && i >= 530)
+        motion.rotationDegPerSecond = 0;
+      if (scenario === 'missing attitude' && i === 400)
+        motion.rotation = undefined;
+      if (
+        scenario === 'stale attitude during the turn' &&
+        i === 540 &&
+        motion.rotation
+      )
+        motion.rotation.timestamp = t / 1000 - 0.25;
+      if (scenario === 'renewed acceleration' && i >= 545) {
+        motion.acceleration = { x: 0.9, y: 0, z: 0 };
+        motion.accelerationIncludingGravity = { x: 0.9, y: 0, z: 9.81 };
+      }
+      const decision = trial.step(motion, true, undefined, pressure);
+      if (decision?.pressureReleaseConfirmed) {
+        expect(decision.guardedRestart).toBe('running');
+        expect(decision.assistedPhase).toBe('stop');
+        stops.push(t);
+      }
+    }
+    expect(stops).toEqual(
+      scenario === 'settled short range' ||
+        scenario === 'shrinking approach wave'
+        ? [55_000]
+        : []
+    );
+  });
 
   test.each(['continuous', 'gap', 'invalid', 'replacement'] as const)(
     'reuses a tunnel wave after a stale reading only on the same pressure stream (%s)',

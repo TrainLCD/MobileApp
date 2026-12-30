@@ -636,9 +636,15 @@ pub(super) fn rebound(frames: &[Frame], now: f64) -> bool {
             > std::f64::consts::FRAC_PI_2 + (excursion(brake) + excursion(intervals[0]))
 }
 
-// See hasProjectedRebound. Use a common horizontal plane even when the
+pub(super) enum ProjectedRelease {
+    QuietRebound,
+    TurningRebound,
+    GradualBrake,
+}
+
+// See hasProjectedRelease. Use a common horizontal plane even when the
 // phone is turned between braking and release. The heading is relative.
-pub(super) fn projected_rebound(frames: &[Frame], now: f64, quiet_field: bool) -> bool {
+pub(super) fn projected_release(frames: &[Frame], now: f64, pattern: ProjectedRelease) -> bool {
     if !settled(frames, now) {
         return false;
     }
@@ -704,7 +710,7 @@ pub(super) fn projected_rebound(frames: &[Frame], now: f64, quiet_field: bool) -
         let count = (pair[0].count + pair[1].count) as f64;
         *out = (pair[0].sum + pair[1].sum) * (1. / count);
     }
-    if quiet_field {
+    if matches!(pattern, ProjectedRelease::QuietRebound) {
         if turning {
             return false;
         }
@@ -737,14 +743,21 @@ pub(super) fn projected_rebound(frames: &[Frame], now: f64, quiet_field: bool) -
     let (a, b, end) = (first.norm(), second.norm(), tail.norm());
     let peak = a.max(b);
     let direction = if a > b { first } else { second };
-    peak >= DEPARTURE_ACCEL
+    let aligned = peak >= DEPARTURE_ACCEL
         && a.min(b) >= DEPARTURE_ACCEL / 2.
         && end > 0.
         && end < SUSTAINED
         && end < peak * 0.85
         && first.dot(second) >= COHERENCE * a * b
-        && direction.dot(tail) >= std::f64::consts::FRAC_1_SQRT_2 * peak * end
-        && forces[6..].iter().any(|brake| {
-            brake.norm() >= DEPARTURE_ACCEL && brake.dot(first) < 0. && brake.dot(second) < 0.
-        })
+        && direction.dot(tail) >= std::f64::consts::FRAC_1_SQRT_2 * peak * end;
+    if !aligned {
+        return false;
+    }
+    if matches!(pattern, ProjectedRelease::GradualBrake) {
+        // Three disjoint four-second means must fade in the same direction.
+        return b < a * 0.85 && end < b.min(a / 2.).min(DEPARTURE_ACCEL);
+    }
+    forces[6..].iter().any(|brake| {
+        brake.norm() >= DEPARTURE_ACCEL && brake.dot(first) < 0. && brake.dot(second) < 0.
+    })
 }

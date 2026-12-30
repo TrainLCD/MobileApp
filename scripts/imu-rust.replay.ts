@@ -18,7 +18,9 @@ import {
   type MotionSample,
 } from '../src/lib/imuShadow';
 import type { Recording } from '../src/lib/imuShadowRecording';
+import { readMotionSample } from '../src/lib/imuShadowSensor';
 import { ImuStopTrial } from '../src/lib/imuStopTrial';
+import { gradualBrakeSample } from '../src/utils/test/handlingStop';
 import { profileScenario } from './imu-profile-scenario';
 
 const binary = resolve(
@@ -1017,6 +1019,43 @@ test.each([
     }
     run.verify();
     expect(stops).toEqual(expectedMs == null ? [] : [expectedMs]);
+  }
+);
+
+// The last >20 µT vote falls at 43 s (exactly 12 s before release)
+// with the stronger field through tick 417, and at 43.5 s through 421.
+test.each([
+  ['settled', 50.3, 0.05, 417, true],
+  ['shrinking', 50.3, 0.05, 417, true],
+  ['shrinking', 50.3, 0.05, 421, false],
+  ['shrinking', 50.301, 0.05, 417, false],
+  ['plateau', 50.3, 0.05, 417, false],
+  ['shrinking', 50.3, -0.05, 417, false],
+] as const)(
+  'gradual release with %s pressure, ETA %s s, final force %s and field through tick %i',
+  (wave, etaSeconds, end, fieldUntil, expected) => {
+    const run = replay();
+    const trial = run.trial();
+    const pressure = new BarometerWindow();
+    trial.startFromMovingFix(0);
+    trial.guidanceLeg = { ...leg, etaSeconds, getDepartureSensorMs: () => 0 };
+    const stops: number[] = [];
+    for (let i = 0; i <= 550; i++) {
+      const row = gradualBrakeSample(i, wave, [0.4, 0.23, end], fieldUntil);
+      trial.addField(i * 100, row.field);
+      if (row.pressure) pressure.add(row.pressure.timeMs, row.pressure.hpa);
+      const motion = readMotionSample(row.motion);
+      if (!motion) throw new Error('Incomplete synthetic motion');
+      const obs = trial.step(motion, true, undefined, pressure, row.motion);
+      if (obs?.pressureReleaseConfirmed) {
+        expect(obs.stopProbability).toBeLessThan(0.5);
+        expect(obs.guardedRestart).toBe('running');
+        expect(obs.assistedPhase).toBe('stop');
+        stops.push(obs.timeMs);
+      }
+    }
+    run.verify();
+    expect(stops).toEqual(expected ? [55000] : []);
   }
 );
 

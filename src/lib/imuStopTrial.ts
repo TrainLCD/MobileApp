@@ -869,7 +869,7 @@ type HandlingScore = {
   timeMs: number;
   pressureMs: number;
   rangeHpa: number;
-  shortRangeSettled: boolean;
+  shortRangeHpa: number;
   etaSeconds: number;
   rotating: boolean;
   lowFieldVariation: boolean;
@@ -878,21 +878,38 @@ type HandlingScore = {
   rest: number;
 };
 
+// If a wave still occupies the 15 s window, each new reading must remove
+// more of that range than the entire recent pressure variation.
+function hasRecedingWave(scores: HandlingScore[]) {
+  return (
+    scores[0].shortRangeHpa <= TUNNEL_STOP_RANGE_HPA &&
+    scores.every(
+      (s, i) =>
+        s.shortRangeHpa < TUNNEL_DEPARTURE_WAVE_HPA &&
+        (i === 0 ||
+          s.pressureMs === scores[i - 1].pressureMs ||
+          s.rangeHpa + s.shortRangeHpa < scores[i - 1].rangeHpa)
+    )
+  );
+}
+
 // Compare complete windows. A brief dip in pressure followed by a brief
 // dip in the field must not count as sustained agreement from either one.
 function corroboratesHandlingStop(
   scores: HandlingScore[],
-  departureMs: number
+  departureMs: number,
+  completeFrames: Frame[] | null
 ) {
   const last = scores.at(-1);
   const previous = scores.at(-2);
+  const meanRest = mean(scores.map((s) => s.rest));
   if (
     !last?.rotating ||
     !previous?.rotating ||
     last.timeMs - scores[0].timeMs < BRAKE_WINDOW_MS ||
     last.pressureMs <= scores[0].pressureMs ||
     last.horizontalMean >= SUSTAINED_ACCEL_MPS2 ||
-    mean(scores.map((s) => s.rest)) < 0.5
+    meanRest < 0.5
   )
     return false;
 
@@ -900,23 +917,20 @@ function corroboratesHandlingStop(
   // on both clocks, not repeated scores against one pressure reading.
   if (
     last.pressureMs - scores[0].pressureMs >= BRAKE_WINDOW_MS &&
-    scores.every(
-      (s) =>
-        s.rotating &&
-        s.horizontalMean < SUSTAINED_ACCEL_MPS2 &&
-        s.shortRangeSettled
-    )
+    scores.every((s) => s.rotating && s.horizontalMean < SUSTAINED_ACCEL_MPS2)
   ) {
-    if (
-      last.stop >= 0.5 &&
-      previous.stop >= 0.5 &&
-      (scores[0].pressureMs - departureMs) / 1000 >= last.etaSeconds
-    )
+    const afterEta =
+      (scores[0].pressureMs - departureMs) / 1000 >= last.etaSeconds;
+    const shortSettled = scores.every(
+      (s) => s.shortRangeHpa <= TUNNEL_STOP_RANGE_HPA
+    );
+    if (shortSettled && afterEta && last.stop >= 0.5 && previous.stop >= 0.5)
       return true;
 
     // Before ETA both models must agree throughout a decline across
     // the departure threshold. The short window alone is insufficient.
     if (
+      shortSettled &&
       scores[0].rangeHpa >= TUNNEL_DEPARTURE_WAVE_HPA &&
       last.rangeHpa < TUNNEL_DEPARTURE_WAVE_HPA &&
       scores.every(
@@ -927,6 +941,21 @@ function corroboratesHandlingStop(
             s.pressureMs === scores[i - 1].pressureMs ||
             s.rangeHpa < scores[i - 1].rangeHpa)
       )
+    )
+      return true;
+
+    // Rotation can mask the stop score throughout a gradual release.
+    if (
+      afterEta &&
+      completeFrames &&
+      meanRest >= 0.7 &&
+      scores.every(
+        (s) => s.rest >= 0.5 && s.horizontalMean < DEPARTURE_ACCEL
+      ) &&
+      ((shortSettled &&
+        scores.every((s) => s.rangeHpa < TUNNEL_DEPARTURE_WAVE_HPA)) ||
+        hasRecedingWave(scores)) &&
+      hasProjectedRelease(completeFrames, last.timeMs / 1000, 'gradualBrake')
     )
       return true;
   }
@@ -1003,10 +1032,10 @@ function hasSettledHorizontalAcceleration(frames: Frame[], seconds: number) {
 // #7770 and #7782 compare forces in phone coordinates when the field is
 // quiet. While the phone is turning, rotate each sample into a common
 // horizontal plane before averaging. No absolute compass heading is needed.
-function hasProjectedRebound(
+function hasProjectedRelease(
   frames: Frame[],
   now: number,
-  quietField: boolean
+  pattern: 'quietRebound' | 'turningRebound' | 'gradualBrake'
 ) {
   if (!hasSettledHorizontalAcceleration(frames, now)) return false;
   const width = BRAKE_WINDOW_MS / 1000;
@@ -1073,7 +1102,7 @@ function hasProjectedRebound(
     const count = a.count + b.count;
     return [(a.x + b.x) / count, (a.y + b.y) / count];
   });
-  if (quietField) {
+  if (pattern === 'quietRebound') {
     if (turning) return false;
     // The phone turned under braking, then settled before the rebound.
     // Require two disjoint four-second brakes and the shorter, coherent
@@ -1117,24 +1146,28 @@ function hasProjectedRebound(
   const end = Math.hypot(...tail);
   const peak = Math.max(a, b);
   // Require two aligned intervals followed by a drop of more than 15%.
-  // The earlier brake may end anywhere in the first half of the history.
-  return (
+  const aligned =
     peak >= DEPARTURE_ACCEL &&
     Math.min(a, b) >= DEPARTURE_ACCEL / 2 &&
     end > 0 &&
     end < SUSTAINED_ACCEL_MPS2 &&
     end < peak * 0.85 &&
     dot(first, second) >= SUSTAINED_ACCEL_COHERENCE * a * b &&
-    dot(a > b ? first : second, tail) >= Math.SQRT1_2 * peak * end &&
-    forces
-      .slice(6)
-      .some(
-        (brake) =>
-          Math.hypot(...brake) >= DEPARTURE_ACCEL &&
-          dot(brake, first) < 0 &&
-          dot(brake, second) < 0
-      )
-  );
+    dot(a > b ? first : second, tail) >= Math.SQRT1_2 * peak * end;
+  if (!aligned) return false;
+  if (pattern === 'gradualBrake') {
+    // Three disjoint four-second means must fade in the same direction.
+    return b < a * 0.85 && end < Math.min(b, a / 2, DEPARTURE_ACCEL);
+  }
+  // The earlier brake may end anywhere in the first half of the history.
+  return forces
+    .slice(6)
+    .some(
+      (brake) =>
+        Math.hypot(...brake) >= DEPARTURE_ACCEL &&
+        dot(brake, first) < 0 &&
+        dot(brake, second) < 0
+    );
 }
 
 const brakeWidth = BRAKE_WINDOW_MS / 1000;
@@ -2589,9 +2622,8 @@ export class ImuStopTrial {
       pressureMs: pressure.sampleSensorMs,
       rangeHpa: pressure.rangeHpa,
       etaSeconds,
-      shortRangeSettled:
-        (pressureWindow?.lastDeliveredRangeHpa(t) ??
-          Number.POSITIVE_INFINITY) <= TUNNEL_STOP_RANGE_HPA,
+      shortRangeHpa:
+        pressureWindow?.lastDeliveredRangeHpa(t) ?? Number.POSITIVE_INFINITY,
       rotating,
       lowFieldVariation: magneticSd <= FIELD_CUTOFF,
       horizontalMean: Math.hypot(...meanHorizontal(recent)),
@@ -2600,9 +2632,18 @@ export class ImuStopTrial {
     });
     while (scores.length > 1 && t - scores[1].timeMs >= BRAKE_WINDOW_MS)
       scores.shift();
+    // Without a reversal, the falling force could be the end of traction.
+    // Keep the full 12 s release clear of the strong running field.
+    const canProjectRelease =
+      this.handlingFieldStartMs != null &&
+      t - this.handlingFieldStartMs >= BRAKE_MEMORY_MS &&
+      t - evidence.runningFieldMs >= BRAKE_MEMORY_MS / 2;
     return (
-      corroboratesHandlingStop(scores, departureMs) &&
-      hasSettledHorizontalAcceleration(this.frames, t / 1000)
+      corroboratesHandlingStop(
+        scores,
+        departureMs,
+        canProjectRelease ? this.frames : null
+      ) && hasSettledHorizontalAcceleration(this.frames, t / 1000)
     );
   }
 
@@ -3229,7 +3270,11 @@ export class ImuStopTrial {
                 Number.POSITIVE_INFINITY) <= TUNNEL_STOP_RANGE_HPA);
           tunnelStopConfirmed =
             pressureSettled &&
-            hasProjectedRebound(this.frames, seconds, quietField);
+            hasProjectedRelease(
+              this.frames,
+              seconds,
+              quietField ? 'quietRebound' : 'turningRebound'
+            );
           if (tunnelStopConfirmed && p >= STOP_PROBABILITY)
             tunnelStop = 'scoredRebound';
         }
