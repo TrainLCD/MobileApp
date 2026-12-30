@@ -962,8 +962,8 @@ impl Trial {
                         prior_force: self
                             .earlier_force
                             .as_ref()
-                            .filter(|p| self.frames[0].seconds - p.last <= 0.25)
-                            .and_then(|p| p.direction),
+                            .filter(|p| !p.braking && self.frames[0].seconds - p.last <= 0.25)
+                            .and_then(|p| p.drive),
                     };
                     let (stopped, evidence) = self.tunnel.stop(&step, e, &pressure, &context);
                     tunnel_stop = evidence;

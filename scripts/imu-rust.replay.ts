@@ -20,7 +20,10 @@ import {
 import type { Recording } from '../src/lib/imuShadowRecording';
 import { readMotionSample } from '../src/lib/imuShadowSensor';
 import { ImuStopTrial } from '../src/lib/imuStopTrial';
-import { gradualBrakeSample } from '../src/utils/test/handlingStop';
+import {
+  type GradualBrakeOptions,
+  gradualBrakeSample,
+} from '../src/utils/test/handlingStop';
 import { profileScenario } from './imu-profile-scenario';
 
 const binary = resolve(
@@ -1024,24 +1027,22 @@ test.each([
 
 // The last >20 µT vote falls at 43 s (exactly 12 s before release)
 // with the stronger field through tick 417, and at 43.5 s through 421.
-test.each<{
+type GradualBrakeCase = GradualBrakeOptions & {
   name: string;
   expected: boolean;
   wave?: Parameters<typeof gradualBrakeSample>[1];
   etaSeconds?: number;
-  end?: number;
-  fieldUntil?: number;
   moving?: boolean;
-  phase?: 'braking' | 'traction';
   gap?: boolean;
   held?: boolean;
-}>([
+};
+test.each<GradualBrakeCase>([
   { name: 'settled pressure', wave: 'settled', expected: true },
   { name: 'shrinking wave', expected: true },
   { name: 'late field', fieldUntil: 421, expected: false },
   { name: 'before ETA', etaSeconds: 50.301, expected: false },
   { name: 'plateau', wave: 'plateau', expected: false },
-  { name: 'reversed tail', end: -0.05, expected: false },
+  { name: 'reversed tail', forces: [0.4, 0.23, -0.05], expected: false },
   { name: 'acceleration departure', moving: false, expected: true },
   { name: 'traction', phase: 'traction', expected: false },
   {
@@ -1049,6 +1050,57 @@ test.each<{
     phase: 'traction',
     moving: false,
     expected: false,
+  },
+  {
+    name: 'reacceleration after braking',
+    phase: 'traction',
+    intermediate: 'brake',
+    expected: false,
+  },
+  {
+    name: 'reacceleration after braking with acceleration departure',
+    phase: 'traction',
+    intermediate: 'brake',
+    moving: false,
+    expected: false,
+  },
+  {
+    name: 'reacceleration after prolonged braking',
+    phase: 'traction',
+    intermediate: 'longBrake',
+    expected: false,
+  },
+  {
+    name: 'braking after resuming traction',
+    intermediate: 'resume',
+    expected: true,
+  },
+  {
+    name: 'intermediate brake after a weak departure',
+    phase: 'traction',
+    intermediate: 'brake',
+    launch: 0.35,
+    moving: false,
+    expected: false,
+  },
+  {
+    name: 'intermediate brake with no departure force',
+    phase: 'traction',
+    intermediate: 'longBrake',
+    launch: 0,
+    expected: false,
+  },
+  {
+    name: 'coasting after turning during departure',
+    launchTurn: 'coast',
+    phase: 'traction',
+    intermediate: 'brake',
+    expected: false,
+  },
+  {
+    name: 'continued drive after turning during departure',
+    launchTurn: 'continue',
+    expected: true,
   },
   { name: 'gap at model boundary', gap: true, expected: false },
   { name: 'force before a held stop', held: true, expected: false },
@@ -1058,12 +1110,10 @@ test.each<{
     expected,
     wave = 'shrinking',
     etaSeconds = 50.3,
-    end = 0.05,
-    fieldUntil = 417,
     moving = true,
-    phase,
     gap,
     held,
+    ...options
   }) => {
     const run = replay();
     const trial = run.trial();
@@ -1073,9 +1123,8 @@ test.each<{
     const stops: number[] = [];
     for (let i = 0; i <= 550; i++) {
       const row = gradualBrakeSample(i, wave, {
-        forces: [0.4, 0.23, end],
-        fieldUntil,
-        phase,
+        fieldUntil: 417,
+        ...options,
       });
       trial.addField(i * 100, row.field);
       if (row.pressure) pressure.add(row.pressure.timeMs, row.pressure.hpa);
@@ -1100,9 +1149,15 @@ test.each<{
   }
 );
 
-test.each(['complete', 'earlier_force', 'short_range', 'legacy'])(
+test.each([
+  'complete',
+  'earlier_force',
+  'short_range',
+  'legacy',
+  'earlier brake',
+])(
   'checkpoints preserve the earlier force and fail closed on missing data (%s)',
-  (omitted) => {
+  (scenario) => {
     let trial = new ImuStopTrial();
     trial.startFromMovingFix(0);
     const pressure = new BarometerWindow();
@@ -1114,7 +1169,9 @@ test.each(['complete', 'earlier_force', 'short_range', 'legacy'])(
     trial.guidanceLeg = guidance;
     const stops: number[] = [];
     for (let i = 0; i <= 550; i++) {
-      const row = gradualBrakeSample(i, 'shrinking');
+      const row = gradualBrakeSample(i, 'shrinking', {
+        intermediate: scenario === 'earlier brake' ? 'brake' : undefined,
+      });
       if (row.pressure) pressure.add(row.pressure.timeMs, row.pressure.hpa);
       trial.addField(i * 100, row.field);
       const motion = readMotionSample(row.motion);
@@ -1130,8 +1187,8 @@ test.each(['complete', 'earlier_force', 'short_range', 'legacy'])(
           { trial: ImuStopTrial.checkpoint(trial) },
           (key, value) =>
             i === 545 &&
-            (key === omitted ||
-              (omitted === 'legacy' &&
+            (key === scenario ||
+              (scenario === 'legacy' &&
                 (key === 'earlier_force' || key === 'short_range')))
               ? undefined
               : value
@@ -1147,6 +1204,10 @@ test.each(['complete', 'earlier_force', 'short_range', 'legacy'])(
       if (roundTrip.status !== 0) throw new Error(roundTrip.stderr);
       const saved = JSON.parse(roundTrip.stdout.split('\n')[1]).trial;
       expect(saved.earlier_force).toEqual(state.trial.earlier_force ?? null);
+      if (scenario === 'earlier brake' && i === 545) {
+        expect(saved.earlier_force.braking).toBe(true);
+        expect(saved.earlier_force.drive[0]).toBeLessThan(0);
+      }
       const restored = ImuStopTrial.checkpoint(
         ImuStopTrial.restore(state.trial)
       );
@@ -1154,7 +1215,7 @@ test.each(['complete', 'earlier_force', 'short_range', 'legacy'])(
       trial = ImuStopTrial.restore(saved);
       trial.guidanceLeg = guidance;
     }
-    expect(stops).toEqual(omitted === 'complete' ? [55000] : []);
+    expect(stops).toEqual(scenario === 'complete' ? [55000] : []);
   }
 );
 

@@ -1148,8 +1148,8 @@ function projectHorizontal({ seconds, attitude, horizontal, signals }: Frame) {
 }
 
 // A reversal can precede the entire 24 s model window. Summarize frames
-// as they leave it, retaining only the last coherent four-second force
-// of this leg. A weak tail in the departure direction alone is traction.
+// as they leave it. Track the drive direction separately from later
+// braking so that easing off the power can't confirm a stop.
 type EarlierForce = {
   departure: number;
   block: number;
@@ -1158,7 +1158,8 @@ type EarlierForce = {
   y: number;
   total: number;
   count: number;
-  direction: number[] | null;
+  drive: number[] | null;
+  braking: boolean;
 };
 
 function observeEarlierForce(
@@ -1173,8 +1174,6 @@ function observeEarlierForce(
   const start = Math.max(departure, runStartMs - DEPARTURE_SECONDS * 1000);
   const elapsed = seconds - start / 1000;
   if (elapsed < 0) return null;
-  const projected = projectHorizontal(frame);
-  if (!projected) return null;
   let prior =
     history?.departure === departure && seconds - history.last <= 0.25
       ? history
@@ -1182,15 +1181,27 @@ function observeEarlierForce(
   const width = (2 * BRAKE_WINDOW_MS) / 1000;
   const block = Math.floor(elapsed / width);
   if (!prior || block !== prior.block) {
-    if (elapsed - block * width > 0.25) return null;
-    let direction = prior?.direction ?? null;
-    if (prior && prior.count >= 4 * width) {
+    // After a gap the next force could be a brake. Don't use it as a new
+    // departure. Only the beginning of a run may start this history.
+    if ((!prior && block !== 0) || elapsed - block * width > 0.25) return null;
+    let drive = prior?.drive ?? null;
+    let braking = prior?.braking ?? false;
+    if (prior) {
       const size = Math.hypot(prior.x, prior.y);
-      if (
-        size >= DEPARTURE_ACCEL * prior.count &&
-        size >= SUSTAINED_ACCEL_COHERENCE * prior.total
-      )
-        direction = [prior.x / size, prior.y / size];
+      const strong =
+        prior.count >= 4 * width && size >= DEPARTURE_ACCEL * prior.count;
+      // A turn can delay resolving the direction, but the initial force
+      // must persist until then. Never pick a brake after coasting.
+      if (prior.block === 0 && !strong) return null;
+      if (!drive && prior.total < (DEPARTURE_ACCEL / 2) * prior.count)
+        return null;
+      if (strong && size >= SUSTAINED_ACCEL_COHERENCE * prior.total) {
+        const heading = [prior.x / size, prior.y / size];
+        // Follow curves on the same side of the axis. A conflicting force
+        // suspends this evidence until the train drives forward again.
+        braking = drive != null && dot(drive, heading) <= 0;
+        if (!braking) drive = heading;
+      }
     }
     prior = {
       departure,
@@ -1200,12 +1211,19 @@ function observeEarlierForce(
       y: 0,
       total: 0,
       count: 0,
-      direction,
+      drive,
+      braking,
     };
   }
-  const scale = Math.min(1, MAX_HORIZONTAL_ACCEL / signals[0]);
-  prior.x += projected[0] * scale;
-  prior.y += projected[1] * scale;
+  const projected = projectHorizontal(frame);
+  if (!projected) return null;
+  // Rotation cannot establish a train axis. Keep the full magnitude in
+  // the denominator so a few quiet samples cannot dominate the block.
+  if (signals[2] <= MAX_ROTATION_DEG_PER_SECOND) {
+    const scale = Math.min(1, MAX_HORIZONTAL_ACCEL / signals[0]);
+    prior.x += projected[0] * scale;
+    prior.y += projected[1] * scale;
+  }
   prior.total += signals[0];
   prior.count++;
   prior.last = seconds;
@@ -3060,6 +3078,7 @@ export class ImuStopTrial {
     // Keep the full 12 s release clear of the strong running field.
     const canProjectRelease =
       this.earlierForce?.departure === departureMs &&
+      !this.earlierForce.braking &&
       this.frames[0].seconds - this.earlierForce.last <= 0.25 &&
       t - evidence.runningFieldMs >= BRAKE_MEMORY_MS / 2;
     return (
@@ -3067,7 +3086,7 @@ export class ImuStopTrial {
         scores,
         departureMs,
         this.frames,
-        canProjectRelease ? (this.earlierForce?.direction ?? null) : null
+        canProjectRelease ? (this.earlierForce?.drive ?? null) : null
       ) && hasSettledHorizontalAcceleration(this.frames, t / 1000)
     );
   }

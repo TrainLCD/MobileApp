@@ -1,4 +1,7 @@
-import { gradualBrakeSample } from '../utils/test/handlingStop';
+import {
+  type GradualBrakeOptions,
+  gradualBrakeSample,
+} from '../utils/test/handlingStop';
 import { BarometerWindow } from './barometerWindow';
 import { readMotionSample } from './imuShadowSensor';
 import {
@@ -3312,8 +3315,13 @@ describe('pressure-assisted stops and restarts', () => {
     'no prior force',
     'prior force is lateral',
     'prior force is a phone turn',
-    'newer force agrees with traction',
-    'newer force opposes release',
+    'earlier brake without renewed drive evidence',
+    'reacceleration after braking',
+    'reacceleration after prolonged braking',
+    'reacceleration after a gap and braking',
+    'reacceleration after a weak departure and braking',
+    'braking after resuming traction',
+    'only force during rotation',
     'prior force has a stale attitude',
     'prior force lacks attitude',
     'prior motion gap',
@@ -3359,17 +3367,27 @@ describe('pressure-assisted stops and restarts', () => {
     if (scenario === 'unchanged force') forces.fill(0.2);
     if (scenario === 'turn mimics force drop') forces[2] = 0.25;
     if (scenario === 'force reverses') forces[2] = -0.1;
+    const options: GradualBrakeOptions = { forces };
+    if (
+      scenario === 'traction fades' ||
+      scenario.startsWith('reacceleration after')
+    )
+      options.phase = 'traction';
+    if (scenario === 'reacceleration after a weak departure and braking')
+      options.launch = 0.35;
+    if (scenario === 'braking after resuming traction')
+      options.intermediate = 'resume';
+    else if (scenario === 'reacceleration after prolonged braking')
+      options.intermediate = 'longBrake';
+    else if (
+      scenario.startsWith('reacceleration after') ||
+      scenario === 'earlier brake without renewed drive evidence'
+    )
+      options.intermediate = 'brake';
     const stops: number[] = [];
     for (let i = 0; i <= 550; i++) {
       const t = i * 100;
-      const row = gradualBrakeSample(i, wave, {
-        forces,
-        phase:
-          scenario === 'traction fades' ||
-          scenario === 'newer force opposes release'
-            ? 'traction'
-            : 'braking',
-      });
+      const row = gradualBrakeSample(i, wave, options);
       if (scenario === 'departure changes' && i === 300)
         trial.guidanceLeg = {
           ...trial.guidanceLeg,
@@ -3407,7 +3425,12 @@ describe('pressure-assisted stops and restarts', () => {
       if (scenario === 'prior force before a held stop' && i === 40)
         trial.syncStopped(t);
       if (scenario === 'motion gap' && (i === 401 || i === 402)) continue;
-      if (scenario === 'prior motion gap' && (i === 51 || i === 52)) continue;
+      if (
+        (scenario === 'prior motion gap' ||
+          scenario === 'reacceleration after a gap and braking') &&
+        (i === 51 || i === 52)
+      )
+        continue;
       const motion = readMotionSample(row.motion);
       if (!motion) throw new Error('Incomplete synthetic motion');
       if (i < 35 && motion.acceleration) {
@@ -3436,15 +3459,8 @@ describe('pressure-assisted stops and restarts', () => {
           motion.rotation.timestamp = t / 1000 - 0.25;
         }
       }
-      if (
-        (scenario === 'newer force agrees with traction' ||
-          scenario === 'newer force opposes release') &&
-        i >= 160 &&
-        i < 200
-      ) {
-        motion.acceleration = { x: 0.55, y: 0, z: 0 };
-        motion.accelerationIncludingGravity = { x: 0.55, y: 0, z: 9.81 };
-      }
+      if (scenario === 'only force during rotation' && i < 35)
+        motion.rotationDegPerSecond = 60;
       // Enough to restart after a held stop, too short for a new reference.
       if (
         scenario === 'prior force before a held stop' &&
@@ -3477,7 +3493,7 @@ describe('pressure-assisted stops and restarts', () => {
     }
     expect(stops).toEqual(
       scenario === 'settled short range' ||
-        scenario === 'newer force opposes release' ||
+        scenario === 'braking after resuming traction' ||
         scenario === 'shrinking approach wave'
         ? [55_000]
         : []

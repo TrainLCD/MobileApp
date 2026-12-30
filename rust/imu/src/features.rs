@@ -668,7 +668,8 @@ pub(super) struct EarlierForce {
     y: f64,
     total: f64,
     count: usize,
-    pub direction: Option<[f64; 2]>,
+    pub drive: Option<[f64; 2]>,
+    pub braking: bool,
 }
 impl EarlierForce {
     pub fn observe(prior: Option<Self>, f: &Frame, departure: f64, run_start: f64) -> Option<Self> {
@@ -679,32 +680,55 @@ impl EarlierForce {
         if elapsed < 0. {
             return None;
         }
-        let projected = project_horizontal(f)?;
         let prior = prior.filter(|p| p.departure == departure && f.seconds - p.last <= 0.25);
         let block = (elapsed / WIDTH) as u64;
-        let mut next = match prior {
-            Some(p) if p.block == block => p,
-            _ if elapsed - block as f64 * WIDTH > 0.25 => return None,
-            _ => Self {
+        // Do not treat the first brake after a gap as a departure.
+        if prior.is_none() && (block != 0 || elapsed > 0.25) {
+            return None;
+        }
+        let mut next = prior.unwrap_or_else(|| Self {
+            departure,
+            ..Default::default()
+        });
+        if block != next.block {
+            if elapsed - block as f64 * WIDTH > 0.25 {
+                return None;
+            }
+            let size = next.x.hypot(next.y);
+            let strong =
+                next.count >= (4. * WIDTH) as usize && size >= DEPARTURE_ACCEL * next.count as f64;
+            // A turn can delay resolving the direction, but the force must
+            // persist until then. Never pick a brake after coasting.
+            if (next.block == 0 && !strong)
+                || (next.drive.is_none() && next.total < (DEPARTURE_ACCEL / 2.) * next.count as f64)
+            {
+                return None;
+            }
+            if strong && size >= COHERENCE * next.total {
+                let heading = [next.x / size, next.y / size];
+                // Follow curves without letting a brake reverse the axis.
+                next.braking = next
+                    .drive
+                    .is_some_and(|[x, y]| x * heading[0] + y * heading[1] <= 0.);
+                if !next.braking {
+                    next.drive = Some(heading);
+                }
+            }
+            next = Self {
                 departure,
                 block,
-                direction: prior.and_then(|p| {
-                    let size = p.x.hypot(p.y);
-                    if p.count >= (4. * WIDTH) as usize
-                        && size >= DEPARTURE_ACCEL * p.count as f64
-                        && size >= COHERENCE * p.total
-                    {
-                        Some([p.x / size, p.y / size])
-                    } else {
-                        p.direction
-                    }
-                }),
+                drive: next.drive,
+                braking: next.braking,
                 ..Default::default()
-            },
-        };
-        let scale = (MAX_ACCEL / f.signals[0]).min(1.);
-        next.x += projected.x * scale;
-        next.y += projected.y * scale;
+            };
+        }
+        let projected = project_horizontal(f)?;
+        // Rotation can weaken the evidence but cannot establish a train axis.
+        if f.signals[2] <= MAX_ROTATION {
+            let scale = (MAX_ACCEL / f.signals[0]).min(1.);
+            next.x += projected.x * scale;
+            next.y += projected.y * scale;
+        }
         next.total += f.signals[0];
         next.count += 1;
         next.last = f.seconds;

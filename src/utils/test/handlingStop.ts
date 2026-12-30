@@ -1,5 +1,14 @@
 import type { DeviceMotionMeasurement } from 'expo-sensors';
 
+export type GradualBrakeOptions = {
+  forces?: readonly [number, number, number];
+  fieldUntil?: number;
+  phase?: 'braking' | 'traction';
+  intermediate?: 'brake' | 'longBrake' | 'resume';
+  launch?: number;
+  launchTurn?: 'coast' | 'continue';
+};
+
 // At 53 s the pressure clock reads 50.3 s. Over the last two seconds
 // the 15 s range sheds the observations delivered at 38 and 39 s.
 export function gradualBrakeSample(
@@ -9,17 +18,19 @@ export function gradualBrakeSample(
     forces = [0.4, 0.23, 0.05],
     fieldUntil = 390,
     phase = 'braking',
-  }: {
-    forces?: readonly [number, number, number];
-    fieldUntil?: number;
-    phase?: 'braking' | 'traction';
-  } = {}
+    intermediate,
+    launch = 0.8,
+    launchTurn,
+  }: GradualBrakeOptions = {}
 ) {
   const timestamp = i / 10;
-  const yaw = (Math.max(i - 510, 0) * Math.PI) / 30;
+  const turn = launchTurn ? Math.min(9, Math.max(i - 25, 0)) : 0;
+  const yaw = ((turn + Math.max(i - 510, 0)) * Math.PI) / 30;
+  const rotating = (launchTurn && i > 25 && i < 35) || i > 510;
   // Accelerate, coast, then brake. Only the phone turns during release.
   let force = 0;
-  if (i >= 10 && i < 35) force = -0.8;
+  if (i >= 10 && i < 35) force = -launch;
+  if (launchTurn === 'continue' && i >= 35 && i < 100) force = -0.55;
   if (i > 350) force = 0.48;
   if (i > 430) force = forces[0];
   if (i > 470) force = forces[1];
@@ -27,13 +38,21 @@ export function gradualBrakeSample(
   force += 0.05 * Math.sin(i * 1.1);
   // Keep the turn, pressure, magnetic field and initial departure identical.
   if (i > 350 && phase === 'traction') force = -force;
+  // A temporary brake before renewed traction must not reverse the train axis.
+  if (
+    intermediate &&
+    i >= 160 &&
+    i < (intermediate === 'longBrake' ? 240 : 200)
+  )
+    force = 0.55;
+  if (intermediate === 'resume' && i >= 240 && i < 280) force = -0.55;
   const x = force * Math.cos(yaw);
   const y = -force * Math.sin(yaw);
   const z = 0.05 * Math.sin(i * 2.4);
   const motion = {
     acceleration: { x, y, z, timestamp },
     accelerationIncludingGravity: { x, y, z: z + 9.81, timestamp },
-    rotationRate: { alpha: i > 510 ? 60 : 0, beta: 0, gamma: 0, timestamp },
+    rotationRate: { alpha: rotating ? 60 : 0, beta: 0, gamma: 0, timestamp },
     rotation: { alpha: yaw, beta: 0, gamma: 0, timestamp },
   } as DeviceMotionMeasurement;
   const field = 50 + (i % 2) * (i <= fieldUntil ? 60 : 10);
@@ -55,6 +74,7 @@ export const handlingStopCases = [
   ['gradual release', true],
   ['gradual release with pressure drift', false],
   ['gradual release of traction', false],
+  ['gradual release of renewed traction', false],
   ['stale gravity', false],
   ['missing rotation', false],
   ['missing acceleration', false],
@@ -75,16 +95,21 @@ export function feedHandlingStop(
   if (
     scenario === 'gradual release' ||
     scenario === 'gradual release with pressure drift' ||
-    scenario === 'gradual release of traction'
+    scenario === 'gradual release of traction' ||
+    scenario === 'gradual release of renewed traction'
   ) {
     const wave =
       scenario === 'gradual release with pressure drift'
         ? 'drift'
         : 'shrinking';
+    const intermediate =
+      scenario === 'gradual release of renewed traction' ? 'brake' : undefined;
     const phase =
-      scenario === 'gradual release of traction' ? 'traction' : 'braking';
+      intermediate || scenario === 'gradual release of traction'
+        ? 'traction'
+        : 'braking';
     for (let i = 0; i <= 550; i++) {
-      const row = gradualBrakeSample(i, wave, { phase });
+      const row = gradualBrakeSample(i, wave, { phase, intermediate });
       field(i * 100, row.field);
       if (row.pressure) pressure(row.pressure.timeMs, row.pressure.hpa);
       motion(row.motion);
