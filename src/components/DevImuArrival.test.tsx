@@ -1528,7 +1528,17 @@ describe('Canary ETA for a single rail leg', () => {
       }
     );
 
-    it.each(['watch', 'batch', 'one-shot', 'accuracy', 'before dwell'])(
+    it.each([
+      'watch',
+      'batch',
+      'one-shot',
+      'accuracy',
+      'before dwell',
+      'boundary before stop',
+      'boundary after stop',
+      'boundary redelivery',
+      'just before stop',
+    ])(
       'checks discarded GPS timestamps without replacing the newer location (%s)',
       (source) => {
         const { store, stepBy, a, c, d, e } = begin();
@@ -1548,14 +1558,29 @@ describe('Canary ETA for a single rail leg', () => {
           }) as LocationObject;
         stepBy(230, 'stop');
         stepBy(30, 'running');
-        stepBy(100, 'stop');
-        stepBy(29);
-        if (source === 'accuracy')
+        stepBy(100);
+        const boundary = sample(360, c, 50_000);
+        const reject = (fix: LocationObject) =>
           act(() => {
-            expect(handleTrackingLocation(sample(389, c, 50_000))).toBe(
-              'rejectedByAccuracy'
+            expect(handleTrackingLocation(fix)).toBe('rejectedByAccuracy');
+          });
+        if (
+          source === 'boundary before stop' ||
+          source === 'boundary redelivery'
+        )
+          reject(boundary);
+        if (source === 'just before stop') reject(sample(359.999, c, 50_000));
+        stepBy(0, 'stop');
+        if (source === 'boundary after stop') reject(boundary);
+        stepBy(1);
+        if (source === 'boundary redelivery')
+          act(() => {
+            expect(handleTrackingLocation(boundary)).toBe(
+              'rejectedAsDuplicate'
             );
           });
+        stepBy(28);
+        if (source === 'accuracy') reject(sample(389, c, 50_000));
         stepBy(1, 'running');
         stepBy(20);
         const restart = sample(410, d, 1200);
@@ -1570,7 +1595,7 @@ describe('Canary ETA for a single rail leg', () => {
         act(() => {
           if (source === 'batch') handleLocationTaskBatch([late, restart]);
           else if (source === 'one-shot') setOneShotLocation(late);
-          else if (source !== 'accuracy')
+          else if (source === 'watch' || source === 'before dwell')
             expect(handleTrackingLocation(late)).toBe('rejectedAsDuplicate');
         });
         expect(store.get(locationAtom)).toBe(accepted);
@@ -1578,7 +1603,9 @@ describe('Canary ETA for a single rail leg', () => {
           expect(handleTrackingLocation(sample(491, e, 1500))).toBe('accepted');
         });
         stepBy(0.5, 'stop');
-        expect(store.get(stationAtom)).toBe(source === 'before dwell' ? e : a);
+        const recover =
+          source === 'before dwell' || source === 'just before stop';
+        expect(store.get(stationAtom)).toBe(recover ? e : a);
       }
     );
 

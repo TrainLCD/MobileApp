@@ -124,6 +124,7 @@ export class ImuStopRecovery {
     };
   };
   private run?: RecoveryRun;
+  private latestSampleAt = Number.NEGATIVE_INFINITY;
   private lastFixMs = Number.NEGATIVE_INFINITY;
   private motionStopped = false;
   private pressureGuard?: 'armed' | 'waiting';
@@ -181,15 +182,22 @@ export class ImuStopRecovery {
         (phase !== 'stop' || observation?.tunnelStop !== 'scoredRebound')
       )
         this.run = undefined;
-      this.stop ??= {
+      if (this.stop) return;
+      const observedAt = Date.now();
+      // GPS may run first in the same millisecond as this stop edge. A
+      // duplicate delivery is not guaranteed to notify subscribers again.
+      this.stop = {
         sensorMs,
-        observedAt: Date.now(),
+        observedAt,
+        firstSampleAt:
+          this.latestSampleAt >= observedAt ? this.latestSampleAt : undefined,
         fixes: [],
         pressureOnly:
           !alreadyHeld &&
           observation?.guardedRestart === 'running' &&
           observation.tunnelStop === 'pressureOnly',
       };
+      this.latestSampleAt = Number.NEGATIVE_INFINITY;
     } else if (!this.motionStopped && this.stop) {
       // No pressure confirmation before motion resumed. Do not pair signals
       // from opposite sides of an intervening stop.
@@ -209,7 +217,10 @@ export class ImuStopRecovery {
   observeSampleTime(timestamp: number) {
     // Restart confirmation can lag behind the actual restart. Keep the
     // earliest acquisition in case samples arrive out of order.
-    if (this.stop && timestamp >= this.stop.observedAt)
+    if (!Number.isFinite(timestamp)) return;
+    if (!this.stop)
+      this.latestSampleAt = Math.max(this.latestSampleAt, timestamp);
+    else if (timestamp >= this.stop.observedAt)
       this.stop.firstSampleAt = Math.min(
         this.stop.firstSampleAt ?? timestamp,
         timestamp
