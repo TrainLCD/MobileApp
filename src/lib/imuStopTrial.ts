@@ -1160,6 +1160,13 @@ type EarlierForce = {
   rotation: number;
   count: number;
   lastActive: number | null;
+  net: {
+    x: number;
+    y: number;
+    total: number;
+    rotation: number;
+    count: number;
+  } | null;
   tentative: number[] | null;
   drive: number[] | null;
   braking: boolean;
@@ -1183,6 +1190,36 @@ function observeEarlierForce(
       : null;
   const width = (2 * BRAKE_WINDOW_MS) / 1000;
   const block = Math.floor(elapsed / width);
+  // During a turn, raw vibration can hide a coast. Check the net force
+  // over each departure interval, including rotating samples only as a veto.
+  if (
+    prior?.net &&
+    Math.floor((prior.last - start / 1000) / DEPARTURE_SECONDS) !==
+      Math.floor(elapsed / DEPARTURE_SECONDS)
+  ) {
+    const { x, y, total, rotation, count } = prior.net;
+    if (
+      count >= 4 * DEPARTURE_SECONDS &&
+      rotation > MAX_ROTATION_DEG_PER_SECOND * count
+    ) {
+      const size = Math.hypot(x, y);
+      if (size < (DEPARTURE_ACCEL / 2) * count) return null;
+      // A reversal within a single interval can weaken its mean. Keep
+      // the coherence in the vector length and check both sides of the
+      // reversal. These one-second means can never establish drive.
+      if (prior.tentative) {
+        const heading = [x / total, y / total];
+        if (
+          (size >= SUSTAINED_ACCEL_COHERENCE * total ||
+            Math.hypot(...prior.tentative) >= SUSTAINED_ACCEL_COHERENCE) &&
+          dot(prior.tentative, heading) <= 0
+        )
+          return null;
+        prior.tentative = heading;
+      }
+    }
+    prior.net = null;
+  }
   if (!prior || block !== prior.block) {
     // After a gap the next force could be a brake. Don't use it as a new
     // departure. Only the beginning of a run may start this history.
@@ -1207,13 +1244,12 @@ function observeEarlierForce(
           if (!braking) drive = heading;
         } else if (!drive) tentative = heading;
       } else if (!drive) {
-        // When the phone is quiet, alternating vibration has magnitude
-        // but little net force. A turn invalidates the uncertain axis.
+        // With a quiet phone, check the net force over the full block too.
         const turning =
           prior.rotation > MAX_ROTATION_DEG_PER_SECOND * prior.count;
         const force = turning ? prior.total : size;
         if (force < (DEPARTURE_ACCEL / 2) * prior.count) return null;
-        if (!turning) tentative = prior.tentative;
+        tentative = prior.tentative;
       }
     }
     prior = {
@@ -1226,6 +1262,7 @@ function observeEarlierForce(
       rotation: 0,
       count: 0,
       lastActive: drive ? null : (prior?.lastActive ?? null),
+      net: null,
       tentative,
       drive,
       braking,
@@ -1241,12 +1278,24 @@ function observeEarlierForce(
     if (prior.lastActive != null || signals[0] >= DEPARTURE_ACCEL)
       prior.lastActive = seconds;
   }
+  const scale = Math.min(1, MAX_HORIZONTAL_ACCEL / signals[0]);
+  const x = projected[0] * scale;
+  const y = projected[1] * scale;
+  if (!prior.drive && prior.lastActive != null) {
+    const net = prior.net;
+    prior.net = {
+      x: (net?.x ?? 0) + x,
+      y: (net?.y ?? 0) + y,
+      total: (net?.total ?? 0) + signals[0],
+      rotation: (net?.rotation ?? 0) + signals[2],
+      count: (net?.count ?? 0) + 1,
+    };
+  }
   // Rotation cannot establish a train axis. Keep the full magnitude in
   // the denominator so a few quiet samples cannot dominate the block.
   if (signals[2] <= MAX_ROTATION_DEG_PER_SECOND) {
-    const scale = Math.min(1, MAX_HORIZONTAL_ACCEL / signals[0]);
-    prior.x += projected[0] * scale;
-    prior.y += projected[1] * scale;
+    prior.x += x;
+    prior.y += y;
   }
   prior.total += signals[0];
   prior.rotation += signals[2];

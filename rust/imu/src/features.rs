@@ -657,6 +657,15 @@ fn project_horizontal(f: &Frame) -> Option<Vector> {
     })
 }
 
+#[derive(Default, Serialize, Deserialize)]
+struct NetForce {
+    x: f64,
+    y: f64,
+    total: f64,
+    rotation: f64,
+    count: usize,
+}
+
 // See observeEarlierForce. Summarize frames leaving the model window
 // without extending that window or retaining a second sample history.
 #[derive(Default, Serialize, Deserialize)]
@@ -671,6 +680,7 @@ pub(super) struct EarlierForce {
     count: usize,
     #[serde(rename = "lastActive")]
     last_active: Option<f64>,
+    net: Option<NetForce>,
     tentative: Option<[f64; 2]>,
     pub drive: Option<[f64; 2]>,
     pub braking: bool,
@@ -694,6 +704,30 @@ impl EarlierForce {
             departure,
             ..Default::default()
         });
+        // A turn can hide a coast. Use the net force over each departure
+        // interval, including rotating samples only as a veto.
+        if ((next.last - start / 1000.) / DEPARTURE_SECONDS).floor()
+            != (elapsed / DEPARTURE_SECONDS).floor()
+            && let Some(net) = next.net.take()
+            && net.count >= (4. * DEPARTURE_SECONDS) as usize
+            && net.rotation > MAX_ROTATION * net.count as f64
+        {
+            let size = net.x.hypot(net.y);
+            if size < (DEPARTURE_ACCEL / 2.) * net.count as f64 {
+                return None;
+            }
+            // A reversal can weaken the mean on one side. Keep coherence
+            // in the vector length and check both sides. Only a veto.
+            if let Some([x, y]) = next.tentative {
+                let heading = [net.x / net.total, net.y / net.total];
+                if (size >= COHERENCE * net.total || x.hypot(y) >= COHERENCE)
+                    && x * heading[0] + y * heading[1] <= 0.
+                {
+                    return None;
+                }
+                next.tentative = Some(heading);
+            }
+        }
         if block != next.block {
             if elapsed - block as f64 * WIDTH > 0.25 {
                 return None;
@@ -724,16 +758,13 @@ impl EarlierForce {
                     tentative = Some(heading);
                 }
             } else if next.drive.is_none() {
-                // Alternating vibration alone cannot bridge a coast when
-                // the phone is quiet. A turn invalidates the uncertain axis.
+                // With a quiet phone, check the net force over the full block too.
                 let turning = next.rotation > MAX_ROTATION * next.count as f64;
                 let force = if turning { next.total } else { size };
                 if force < (DEPARTURE_ACCEL / 2.) * next.count as f64 {
                     return None;
                 }
-                if !turning {
-                    tentative = next.tentative;
-                }
+                tentative = next.tentative;
             }
             next = Self {
                 departure,
@@ -759,11 +790,21 @@ impl EarlierForce {
                 next.last_active = Some(f.seconds);
             }
         }
+        let scale = (MAX_ACCEL / f.signals[0]).min(1.);
+        let x = projected.x * scale;
+        let y = projected.y * scale;
+        if next.drive.is_none() && next.last_active.is_some() {
+            let net = next.net.get_or_insert_default();
+            net.x += x;
+            net.y += y;
+            net.total += f.signals[0];
+            net.rotation += f.signals[2];
+            net.count += 1;
+        }
         // Rotation can weaken the evidence but cannot establish a train axis.
         if f.signals[2] <= MAX_ROTATION {
-            let scale = (MAX_ACCEL / f.signals[0]).min(1.);
-            next.x += projected.x * scale;
-            next.y += projected.y * scale;
+            next.x += x;
+            next.y += y;
         }
         next.total += f.signals[0];
         next.rotation += f.signals[2];

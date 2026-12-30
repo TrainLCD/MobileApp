@@ -7,7 +7,13 @@ export type GradualBrakeOptions = {
   intermediate?: 'brake' | 'longBrake' | 'resume';
   launch?: number;
   launchTurn?: 'coast' | 'continue';
-  afterTurn?: { tick: number; force: number; vibration?: number };
+  extraTurn?: readonly [from: number, until: number];
+  afterTurn?: {
+    tick: number;
+    force: number;
+    vibration?: number;
+    halfPeriod?: number;
+  };
 };
 
 // At 53 s the pressure clock reads 50.3 s. Over the last two seconds
@@ -22,14 +28,21 @@ export function gradualBrakeSample(
     intermediate,
     launch = 0.8,
     launchTurn,
+    extraTurn,
     afterTurn,
   }: GradualBrakeOptions = {}
 ) {
   const timestamp = i / 10;
   const turn = launchTurn ? Math.min(9, Math.max(i - 25, 0)) : 0;
-  const yaw = ((turn + Math.max(i - 510, 0)) * Math.PI) / 30;
-  const rotating = (launchTurn && i > 25 && i < 35) || i > 510;
-  // Accelerate, coast, then brake. Only the phone turns during release.
+  const extra = extraTurn
+    ? Math.max(0, Math.min(i + 1, extraTurn[1]) - extraTurn[0])
+    : 0;
+  const yaw = ((turn + extra + Math.max(i - 510, 0)) * Math.PI) / 30;
+  const rotating =
+    (launchTurn && i > 25 && i < 35) ||
+    (extraTurn && i >= extraTurn[0] && i < extraTurn[1]) ||
+    i > 510;
+  // Accelerate, coast, then brake. A second turn accompanies release.
   let force = 0;
   if (i >= 10 && i < 35) force = -launch;
   if (launchTurn === 'continue' && i >= 35 && i < 100) force = -0.55;
@@ -50,7 +63,8 @@ export function gradualBrakeSample(
   if (intermediate === 'resume' && i >= 240 && i < 280) force = -0.55;
   // Vary the end of coasting relative to the four-second boundary.
   if (afterTurn?.vibration && i >= 35 && i < afterTurn.tick)
-    force = afterTurn.vibration * (-1) ** i;
+    force =
+      afterTurn.vibration * (-1) ** Math.floor(i / (afterTurn.halfPeriod ?? 1));
   if (afterTurn && i >= afterTurn.tick && i < afterTurn.tick + 40)
     force = afterTurn.force;
   const x = force * Math.cos(yaw);

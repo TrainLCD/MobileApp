@@ -1149,6 +1149,46 @@ test.each<GradualBrakeCase>([
     afterTurn: { tick: 80, force: -0.55, vibration: 0.18 },
     expected: false,
   },
+  {
+    name: 'alternating vibration while turning from 4 to 8 seconds',
+    launchTurn: 'coast',
+    phase: 'traction',
+    extraTurn: [40, 80],
+    afterTurn: { tick: 80, force: 0.55, vibration: 0.18 },
+    expected: false,
+  },
+  {
+    name: 'slower vibration while turning after an acceleration departure',
+    moving: false,
+    launchTurn: 'coast',
+    phase: 'traction',
+    extraTurn: [35, 80],
+    afterTurn: { tick: 80, force: 0.55, vibration: 0.18, halfPeriod: 3 },
+    expected: false,
+  },
+  {
+    name: 'uninterrupted acceleration through a longer turn',
+    launchTurn: 'continue',
+    extraTurn: [35, 80],
+    afterTurn: { tick: 80, force: -0.55 },
+    expected: true,
+  },
+  {
+    name: 'reacceleration after a brake immediately following a longer turn',
+    launchTurn: 'continue',
+    phase: 'traction',
+    extraTurn: [35, 80],
+    afterTurn: { tick: 80, force: 0.55 },
+    expected: false,
+  },
+  {
+    name: 'a reversal within the last second of a turn',
+    launchTurn: 'continue',
+    phase: 'traction',
+    extraTurn: [35, 80],
+    afterTurn: { tick: 72, force: 0.55 },
+    expected: false,
+  },
   { name: 'gap at model boundary', gap: true, expected: false },
   { name: 'force before a held stop', held: true, expected: false },
 ])(
@@ -1263,6 +1303,7 @@ test.each([
       expect(saved.earlier_force).toEqual(state.trial.earlier_force ?? null);
       if (i === 282) {
         expect(saved.earlier_force.lastActive).toBeCloseTo(3.4);
+        expect(saved.earlier_force.net.count).toBe(2);
         expect(saved.earlier_force.tentative[0]).toBeLessThan(0);
         expect(saved.earlier_force.drive).toBeNull();
       }
