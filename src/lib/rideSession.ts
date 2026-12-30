@@ -17,6 +17,118 @@ function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+const validPoint = (value: unknown) =>
+  record(value) &&
+  Number.isFinite(value.latitude) &&
+  Number.isFinite(value.longitude);
+
+function validFix(value: unknown) {
+  return (
+    record(value) &&
+    validPoint(value.point) &&
+    nullableNumber(value.timestamp) &&
+    Number.isFinite(value.nowMs) &&
+    typeof value.ios === 'boolean' &&
+    nullableNumber(value.accuracy) &&
+    typeof value.positiveInfinity === 'boolean' &&
+    nullableNumber(value.maxAccuracy) &&
+    typeof value.etaRejected === 'boolean'
+  );
+}
+
+function validReference(value: unknown) {
+  if (!record(value)) return false;
+  const { previous, rejections, pending, candidate } = value;
+  return (
+    typeof rejections === 'number' &&
+    Number.isInteger(rejections) &&
+    rejections >= 0 &&
+    rejections < 5 &&
+    typeof pending === 'boolean' &&
+    (candidate === null || validFix(candidate)) &&
+    (previous === null ||
+      (Array.isArray(previous) &&
+        previous.length === 2 &&
+        validFix(previous[0]) &&
+        validPoint(previous[1])))
+  );
+}
+
+// Pipeline::Restore needs both platform references, even if only one has
+// been used. gps/filter.rs keeps 12 samples and resyncs on rejection 5.
+function validCheckpoint(event: GpsEvent, result: unknown, snapshot: unknown) {
+  if (typeof snapshot !== 'string') return false;
+  const state: unknown = JSON.parse(snapshot);
+  if (!record(state) || !record(state.filter)) return false;
+  const { filter, accepted, last_timestamp: timestamp } = state;
+  if (
+    event.op === 'begin' &&
+    result !== 'rejectedAsDuplicate' &&
+    timestamp !== event.timestamp
+  )
+    return false;
+  if (event.op === 'resetClock' && timestamp !== 0) return false;
+  if (
+    event.op === 'finish' &&
+    record(result) &&
+    result.outcome === 'accepted' &&
+    (!record(accepted) ||
+      !record(result.point) ||
+      accepted.latitude !== result.point.latitude ||
+      accepted.longitude !== result.point.longitude)
+  )
+    return false;
+  return (
+    Number.isFinite(timestamp) &&
+    (accepted === null || validPoint(accepted)) &&
+    Array.isArray(filter.history) &&
+    filter.history.length <= 12 &&
+    filter.history.every(Number.isFinite) &&
+    typeof filter.skip_smoothing === 'boolean' &&
+    typeof filter.outlier === 'boolean' &&
+    typeof filter.underground === 'boolean' &&
+    validReference(filter.ios) &&
+    validReference(filter.standard)
+  );
+}
+
+export function validEstimate(reply: unknown) {
+  return (
+    record(reply) &&
+    typeof reply.arrivalCandidate === 'boolean' &&
+    (reply.phase === 'waiting' ||
+      reply.phase === 'accelerating' ||
+      reply.phase === 'cruising' ||
+      reply.phase === 'braking' ||
+      reply.phase === 'stopped' ||
+      reply.phase === 'invalid') &&
+    Number.isFinite(reply.distanceM) &&
+    Number.isFinite(reply.imuDistanceM) &&
+    Number.isFinite(reply.speedMps) &&
+    Number.isFinite(reply.imuSpeedMps) &&
+    Number.isFinite(reply.sigmaM) &&
+    nullableNumber(reply.elapsedSeconds)
+  );
+}
+
+export function validMotionDecision(d: unknown, timeMs: number) {
+  return (
+    d === null ||
+    (record(d) &&
+      d.timeMs === timeMs &&
+      phase(d.guardedRestart) &&
+      phase(d.baseline) &&
+      phase(d.magnetic) &&
+      (d.assistedPhase === undefined || phase(d.assistedPhase)) &&
+      (d.accelerationStartMs === undefined ||
+        Number.isFinite(d.accelerationStartMs)) &&
+      (d.vibrationStartMs === undefined ||
+        Number.isFinite(d.vibrationStartMs)) &&
+      nullableNumber(d.stopProbability) &&
+      nullableNumber(d.magneticSd))
+  );
+}
+
 // Check before any clock, callback or recovery counter is committed. A quiet
 // motion still has a result frame. Only its decision may be null.
 function validReply(event: Event, reply: unknown) {
@@ -33,15 +145,7 @@ function validReply(event: Event, reply: unknown) {
       if (reply.lastMotionTimeMs === null) return d === null;
       return (
         reply.lastMotionTimeMs === event.sample.timeMs &&
-        (d === null ||
-          (record(d) &&
-            d.timeMs === event.sample.timeMs &&
-            phase(d.guardedRestart) &&
-            phase(d.baseline) &&
-            phase(d.magnetic) &&
-            (d.assistedPhase === undefined || phase(d.assistedPhase)) &&
-            nullableNumber(d.stopProbability) &&
-            nullableNumber(d.magneticSd)))
+        validMotionDecision(d, event.sample.timeMs)
       );
     }
     case 'trialStatus':
@@ -58,25 +162,14 @@ function validReply(event: Event, reply: unknown) {
     case 'snapshot':
     case 'observe':
     case 'invalidate':
-      return (
-        record(reply) &&
-        typeof reply.arrivalCandidate === 'boolean' &&
-        (reply.phase === 'waiting' ||
-          reply.phase === 'accelerating' ||
-          reply.phase === 'cruising' ||
-          reply.phase === 'braking' ||
-          reply.phase === 'stopped' ||
-          reply.phase === 'invalid') &&
-        Number.isFinite(reply.distanceM) &&
-        Number.isFinite(reply.imuDistanceM) &&
-        Number.isFinite(reply.speedMps) &&
-        Number.isFinite(reply.imuSpeedMps) &&
-        Number.isFinite(reply.sigmaM) &&
-        nullableNumber(reply.elapsedSeconds)
-      );
+      return validEstimate(reply);
     case 'gps': {
-      const result =
-        event.checkpoint && Array.isArray(reply) ? reply[0] : reply;
+      let result = reply;
+      if (event.checkpoint && Array.isArray(reply)) {
+        if (reply.length !== 2 || !validCheckpoint(event, reply[0], reply[1]))
+          return false;
+        result = reply[0];
+      }
       switch (event.op) {
         case 'probe':
           return typeof result === 'boolean';
@@ -94,12 +187,7 @@ function validReply(event: Event, reply: unknown) {
             typeof result.skipSmoothing !== 'boolean'
           )
             return false;
-          if (result.outcome === 'accepted')
-            return (
-              record(result.point) &&
-              Number.isFinite(result.point.latitude) &&
-              Number.isFinite(result.point.longitude)
-            );
+          if (result.outcome === 'accepted') return validPoint(result.point);
           return (
             result.outcome === 'rejectedByAccuracy' ||
             result.outcome === 'rejectedBySpeed' ||
