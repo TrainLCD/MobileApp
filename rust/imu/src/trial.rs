@@ -100,6 +100,8 @@ pub(super) struct Observation {
     acceleration_start_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     vibration_start_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    guarded_restart_start_ms: Option<f64>,
     baseline: Phase,
     magnetic: Phase,
     pub(super) guarded_restart: Phase,
@@ -1093,6 +1095,17 @@ impl Trial {
             baseline: self.baseline.phase,
             magnetic: self.magnetic.phase,
             guarded_restart: phase,
+            guarded_restart_start_ms: if guarded == Stop
+                && phase == Running
+                && previous == Running
+                && effective == Running
+            {
+                self.guarded
+                    .acceleration_at(t)
+                    .or_else(|| self.guarded.vibration_at(t))
+            } else {
+                None
+            },
             assisted_phase: (compare || self.committed.is_some()).then_some(effective),
             resumed_unassisted: resumed,
             comparison_changed: changed,

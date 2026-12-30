@@ -105,7 +105,6 @@ import {
 import {
   type ComparisonStop,
   ImuStopRecovery,
-  type MotionRun,
   matchesRecoveryRun,
 } from '~/utils/imuStopRecovery';
 import { getTimetableService } from '~/utils/isPass';
@@ -723,13 +722,11 @@ export const DevImuArrival = () => {
         distance,
         earlyFix,
         recover,
-        motionRun,
         comparison,
       }: {
         distance?: boolean;
         earlyFix?: LocationObject;
         recover?: boolean;
-        motionRun?: MotionRun;
         comparison?: ComparisonStop;
       } = {}
     ) => {
@@ -745,7 +742,7 @@ export const DevImuArrival = () => {
             )
           : undefined;
       if (comparison && !recovery) return false;
-      const run = recovery?.run ?? motionRun;
+      const run = recovery?.run;
       const visit = store.get(telemetryEnabledAtom)
         ? rideTrace(store).context
         : undefined;
@@ -875,12 +872,11 @@ export const DevImuArrival = () => {
         ride.awaitingMovingSpeed = false;
         ride.backgroundedWhileRunning = false;
       }
-      let motionRun: MotionRun | undefined;
       if (ride.phase === 'running') {
         if (ride.recovery.waitForMotion(phase, observation?.guardedRestart))
           return;
         const departure = store.get(activeImuDepartureAtom);
-        motionRun = ride.recovery.observeStop(
+        ride.recovery.observeStop(
           phase,
           observation,
           timeMs,
@@ -1031,7 +1027,6 @@ export const DevImuArrival = () => {
           applyArrival(timeMs, {
             earlyFix,
             recover: ride.pendingStopArrival,
-            motionRun,
           })
         ) {
           acceptStop(timeMs);

@@ -1738,6 +1738,88 @@ describe('Canary ETA for a single rail leg', () => {
       }
     );
 
+    it.each([0.1, 4, 16])(
+      'uses the live stop after motion leads by %s seconds',
+      (lead) => {
+        const { store, stepBy, a, c } = begin();
+        stepBy(100, 'running', 'stop');
+        stepBy(30, 'running', 'running');
+        stepBy(100 - lead, 'running', 'stop');
+        expect(store.get(stationAtom)).toBe(a);
+        stepBy(lead, 'stop', 'stop', rebound);
+        expect(store.get(stationAtom)).toBe(c);
+        expect(store.get(stationForHeaderAtom)).toBe(c);
+      }
+    );
+
+    it.each([
+      'sustained',
+      'braking',
+      'fix',
+      'restart',
+      'motion restart',
+      'correction',
+      'gap',
+    ])(
+      'keeps a second missed visit only while confirming the same noisy dwell (%s)',
+      (reason) => {
+        const { store, stepBy, c, e, fix, route } = begin();
+        stepBy(100, 'running', 'stop');
+        stepBy(30, 'running', 'running');
+        stepBy(100, 'stop', 'stop');
+        expect(store.get(stationAtom)).toBe(c);
+        stepBy(30, 'running', 'running');
+        stepBy(100, 'running', 'stop');
+        stepBy(30, 'running', 'running');
+        const noisy = { magneticSd: 8 };
+        // At +110 s the live stop fits. Using +118 s at confirmation would not.
+        stepBy(110, 'stop', 'stop', noisy);
+        expect(store.get(stationAtom)).toBe(c);
+        if (reason === 'fix') fix(20, c);
+        if (reason === 'restart') stepBy(1, 'running', 'running');
+        if (reason === 'motion restart') stepBy(1, 'stop', 'running', noisy);
+        if (reason === 'gap') act(() => store.set(recordedRidePhaseAtom, null));
+        if (reason === 'correction')
+          act(() =>
+            store.set(manualStationCorrectionAtom, {
+              station: c,
+              stations: route,
+              location: null,
+            })
+          );
+        stepBy(reason === 'braking' ? 2 : 8, 'stop', 'stop', {
+          ...noisy,
+          brakeReleaseConfirmed: reason === 'braking',
+        });
+        if (reason === 'sustained' || reason === 'braking') {
+          expect(store.get(stationAtom)).toBe(e);
+          expect(store.get(lastImuArrivalAtom)?.etaRoute?.targetIndex).toBe(4);
+        } else {
+          stepBy(11, 'stop', 'stop');
+          expect(store.get(stationAtom)).not.toBe(e);
+        }
+      }
+    );
+
+    it.each([
+      [121000, 32, true],
+      [108000, 20, false],
+      [101000, 20, false],
+      [121001, 20, false],
+    ] as const)(
+      'separates dwell and travel at the motion onset (%s ms) before delayed confirmation',
+      (guardedRestartStartMs, confirmed, recover) => {
+        const { store, stepBy, a, c } = begin(false, (_, rows) => {
+          rows[1].departureCumulativeMinutes = 120 / 60;
+          rows[2].cumulativeMinutes = 220 / 60;
+        });
+        stepBy(100, 'running', 'stop');
+        stepBy(confirmed, 'running', 'running', { guardedRestartStartMs });
+        stepBy(120 - confirmed, 'stop', 'stop');
+        expect(store.get(stationAtom)).toBe(recover ? c : a);
+      }
+    );
+
     it.each(['expired', 'discarded', 'during dwell', 'after restart'])(
       'checks for accepted positions during the motion history (%s)',
       (sample) => {

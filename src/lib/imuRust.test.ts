@@ -4,6 +4,7 @@ import { rideEstimator, rideTrial } from './imuComparisonHarness';
 import { compareTrial, type ImuEvent, imuDifference } from './imuParity';
 import { ImuShadowEstimator, type Leg } from './imuShadow';
 import { ImuStopTrial } from './imuStopTrial';
+import { validMotionDecision } from './rideSession';
 
 jest.mock('expo-location', () => ({
   Accuracy: { Highest: 6, High: 4, Balanced: 3 },
@@ -181,6 +182,33 @@ test('the same trial forwards visit, pressure series and handoff in callback ord
   });
   expect(events[6]).toMatchObject({ pressure: { series: null } });
   expect(events[7]).toMatchObject({ pressure: undefined });
+});
+
+test('validates optional motion restart times before accepting a native update', () => {
+  const decision = {
+    timeMs: 13000,
+    baseline: 'running',
+    magnetic: 'running',
+    assistedPhase: 'running',
+    guardedRestart: 'running',
+    stopProbability: null,
+    magneticSd: null,
+  };
+  expect(validMotionDecision(decision, decision.timeMs)).toBe(true);
+  for (const guardedRestartStartMs of [
+    1000,
+    13000,
+    13001,
+    Number.NaN,
+    '1000',
+  ]) {
+    expect(
+      validMotionDecision(
+        { ...decision, guardedRestartStartMs },
+        decision.timeMs
+      )
+    ).toBe(guardedRestartStartMs === 1000 || guardedRestartStartMs === 13000);
+  }
 });
 
 test('the replay gate compares optional flags, score tolerance and exact decision time', () => {

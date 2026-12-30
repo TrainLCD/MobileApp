@@ -61,6 +61,8 @@ export type StopTrialObservation = {
   timeMs: number;
   accelerationStartMs?: number;
   vibrationStartMs?: number;
+  /** Motion restarted without a departure in the live guidance phase. */
+  guardedRestartStartMs?: number;
   baseline: StopTrialPhase;
   magnetic: StopTrialPhase;
   guardedRestart: StopTrialPhase;
@@ -4125,6 +4127,14 @@ export class ImuStopTrial {
     }
     const accelerationStartMs = this.liveDetector.confirmedAccelerationAt(t);
     const vibrationStartMs = this.liveDetector.confirmedVibrationAt(t);
+    const guardedRestartStartMs =
+      guardedRestart === 'stop' &&
+      guardedPhase === 'running' &&
+      previousAssisted === 'running' &&
+      effectivePhase === 'running'
+        ? (this.guardedRestart.confirmedAccelerationAt(t) ??
+          this.guardedRestart.confirmedVibrationAt(t))
+        : null;
     return {
       timeMs: t,
       ...(previousAssisted !== 'running' &&
@@ -4137,6 +4147,7 @@ export class ImuStopTrial {
       baseline: this.baseline.phase,
       magnetic: this.magnetic.phase,
       guardedRestart: guardedPhase,
+      ...(guardedRestartStartMs != null && { guardedRestartStartMs }),
       ...((compare || this.committedGuidance) && {
         assistedPhase: effectivePhase,
       }),

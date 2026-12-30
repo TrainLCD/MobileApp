@@ -573,6 +573,59 @@ test.each([100, 117, 250, 50])(
   }
 );
 
+test.each(['acceleration', 'vibration'])(
+  'backdates a motion-only restart from %s without a second live departure',
+  (kind) => {
+    const run = replay();
+    const source = new ImuStopTrial();
+    const pressure = new BarometerWindow();
+    for (let i = 0; i <= 250; i++) {
+      const t = i * 100;
+      source.addField(t, 50 + 10 * (i % 2));
+      source.step(
+        sample(t, i >= 40 && i < 65 ? 0.6 : 0),
+        true,
+        undefined,
+        pressure
+      );
+    }
+    // Restore the divergent state after motion stopped while the assisted
+    // detector kept running. Both engines receive the same checkpoint.
+    const running = ImuStopTrial.checkpoint(source).guarded;
+    source.syncStopped(25000);
+    const trial = run.restoreTrial({
+      ...ImuStopTrial.checkpoint(source),
+      assisted: running,
+    });
+    const starts: number[] = [];
+    for (let i = 251; i <= 550; i++) {
+      const t = i * 100;
+      trial.addField(t, 50 + 10 * (i % 2));
+      const x = i < 300 ? 0 : kind === 'acceleration' ? 0.65 : 0.25 * (-1) ** i;
+      const obs = trial.step(
+        sample(
+          t,
+          x,
+          2,
+          0,
+          i >= 300 && kind === 'vibration' ? 0.2 * Math.sin(i * 1.3) : 0
+        ),
+        true,
+        undefined,
+        pressure
+      );
+      if (obs?.guardedRestartStartMs == null) continue;
+      expect(obs.guardedRestart).toBe('running');
+      expect(obs.assistedPhase).toBe('running');
+      expect(obs.accelerationStartMs).toBeUndefined();
+      expect(obs.vibrationStartMs).toBeUndefined();
+      starts.push(t - obs.guardedRestartStartMs);
+    }
+    run.verify();
+    expect(starts).toEqual([kind === 'acceleration' ? 1100 : 12000]);
+  }
+);
+
 test('pressure series, vibration departure, commit and resume without assistance', () => {
   const run = replay();
   const trial = run.trial();

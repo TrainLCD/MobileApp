@@ -87,7 +87,7 @@ type PressureRestart = {
 };
 
 type RestartRun = HeldStopRun | OriginRun | PressureRestart;
-export type MotionRun = {
+type MotionRun = {
   kind: 'motion-run';
   stopObservedAt: number;
   departure: Departure;
@@ -127,6 +127,7 @@ export class ImuStopRecovery {
     firstSampleAt?: number;
     pressureOnly: boolean;
     motionCandidate?: Departure;
+    motionRun?: MotionRun;
     simultaneousStop: boolean;
     attempt?: {
       fixTimestamp?: number;
@@ -177,7 +178,14 @@ export class ImuStopRecovery {
   waitForMotion(phase: StopTrialPhase | null, motion?: StopTrialPhase) {
     // Motion can restart on the very sample that pressure finally calls a
     // stop. Retire the comparison before acting on that pressure transition.
-    if (motion === 'running' && this.stop?.attempt?.comparison) {
+    // When guidance keeps running, observeStop still needs this dwell to
+    // record the restart before retiring the comparison.
+    if (
+      phase !== 'running' &&
+      motion === 'running' &&
+      this.stop?.attempt?.comparison
+    ) {
+      this.motionRun = undefined;
       this.motionStopped = false;
       this.stop = undefined;
       this.run = undefined;
@@ -205,28 +213,31 @@ export class ImuStopRecovery {
     // previous stop. Only a new motion transition can precede the live stop.
     const wasStopped = this.motionStopped;
     this.motionStopped = observation?.guardedRestart === 'stop';
-    // A comparison can see an entire platform stop while assisted guidance
-    // keeps running. Never publish that edge alone or reuse a run on retry.
-    const prior = this.motionRun;
-    if (phase === 'stop' || (this.motionStopped && !wasStopped))
+    // Keep the preceding run through a motion-first stop. A restart
+    // without live confirmation ends that dwell and invalidates the run.
+    if (wasStopped && !this.motionStopped) {
       this.motionRun = undefined;
-    if (
-      phase === 'running' &&
-      observation?.guardedRestart === 'running' &&
-      this.stop?.motionCandidate &&
-      departure &&
-      this.stop.motionCandidate.leg === departure.leg &&
-      first &&
-      departure.etaDeparture === first &&
-      sensorMs > this.stop.sensorMs
-    ) {
-      this.motionRun = {
-        kind: 'motion-run',
-        stopObservedAt: this.stop.observedAt,
-        departure: this.stop.motionCandidate,
-        stopSeconds: (this.stop.sensorMs - first.sensorMs) / 1000,
-        restartSeconds: (sensorMs - first.sensorMs) / 1000,
-      };
+      const candidate = this.stop?.motionCandidate;
+      const restartMs = observation?.guardedRestartStartMs ?? sensorMs;
+      if (
+        phase === 'running' &&
+        observation?.guardedRestart === 'running' &&
+        this.stop &&
+        candidate &&
+        candidate.leg === departure?.leg &&
+        first &&
+        departure.etaDeparture === first &&
+        restartMs > this.stop.sensorMs &&
+        restartMs <= sensorMs
+      ) {
+        this.motionRun = {
+          kind: 'motion-run',
+          stopObservedAt: this.stop.observedAt,
+          departure: candidate,
+          stopSeconds: (this.stop.sensorMs - first.sensorMs) / 1000,
+          restartSeconds: (restartMs - first.sensorMs) / 1000,
+        };
+      }
     }
     // With no fix at the previous dwell only a live stop can locate us.
     // A motion-only disagreement must neither start nor consume that stop.
@@ -244,14 +255,10 @@ export class ImuStopRecovery {
         (phase !== 'stop' || observation?.tunnelStop !== 'scoredRebound')
       )
         this.run = undefined;
-      if (this.stop) {
-        if (phase === 'stop') this.stop.motionCandidate = undefined;
-        return;
-      }
       const observedAt = Date.now();
       // GPS may run first in the same millisecond as this stop edge. A
       // duplicate delivery is not guaranteed to notify subscribers again.
-      this.stop = {
+      this.stop ??= {
         sensorMs,
         observedAt,
         firstSampleAt:
@@ -275,20 +282,25 @@ export class ImuStopRecovery {
           observation.tunnelStop === 'pressureOnly',
       };
       this.latestSampleAt = Number.NEGATIVE_INFINITY;
+      if (phase !== 'stop') return;
+      // Freeze eligibility at the live edge, even if motion arrived first.
+      // forArrival consumes this candidate only after confirmation.
+      this.stop.motionCandidate = undefined;
+      const prior = this.motionRun;
+      this.motionRun = undefined;
       if (
-        phase === 'stop' &&
         prior &&
         first &&
         observation &&
         prior.departure.etaDeparture === first &&
         this.lastFixMs < prior.stopObservedAt - LOCATION_TIME_INTERVAL &&
         (prior.departure.ambiguousStopAt == null ||
-          this.stop.simultaneousStop) &&
+          (this.motionStopped && observation.tunnelStop !== 'pressureOnly')) &&
         (this.motionStopped ||
           observation.pressureReleaseConfirmed ||
           observation.brakeReleaseConfirmed)
       )
-        return prior;
+        this.stop.motionRun = prior;
     } else if (!this.motionStopped && this.stop) {
       // No pressure confirmation before motion resumed. Do not pair signals
       // from opposite sides of an intervening stop.
@@ -298,6 +310,8 @@ export class ImuStopRecovery {
   }
 
   observeDwell(motion?: StopTrialPhase) {
+    // A motion restart can precede the live one during noise confirmation.
+    if (this.stop && motion === 'running') this.stop.motionRun = undefined;
     // Motion can confirm the stop after the pressure transition. Once it
     // does, a later return to running does not make this a weak stop again.
     if (this.stop && motion !== 'running') this.stop.pressureOnly = false;
@@ -342,6 +356,11 @@ export class ImuStopRecovery {
     const age = now - fix.timestamp;
     if (!(age >= 0 && age <= LOCATION_TIME_INTERVAL)) return;
     this.afterMotionRecovery = false;
+    this.motionRun = undefined;
+    if (this.stop) {
+      this.stop.motionCandidate = undefined;
+      this.stop.motionRun = undefined;
+    }
     if (!this.stop && !this.run) return;
     if (this.stop) {
       const { fixes, observedAt, attempt, sensorMs } = this.stop;
@@ -491,7 +510,14 @@ export class ImuStopRecovery {
     comparison?: Departure
   ) {
     const { stop, run } = this;
-    if (!stop || (!run && !comparison)) return;
+    if (!stop) return;
+    if (!comparison && stop.motionRun) {
+      const motionRun = stop.motionRun;
+      stop.motionRun = undefined;
+      if (!run || (run.kind === 'held-stop' && !run.stopFix))
+        return { run: motionRun, elapsed };
+    }
+    if (!run && !comparison) return;
     if (run?.kind === 'pressure-restart') {
       // Use only the time at this stop edge. No retry during the dwell.
       this.run = undefined;
