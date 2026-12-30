@@ -42,7 +42,10 @@ pub(super) enum Input {
         data: sensor::Measurement,
         distance: bool,
     },
-    Clock,
+    Clock {
+        #[serde(default)]
+        include_departure: bool,
+    },
     Cursor,
     Checkpoint,
     Take,
@@ -76,6 +79,9 @@ pub(super) struct Feed {
     moving: bool,
     last: Option<f64>,
     wake: Option<f64>,
+    // A checkpoint restores the running state, but never re-emits its edge.
+    // Retain only the current run's original sparse update, not its samples.
+    departure: Option<String>,
     pressure: Option<(Option<u64>, Vec<Reading>)>,
     offset: usize,
     history: Vec<Record>,
@@ -313,7 +319,15 @@ impl Session {
                     feed.record(Record::Field { time_ms, magnitude });
                 }
             }
-            Clock => return Ok(serde_json::json!(feed.last).to_string()),
+            Clock { include_departure } => {
+                if include_departure
+                    && self.trial.running()
+                    && let Some(departure) = &feed.departure
+                {
+                    return Ok(serde_json::json!([feed.last, departure]).to_string());
+                }
+                return Ok(serde_json::json!(feed.last).to_string());
+            }
             Cursor => return Ok((feed.offset + feed.history.len()).to_string()),
             Take if !feed.checkpoint => {
                 let data = serde_json::to_string(&(feed.offset, &feed.history))
@@ -405,6 +419,7 @@ impl Session {
                     let reset = gap && !preserve;
                     if reset {
                         self.trial = Trial::new();
+                        feed.departure = None;
                         feed.offset += feed.history.len();
                         feed.history.clear();
                         feed.record(Record::ResetTrial);
@@ -429,6 +444,7 @@ impl Session {
                     let pressure = feed.evidence(t);
                     let calibrating = self.trial.calibrating();
                     let before = self.trial.last();
+                    let was_running = self.trial.running();
                     let decision = self.trial.step(sample, feed.magnetic, feed.leg, pressure);
                     feed.record(Record::Motion {
                         sample,
@@ -450,8 +466,14 @@ impl Session {
                         || decision.is_some()
                         || calibrating != self.trial.calibrating()
                     {
-                        return Ok(serde_json::json!({"timeMs":t,"decision":decision,"gap":gap,"reset":reset,"invalid":invalid,
-                            "calibrating":self.trial.calibrating(),"aboveThresholdMs":self.trial.status().1}).to_string());
+                        let update = serde_json::json!({"timeMs":t,"decision":decision,"gap":gap,"reset":reset,"invalid":invalid,
+                            "calibrating":self.trial.calibrating(),"aboveThresholdMs":self.trial.status().1}).to_string();
+                        if !self.trial.running() {
+                            feed.departure = None;
+                        } else if !was_running && decision.is_some() {
+                            feed.departure = Some(update.clone());
+                        }
+                        return Ok(update);
                     }
                 }
             }

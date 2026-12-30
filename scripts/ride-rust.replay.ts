@@ -1198,6 +1198,20 @@ test.each([
   'corruptMissing',
   'corruptEstimate',
   'corruptDepartureEstimate',
+  'queuedDepartureContext',
+  'queuedDepartureSwitch',
+  'queuedDepartureRemove',
+  'queuedDepartureDelivered',
+  'queuedDepartureVisit',
+  'queuedDepartureReset',
+  'queuedDepartureBackground',
+  'queuedDepartureCorrupt',
+  'queuedDepartureInactive',
+  'queuedDepartureInactiveSwitch',
+  'queuedDepartureInactiveVisit',
+  'queuedDepartureInactiveRevisit',
+  'queuedDepartureInactiveFirstFix',
+  'queuedDepartureInactiveDelivered',
   'corruptPair',
   'corruptPartial',
   'corruptField',
@@ -1233,7 +1247,7 @@ test.each([
       require('~/lib/imuRust') as typeof import('~/lib/imuRust');
     const { startImuWindow } =
       require('~/lib/imuMetrics') as typeof import('~/lib/imuMetrics');
-    const { startNativeRide } =
+    const { startNativeRide, discardPendingDeparture } =
       require('~/lib/nativeRideMotion') as typeof import('~/lib/nativeRideMotion');
     const { liveCommand } =
       require('~/lib/imuHandoff') as typeof import('~/lib/imuHandoff');
@@ -1281,8 +1295,11 @@ test.each([
     const resume = jest.fn(() => {
       stream = startNativeRide({ ...options, previousMs: 1500 }, stream);
     });
+    let active = true;
     const options = {
       owner: {},
+      originObservedAt:
+        failure === 'queuedDepartureInactiveFirstFix' ? undefined : 1000,
       resume: recover ? resume : undefined,
       retry,
       store,
@@ -1293,14 +1310,19 @@ test.each([
       previousMs: null,
       moving: false,
       startMidLeg: false,
-      current: () => true,
+      current: () => active,
       diagnostic: jest.fn(),
       accept,
       clock,
       keepGap: () => false,
       wakeAfterMs: () => null,
     };
-    stream = startNativeRide(options);
+    const replaced = jest.fn();
+    stream = startNativeRide(
+      failure === 'queuedDepartureSwitch'
+        ? { ...options, accept: replaced, current: () => false }
+        : options
+    );
     if (failure === 'missingStream') {
       expect(stream).toBeUndefined();
       expect(startNativeRide(options)).toBeUndefined();
@@ -1321,14 +1343,13 @@ test.each([
     expect(stream).toBeDefined();
     const [id, t, d] = startRide.mock.calls[0];
     const [, emit] = (addListener as jest.Mock).mock.calls[0];
-    if (failure === 'corruptDepartureEstimate') {
+    if (failure.includes('Departure')) {
       // Use the departure fixture from imuStopTrial.test.ts. The restored
       // classifier is already running and will not announce this edge again.
-      let result: unknown;
-      for (let i = 0; i <= 50; i++) {
+      const motion = (i: number) => {
         const timestamp = i / 10;
         const x = i < 40 ? 0 : 0.5;
-        result = liveCommand(t, {
+        return liveCommand(t, {
           op: 'motion',
           distance: false,
           data: {
@@ -1337,12 +1358,148 @@ test.each([
             rotationRate: { timestamp, alpha: 0, beta: 0, gamma: 0 },
           },
         });
-      }
+      };
+      for (let i = 0; i < 50; i++) motion(i);
+      const result = motion(50);
       const departure = {
         guardedRestart: 'running',
         accelerationStartMs: 3900,
       };
       expect(result).toMatchObject({ timeMs: 5000, decision: departure });
+      if (failure !== 'corruptDepartureEstimate') {
+        const packet = { id, trial: JSON.stringify(result), distance: 'null' };
+        if (failure === 'queuedDepartureDelivered') emit(packet);
+        // The last native clock may be later than the queued decision.
+        const reset = failure === 'queuedDepartureReset';
+        const background = failure === 'queuedDepartureBackground';
+        const last = reset || background ? 5600 : 5100;
+        if (reset || background) {
+          liveCommand(t, { op: 'context', keepGap: false, background });
+          expect(motion(56)).toMatchObject({ gap: true, reset });
+        } else motion(51);
+        expect(liveCommand(t, { op: 'clock' })).toBe(last);
+        if (failure.startsWith('queuedDepartureInactive')) {
+          const delivered = failure === 'queuedDepartureInactiveDelivered';
+          const changed = failure === 'queuedDepartureInactiveVisit';
+          const revisit = failure === 'queuedDepartureInactiveRevisit';
+          const switched = failure === 'queuedDepartureInactiveSwitch';
+          const wall = jest.spyOn(Date, 'now').mockReturnValue(30100);
+          const timer = jest
+            .spyOn(require('~/utils/monotonicNow'), 'monotonicNow')
+            .mockReturnValue(15100);
+          if (delivered) emit(packet);
+          active = false;
+          stream?.remove();
+          emit(packet);
+          expect(accept).toHaveBeenCalledTimes(delivered ? 1 : 0);
+          if (delivered) expect(clock).toHaveBeenCalledWith(last);
+          else expect(clock).not.toHaveBeenCalled();
+          if (changed) {
+            const stopTime = discardPendingDeparture(options.owner);
+            expect(stopTime).toBe(last);
+            trial.syncStopped(last);
+          }
+          if (switched) engine.switchTo('typescript');
+          wall.mockReturnValue(80000);
+          timer.mockReturnValue(55000);
+          active = true;
+          const resumed = jest.fn();
+          const next = startNativeRide({
+            ...options,
+            owner: changed ? {} : options.owner,
+            originObservedAt: revisit ? 75000 : 1000,
+            previousMs: delivered || changed ? last : 4900,
+            accept: resumed,
+          });
+          expect(!!next).toBe(!switched);
+          if (changed || delivered || revisit) {
+            if (revisit) expect(clock).toHaveBeenCalledWith(last);
+            expect(resumed).not.toHaveBeenCalled();
+          } else {
+            expect(resumed).toHaveBeenCalledWith(
+              expect.objectContaining({
+                timeMs: 5000,
+                confirmedAt: { observedAtMs: 30000, clockMs: 15000 },
+                decision: expect.objectContaining(departure),
+              })
+            );
+            expect(clock).toHaveBeenCalledWith(last);
+            expect(resumed.mock.invocationCallOrder[0]).toBeLessThan(
+              clock.mock.invocationCallOrder[0]
+            );
+          }
+          expect(discardPendingDeparture(options.owner)).toBeUndefined();
+          if (next) {
+            // Exactly 500 ms after the last sample is still the same window.
+            expect(startRide.mock.calls[1][1]).toBe(t);
+            liveCommand(t, {
+              op: 'context',
+              keepGap: false,
+              background: false,
+              wakeAfterMs: 0,
+            });
+            expect(motion(56)).toMatchObject({ gap: false, reset: false });
+            next.remove();
+          }
+          emit(packet);
+          expect(resumed).toHaveBeenCalledTimes(
+            changed || delivered || revisit ? 0 : 1
+          );
+          finish();
+          return;
+        }
+        const corrupt = failure === 'queuedDepartureCorrupt';
+        if (corrupt) {
+          const original = t.send.bind(t);
+          jest
+            .spyOn(t, 'send')
+            .mockImplementation((event) =>
+              JSON.parse(event as string).input?.op === 'clock'
+                ? JSON.stringify([last, '{'])
+                : original(event)
+            );
+        }
+        if (failure === 'queuedDepartureContext') {
+          const original = t.send.bind(t);
+          jest.spyOn(t, 'send').mockImplementation((event) => {
+            const reply = original(event);
+            return JSON.parse(event as string).input?.op === 'context'
+              ? null
+              : reply;
+          });
+          stream?.context?.();
+          expect(resume).toHaveBeenCalledTimes(1);
+          expect(engine.mode).toBe('rust');
+        } else if (failure === 'queuedDepartureVisit') {
+          stream?.prepare?.({});
+        } else {
+          engine.switchTo('typescript');
+          if (failure !== 'queuedDepartureRemove')
+            expect(startNativeRide(options, stream)).toBeUndefined();
+        }
+        stream?.remove();
+        emit(packet);
+        expect(replaced).not.toHaveBeenCalled();
+        expect(clock).toHaveBeenCalledWith(last);
+        if (reset || corrupt || failure === 'queuedDepartureVisit') {
+          expect(accept).not.toHaveBeenCalled();
+        } else {
+          expect(accept).toHaveBeenCalledTimes(1);
+          expect(accept).toHaveBeenCalledWith(
+            expect.objectContaining({
+              timeMs: 5000,
+              decision: expect.objectContaining(departure),
+            })
+          );
+          expect(accept.mock.invocationCallOrder[0]).toBeLessThan(
+            clock.mock.invocationCallOrder[0]
+          );
+          expect(trial.lastMotionTimeMs).toBe(last);
+        }
+        expect(retry).not.toHaveBeenCalled();
+        finish();
+        return;
+      }
       const packet = {
         id,
         trial: JSON.stringify(result),
