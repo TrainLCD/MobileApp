@@ -110,7 +110,7 @@ type Options = {
 export type RideSubscription = {
   remove(): void;
   context?(): void;
-  prepare?(owner: object | null): void;
+  prepare?(owner: object | null, next?: Options): void;
   refresh?(options: Options): boolean;
 };
 let sequence = 0;
@@ -135,7 +135,7 @@ export function startNativeRide(
     !liveTargets.has(trial) ||
     rawTrials.has(trial)
   ) {
-    previous?.prepare?.(null);
+    previous?.prepare?.(options.owner, options);
     return;
   }
   if (previous?.refresh?.(options)) return previous;
@@ -267,11 +267,20 @@ export function startNativeRide(
         moving: false,
       });
     if (estimator) configureDistance(estimator);
-    const clock = () => {
-      const last = command<number | null>({ op: 'clock' });
-      if (last !== null && !validTime(last))
+    const clock = (includeDeparture = false) => {
+      // Older binaries and ordinary clock reads return only the timestamp.
+      const reply = command<number | null | [number, string]>({
+        op: 'clock',
+        includeDeparture,
+      });
+      if (Array.isArray(reply)) {
+        if (!includeDeparture || reply.length !== 2 || !validTime(reply[0]))
+          throw new Error('Invalid IMU clock');
+        return { last: reply[0], departure: reply[1] };
+      }
+      if (reply !== null && !validTime(reply))
         throw new Error('Invalid IMU clock');
-      return last;
+      return { last: reply };
     };
     const context = () => {
       if (closed || paused || !options.current()) return;
@@ -308,7 +317,7 @@ export function startNativeRide(
         changed,
         clock: () => {
           try {
-            return clock();
+            return clock().last;
           } catch {
             controlFailed();
             return null;
@@ -480,6 +489,13 @@ export function startNativeRide(
           return;
         }
       }
+      deliver(result, traveled, receipt);
+    });
+    function deliver(
+      result: TrialUpdate | null,
+      traveled: { timeMs: number; estimate: Estimate } | null,
+      receipt: ReturnType<typeof received>
+    ) {
       const sensorMs = result?.timeMs ?? traveled?.timeMs;
       if (
         sensorMs == null ||
@@ -537,20 +553,41 @@ export function startNativeRide(
         })
       );
       context();
-    });
+    }
     dispose.push(() => listener.remove());
-    const advanceClock = () => {
-      const last = clock();
-      if (!partial && last != null) options.clock(last);
+    const advanceClock = (sameVisit: boolean) => {
+      // Freeze the producer first. Deliver a queued departure before the
+      // final sample time would make it stale. A partial packet owns its edge.
+      if (partial) return;
+      const { last, departure } = clock(sameVisit && options.current());
+      if (last == null) return;
+      if (departure != null) {
+        let update: TrialUpdate | null = null;
+        try {
+          update = readTrial(departure);
+        } catch {
+          // A malformed optional update must not discard a valid clock.
+        }
+        const decision = update?.decision;
+        if (
+          update &&
+          decision &&
+          update.timeMs <= last &&
+          (decision.assistedPhase ?? decision.guardedRestart) === 'running'
+        )
+          deliver(update, null, undefined);
+      }
+      options.clock(last);
     };
     stop = () => {
-      if (currentId === id) {
+      const active = currentId === id;
+      if (active) {
         currentId = '';
         bridge.stopRide(id);
         android?.setRideStream('', false);
         stopped = true;
       }
-      if (!paused) advanceClock();
+      if (!paused) advanceClock(active);
     };
     const connect = () => {
       if (android) {
@@ -565,12 +602,20 @@ export function startNativeRide(
       if (android) bridge.stopRide(id);
       else bridge.pauseRide(id);
     };
-    const prepare = (owner: object | null) => {
-      if (closed || paused || owner === options.owner) return;
+    const prepare = (owner: object | null, next?: Options) => {
+      if (closed || paused || (owner === options.owner && !next)) return;
+      // A mode change can coincide with React replacing the callbacks.
+      // Keep the delivered clock, just as for a same-visit refresh.
+      const sameVisit = owner === options.owner && next?.trial === trial;
+      if (sameVisit)
+        options = {
+          ...next,
+          previousMs: options.previousMs ?? next.previousMs,
+        };
       paused = true;
       try {
         pause();
-        advanceClock();
+        advanceClock(sameVisit && currentId === id);
         detach();
       } catch {
         fail();
@@ -598,7 +643,7 @@ export function startNativeRide(
         // distance estimator. Its queued estimates cannot describe a new leg.
         if (changedDistance || changedMagnetic) pause();
         if (changedDistance) {
-          distanceCutoff = clock();
+          distanceCutoff = clock().last;
           releaseDistance?.();
           releaseDistance = undefined;
           estimator = distanceSession();
