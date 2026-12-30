@@ -637,9 +637,244 @@ pub(super) fn rebound(frames: &[Frame], now: f64) -> bool {
             > std::f64::consts::FRAC_PI_2 + (excursion(brake) + excursion(intervals[0]))
 }
 
-// See hasProjectedRebound. Use a common horizontal plane even when the
+fn project_horizontal(f: &Frame) -> Option<Vector> {
+    let r = f.attitude?;
+    let timestamp = r.timestamp?;
+    // Even within GAP_MS, skew during a fast turn can mimic a reversal.
+    if ((f.seconds * 1000. - timestamp * 1000.) * f.signals[2]).abs() >= HANDLING_DEGREES * 1000. {
+        return None;
+    }
+    let (sa, ca) = r.alpha.sin_cos();
+    let (sb, cb) = r.beta.sin_cos();
+    let (sg, cg) = r.gamma.sin_cos();
+    let Vector { x, y, z } = f.horizontal;
+    let across = cg * x + sg * z;
+    let along = sb * (sg * x - cg * z) + cb * y;
+    Some(Vector {
+        x: ca * across - sa * along,
+        y: sa * across + ca * along,
+        z: 0.,
+    })
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct NetForce {
+    x: f64,
+    y: f64,
+    total: f64,
+    rotation: f64,
+    count: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+struct DirectionSupport {
+    heading: [f64; 2],
+    confirmed: bool,
+}
+
+// See observeEarlierForce. Summarize frames leaving the model window
+// without extending that window or retaining a second sample history.
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct EarlierForce {
+    pub departure: f64,
+    block: u64,
+    pub last: f64,
+    x: f64,
+    y: f64,
+    total: f64,
+    rotation: f64,
+    count: usize,
+    #[serde(rename = "lastActive")]
+    last_active: Option<f64>,
+    net: Option<NetForce>,
+    tentative: Option<[f64; 2]>,
+    #[serde(default)]
+    underway: bool,
+    #[serde(default)]
+    turn: f64,
+    #[serde(default)]
+    lateral: f64,
+    support: Option<DirectionSupport>,
+    pub drive: Option<[f64; 2]>,
+    pub braking: bool,
+}
+impl EarlierForce {
+    pub fn observe(prior: Option<Self>, f: &Frame, departure: f64, run_start: f64) -> Option<Self> {
+        const WIDTH: f64 = 2. * BRAKE_WINDOW / 1000.;
+        // A held stop can restart motion without changing the guidance departure.
+        let start = departure.max(run_start - DEPARTURE_SECONDS * 1000.);
+        let elapsed = f.seconds - start / 1000.;
+        if elapsed < 0. {
+            return None;
+        }
+        let prior = prior.filter(|p| p.departure == departure && f.seconds - p.last <= 0.25);
+        let block = (elapsed / WIDTH) as u64;
+        // Do not treat the first brake after a gap as a departure.
+        if prior.is_none() && (block != 0 || elapsed > 0.25) {
+            return None;
+        }
+        let mut next = prior.unwrap_or_else(|| Self {
+            departure,
+            underway: true,
+            ..Default::default()
+        });
+        // A turn can hide a coast. Use the net force over each departure
+        // interval, including rotating samples only as a veto.
+        if ((next.last - start / 1000.) / DEPARTURE_SECONDS).floor()
+            != (elapsed / DEPARTURE_SECONDS).floor()
+            && let Some(net) = next.net.take()
+            && net.count >= (4. * DEPARTURE_SECONDS) as usize
+            && net.rotation > MAX_ROTATION * net.count as f64
+        {
+            let size = net.x.hypot(net.y);
+            if size < (DEPARTURE_ACCEL / 2.) * net.count as f64 {
+                return None;
+            }
+            // One-second means can reject an opposing force but can
+            // never overwrite the initial four-second reference.
+            if let Some([x, y]) = next.tentative
+                && x * net.x + y * net.y <= -COHERENCE * net.total * x.hypot(y)
+            {
+                return None;
+            }
+        }
+        if block != next.block {
+            if elapsed - block as f64 * WIDTH > 0.25 {
+                return None;
+            }
+            let size = next.x.hypot(next.y);
+            let full = next.count >= (4. * WIDTH) as usize;
+            let count = next.count as f64;
+            let strong = full && size >= DEPARTURE_ACCEL * count;
+            // A turn can delay resolving the direction, but the force must
+            // persist until then. Never pick a brake after coasting.
+            if next.block == 0 && !strong {
+                return None;
+            }
+            let mut tentative = next.tentative;
+            let mut support = None;
+            if strong && size >= COHERENCE * next.total {
+                let heading = [next.x / size, next.y / size];
+                let conflicts = |[x, y]: [f64; 2]| x * heading[0] + y * heading[1] <= 0.;
+                // Disambiguation after handling requires stronger,
+                // independently supported evidence.
+                if let Some(initial) = tentative
+                    && conflicts(initial)
+                    && (next
+                        .support
+                        .as_ref()
+                        .is_none_or(|s| !s.confirmed || conflicts(s.heading))
+                        || size <= initial[0].hypot(initial[1]) * count)
+                {
+                    return None;
+                }
+                tentative = None;
+                // Follow curves without letting a brake reverse the axis.
+                next.braking = next.drive.is_some_and(conflicts);
+                if !next.braking {
+                    next.drive = Some(heading);
+                }
+            } else if next.drive.is_none() {
+                // With a quiet phone, check the net force over the full block too.
+                let turning = next.rotation > MAX_ROTATION * count;
+                let force = if turning { next.total } else { size };
+                if force < (DEPARTURE_ACCEL / 2.) * count {
+                    return None;
+                }
+                if let Some([x, y]) = tentative {
+                    if full
+                        && size >= (DEPARTURE_ACCEL / 2.) * count
+                        && x * next.x + y * next.y <= 0.
+                    {
+                        // Require two independent blocks of non-rotating
+                        // evidence after a turn with lateral motion.
+                        let heading = [next.x / size, next.y / size];
+                        let confirmed = next.support.as_ref().is_some_and(|s| {
+                            s.heading[0] * heading[0] + s.heading[1] * heading[1] >= COHERENCE
+                        });
+                        if !next.underway
+                            || (!confirmed
+                                && (next.turn < HANDLING_DEGREES
+                                    || next.lateral < (DEPARTURE_ACCEL / 2.) * count * x.hypot(y)))
+                        {
+                            return None;
+                        }
+                        support = Some(DirectionSupport { heading, confirmed });
+                    }
+                } else {
+                    tentative = Some([next.x / count, next.y / count]);
+                }
+            }
+            next = Self {
+                departure,
+                block,
+                last: next.last,
+                last_active: if next.drive.is_none() {
+                    next.last_active
+                } else {
+                    None
+                },
+                tentative,
+                underway: next.underway,
+                support,
+                drive: next.drive,
+                braking: next.braking,
+                ..Default::default()
+            };
+        }
+        let projected = project_horizontal(f)?;
+        // Never reinterpret a launch from rest as an uncertain running start.
+        if elapsed < DEPARTURE_SECONDS && f.signals[0] < DEPARTURE_ACCEL {
+            next.underway = false;
+        }
+        // Coasting can straddle two strong blocks while the axis is unresolved.
+        if next.drive.is_none() && f.signals[0] >= DEPARTURE_ACCEL / 2. {
+            if next.last_active.is_some_and(|t| f.seconds - t > 0.5) {
+                return None;
+            }
+            if next.last_active.is_some() || f.signals[0] >= DEPARTURE_ACCEL {
+                next.last_active = Some(f.seconds);
+            }
+        }
+        let scale = (MAX_ACCEL / f.signals[0]).min(1.);
+        let x = projected.x * scale;
+        let y = projected.y * scale;
+        if let Some([a, b]) = next.tentative {
+            if f.signals[2] > MAX_ROTATION {
+                next.turn += f.signals[2] * (f.seconds - next.last);
+            }
+            next.lateral += (x * b - y * a).abs();
+        }
+        if next.drive.is_none() && next.last_active.is_some() {
+            let net = next.net.get_or_insert_default();
+            net.x += x;
+            net.y += y;
+            net.total += f.signals[0];
+            net.rotation += f.signals[2];
+            net.count += 1;
+        }
+        // Rotation can weaken the evidence but cannot establish a train axis.
+        if f.signals[2] <= MAX_ROTATION {
+            next.x += x;
+            next.y += y;
+        }
+        next.total += f.signals[0];
+        next.rotation += f.signals[2];
+        next.count += 1;
+        next.last = f.seconds;
+        Some(next)
+    }
+}
+
+pub(super) enum ProjectedRelease {
+    QuietRebound,
+    TurningRebound,
+    GradualBrake([f64; 2]),
+}
+
+// See hasProjectedRelease. Use a common horizontal plane even when the
 // phone is turned between braking and release. The heading is relative.
-pub(super) fn projected_rebound(frames: &[Frame], now: f64, quiet_field: bool) -> bool {
+pub(super) fn projected_release(frames: &[Frame], now: f64, pattern: ProjectedRelease) -> bool {
     if !settled(frames, now) {
         return false;
     }
@@ -656,31 +891,15 @@ pub(super) fn projected_rebound(frames: &[Frame], now: f64, quiet_field: bool) -
     let mut projected = Vec::new();
     let mut previous = now - BRAKE_MEMORY / 1000.;
     for f in frames {
-        let Some(r) = f.attitude else { return false };
-        let Some(timestamp) = r.timestamp else {
+        let Some(horizontal) = project_horizontal(f) else {
             return false;
         };
-        // Even within GAP_MS, skew during a fast turn can mimic a reversal.
-        if f.seconds - previous > 0.25
-            || ((f.seconds * 1000. - timestamp * 1000.) * f.signals[2]).abs()
-                >= HANDLING_DEGREES * 1000.
-        {
+        if f.seconds - previous > 0.25 {
             return false;
         }
         previous = f.seconds;
         let Some(bin) = bins.get_mut(((now - f.seconds) / WIDTH) as usize) else {
             continue;
-        };
-        let (sa, ca) = r.alpha.sin_cos();
-        let (sb, cb) = r.beta.sin_cos();
-        let (sg, cg) = r.gamma.sin_cos();
-        let Vector { x, y, z } = f.horizontal;
-        let across = cg * x + sg * z;
-        let along = sb * (sg * x - cg * z) + cb * y;
-        let horizontal = Vector {
-            x: ca * across - sa * along,
-            y: sa * across + ca * along,
-            z: 0.,
         };
         // Only clip impulses in the long-term averages, never in settled.
         if f.seconds >= now - 2. {
@@ -705,7 +924,7 @@ pub(super) fn projected_rebound(frames: &[Frame], now: f64, quiet_field: bool) -
         let count = (pair[0].count + pair[1].count) as f64;
         *out = (pair[0].sum + pair[1].sum) * (1. / count);
     }
-    if quiet_field {
+    if matches!(pattern, ProjectedRelease::QuietRebound) {
         if turning {
             return false;
         }
@@ -738,14 +957,24 @@ pub(super) fn projected_rebound(frames: &[Frame], now: f64, quiet_field: bool) -
     let (a, b, end) = (first.norm(), second.norm(), tail.norm());
     let peak = a.max(b);
     let direction = if a > b { first } else { second };
-    peak >= DEPARTURE_ACCEL
+    let aligned = peak >= DEPARTURE_ACCEL
         && a.min(b) >= DEPARTURE_ACCEL / 2.
         && end > 0.
         && end < SUSTAINED
         && end < peak * 0.85
         && first.dot(second) >= COHERENCE * a * b
-        && direction.dot(tail) >= std::f64::consts::FRAC_1_SQRT_2 * peak * end
-        && forces[6..].iter().any(|brake| {
-            brake.norm() >= DEPARTURE_ACCEL && brake.dot(first) < 0. && brake.dot(second) < 0.
-        })
+        && direction.dot(tail) >= std::f64::consts::FRAC_1_SQRT_2 * peak * end;
+    if !aligned {
+        return false;
+    }
+    if let ProjectedRelease::GradualBrake([x, y]) = pattern {
+        let prior = Vector { x, y, z: 0. };
+        return prior.dot(first) <= -std::f64::consts::FRAC_1_SQRT_2 * a
+            && prior.dot(second) <= -std::f64::consts::FRAC_1_SQRT_2 * b
+            && b < a * 0.85
+            && end < b.min(a / 2.).min(DEPARTURE_ACCEL);
+    }
+    forces[6..].iter().any(|brake| {
+        brake.norm() >= DEPARTURE_ACCEL && brake.dot(first) < 0. && brake.dot(second) < 0.
+    })
 }
