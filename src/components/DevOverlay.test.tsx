@@ -1,5 +1,6 @@
 import { act, fireEvent, render } from '@testing-library/react-native';
 import * as Application from 'expo-application';
+import type { LocationObject } from 'expo-location';
 import { createStore, Provider, useAtomValue } from 'jotai';
 import { Dimensions, StyleSheet } from 'react-native';
 import { LineType, type Station } from '~/@types/graphql';
@@ -14,6 +15,7 @@ import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import {
   accuracyHistoryAtom,
   backgroundLocationTrackingAtom,
+  effectiveThresholdsAtom,
   locationAccuracyOutlierAtom,
   locationAtom,
   rawLocationAtom,
@@ -24,7 +26,6 @@ import { rideGuidancePreferenceAtom } from '~/store/atoms/rideGuidance';
 import {
   approachingAtom,
   arrivedAtom,
-  imuEtaTargetAtom,
   stationAtom,
 } from '~/store/atoms/station';
 import { isLEDThemeAtom } from '~/store/atoms/theme';
@@ -94,14 +95,10 @@ jest.mock('~/hooks/useTelemetryEnabled', () => ({
   useTelemetryEnabled: jest.fn(() => true),
 }));
 
-// 到着判定の対象と実効閾値は判定側のフックをそのまま読む。DevOverlayの検証対象は
+// 到着判定の対象は判定側のフックをそのまま読む。DevOverlayの検証対象は
 // 「持ち出す値を組み立てられるか」なので、フックの中身はここでは差し替える。
 jest.mock('~/hooks/useNearestStation', () => ({
   useNearestStation: jest.fn(),
-}));
-
-jest.mock('~/hooks/useThreshold', () => ({
-  useThreshold: jest.fn(),
 }));
 
 // ETA推定フェーズは常駐atomではなくオンデマンド計算になったため、関数ごとモックする
@@ -117,7 +114,6 @@ jest.mock('~/utils/clipboard', () => ({
 // Import mocked hooks for type safety
 import { useDistanceToNextStation, useNextStation } from '~/hooks';
 import { useNearestStation } from '~/hooks/useNearestStation';
-import { useThreshold } from '~/hooks/useThreshold';
 import { copyTextToClipboard } from '~/utils/clipboard';
 // 補完測位の集計は実体を使う。モックに差し替えると「DevOverlayがgetterを呼んでいるか」
 // ではなく「モックの戻り値を貼れるか」しか見られなくなる。
@@ -147,9 +143,6 @@ const mockCopyTextToClipboard = copyTextToClipboard as jest.MockedFunction<
 >;
 const mockUseNearestStation = useNearestStation as jest.MockedFunction<
   typeof useNearestStation
->;
-const mockUseThreshold = useThreshold as jest.MockedFunction<
-  typeof useThreshold
 >;
 
 describe('DevOverlay', () => {
@@ -212,7 +205,6 @@ describe('DevOverlay', () => {
       if (atom === autoModeEnabledAtom) {
         return autoModeEnabled as never;
       }
-      if (atom === imuEtaTargetAtom) return null as never;
       if (atom === imuShadowEnabledAtom) {
         return imuShadowEnabled as never;
       }
@@ -261,10 +253,6 @@ describe('DevOverlay', () => {
       stationNumbers: [{ stationNumber: 'JK-01' }],
     } as Station);
     mockUseNearestStation.mockReturnValue(undefined);
-    mockUseThreshold.mockReturnValue({
-      arrivedThreshold: 200,
-      approachingThreshold: 1000,
-    });
   });
 
   afterEach(() => {
@@ -584,6 +572,48 @@ describe('DevOverlay', () => {
         skipSmoothing: true,
         lineType: LineType.Subway,
       });
+    });
+
+    it('駅判定の実効半径をコピーし、判定保留中や別の測位の値は欠測として扱う', async () => {
+      const store = createStore();
+      const location: LocationObject = {
+        timestamp: 100,
+        coords: {
+          latitude: 35,
+          longitude: 139,
+          accuracy: 12,
+          speed: 10,
+          altitude: null,
+          altitudeAccuracy: null,
+          mslAltitude: null,
+          heading: null,
+        },
+      };
+      setupAtomValues({ location });
+      const radii = { arrivedThreshold: 81, approachingThreshold: 306 };
+      const missing = { arrivedThreshold: null, approachingThreshold: null };
+      const { getByTestId } = render(
+        <Provider store={store}>
+          <DevOverlay />
+        </Provider>
+      );
+      const copy = async () => {
+        mockCopyTextToClipboard.mockClear();
+        await act(async () =>
+          fireEvent.press(getByTestId('dev-overlay-copy-button'))
+        );
+        expect(mockCopyTextToClipboard).toHaveBeenCalledTimes(1);
+        return JSON.parse(mockCopyTextToClipboard.mock.calls[0][0]).state;
+      };
+      store.set(effectiveThresholdsAtom, { location, ...radii });
+      expect(await copy()).toMatchObject(radii);
+      store.set(effectiveThresholdsAtom, null);
+      expect(await copy()).toMatchObject(missing);
+      store.set(effectiveThresholdsAtom, {
+        location: { ...location },
+        ...radii,
+      });
+      expect(await copy()).toMatchObject(missing);
     });
 
     it('最寄り駅までの距離を到着判定と同じ0.01m精度で持ち出す', async () => {

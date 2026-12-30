@@ -27,7 +27,6 @@ import {
 } from '~/hooks';
 import { useNearestStation } from '~/hooks/useNearestStation';
 import { useTelemetryEnabled } from '~/hooks/useTelemetryEnabled';
-import { useThreshold } from '~/hooks/useThreshold';
 import { getMaxPermitAccuracy, isEtaAssistEnabled } from '~/lib/remoteConfig';
 import { buildGuidanceMode, rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
@@ -35,6 +34,7 @@ import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import {
   accuracyHistoryAtom,
   backgroundLocationTrackingAtom,
+  effectiveThresholdsAtom,
   locationAccuracyOutlierAtom,
   locationAtom,
   rawLocationAtom,
@@ -45,13 +45,8 @@ import { rideGuidancePreferenceAtom } from '~/store/atoms/rideGuidance';
 import {
   approachingAtom,
   arrivedAtom,
-  imuEtaTargetAtom,
   stationAtom,
 } from '~/store/atoms/station';
-import {
-  getAccuracyBonus,
-  getEffectiveArrivalThreshold,
-} from '~/utils/accuracyBonus';
 import { getBackgroundLocationDiagnostics } from '~/utils/backgroundLocationDiagnostics';
 import { copyTextToClipboard } from '~/utils/clipboard';
 import { formatDevDiagnosticsSnapshot } from '~/utils/devDiagnosticsSnapshot';
@@ -68,7 +63,6 @@ import {
   getLocationInputDisplacementHistory,
   getLocationPipelineCounts,
 } from '~/utils/locationPipelineStats';
-import { sameStop } from '~/utils/stationVisits';
 import AccuracyHistoryChart from './AccuracyHistoryChart';
 import { ImuShadowPanel } from './ImuShadowPanel';
 import Typography from './Typography';
@@ -541,9 +535,7 @@ const DevOverlay: React.FC<Props> = ({ unrotated = false }) => {
   const arrived = useAtomValue(arrivedAtom);
   const approaching = useAtomValue(approachingAtom);
   const accuracyOutlier = useAtomValue(locationAccuracyOutlierAtom);
-  const etaTarget = useAtomValue(imuEtaTargetAtom);
   const nearestStation = useNearestStation();
-  const { arrivedThreshold, approachingThreshold } = useThreshold();
   const etaAssistEnabled = isEtaAssistEnabled();
   const etaPhase = useMemo(() => getEtaPhaseNow(nowTick), [nowTick]);
   const etaAnchor = useAtomValue(etaAnchorAtom);
@@ -616,9 +608,10 @@ const DevOverlay: React.FC<Props> = ({ unrotated = false }) => {
   );
 
   const handleCopyDiagnostics = async () => {
-    // 到着判定と同じ入力(= locationAtom 側の精度)から実効閾値を組み立てる。
-    // 表示用の accuracy は通常モードでは rawLocation 由来なので、ここで使うと判定と食い違う。
-    const accuracyBonus = getAccuracyBonus(simulatedLocation?.coords?.accuracy);
+    // コピー時の再計算や再試行で、駅判定が保留した測位に半径を付けない。
+    const decision = store.get(effectiveThresholdsAtom);
+    const thresholds =
+      decision?.location === simulatedLocation ? decision : null;
     const nearestLatitude = nearestStation?.latitude;
     const nearestLongitude = nearestStation?.longitude;
     const distanceToNearestStation =
@@ -673,20 +666,8 @@ const DevOverlay: React.FC<Props> = ({ unrotated = false }) => {
       approaching,
       nearestStation,
       distanceToNearestStation,
-      arrivedThreshold:
-        arrivedThreshold == null
-          ? null
-          : getEffectiveArrivalThreshold(
-              arrivedThreshold,
-              simulatedLocation?.coords.accuracy,
-              etaTarget && nearestStation && sameStop(nearestStation, etaTarget)
-                ? simulatedLocation?.coords.speed
-                : null
-            ),
-      approachingThreshold:
-        approachingThreshold == null
-          ? null
-          : approachingThreshold + accuracyBonus,
+      arrivedThreshold: thresholds?.arrivedThreshold ?? null,
+      approachingThreshold: thresholds?.approachingThreshold ?? null,
       nextStation,
       distanceToNextStation,
     };

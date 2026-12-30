@@ -23,7 +23,11 @@ import {
   heldEtaArrivalStationAtom,
   holdingImuProgressAtom,
 } from '~/store/atoms/imuArrival';
-import { locationAtom, supersededLocationAtom } from '~/store/atoms/location';
+import {
+  effectiveThresholdsAtom,
+  locationAtom,
+  supersededLocationAtom,
+} from '~/store/atoms/location';
 import {
   activeImuDepartureAtom,
   confirmedGpsRecoveryAtom,
@@ -39,6 +43,7 @@ import {
   rideScopeAtom,
 } from '~/store/atoms/station';
 import { telemetryEnabledAtom } from '~/store/atoms/telemetry';
+import { isDevApp } from '~/utils/isDevApp';
 import { observeRide } from '~/utils/rideObservation';
 import { rideTrace } from '~/utils/rideTrace';
 import navigationState, {
@@ -199,6 +204,11 @@ export const useRefreshStation = (): void => {
   );
 
   useEffect(() => {
+    if (!isDevApp) return;
+    return () => store.set(effectiveThresholdsAtom, null);
+  }, [store]);
+
+  useEffect(() => {
     // A newer store transaction may already have replaced this render's
     // visit. Do not consume its notifications or schedule its deadline.
     if (
@@ -213,8 +223,16 @@ export const useRefreshStation = (): void => {
     if (
       effectiveArrivedThreshold == null ||
       effectiveApproachingThreshold == null
-    )
+    ) {
+      if (isDevApp) store.set(effectiveThresholdsAtom, null);
       return;
+    }
+    if (isDevApp)
+      store.set(effectiveThresholdsAtom, {
+        location,
+        arrivedThreshold: effectiveArrivedThreshold,
+        approachingThreshold: effectiveApproachingThreshold,
+      });
     const last = previous.current;
     const engine = guidanceFor(store.get, !last);
     const { stations, correction } = scope;
