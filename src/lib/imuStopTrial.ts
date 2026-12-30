@@ -1157,7 +1157,10 @@ type EarlierForce = {
   x: number;
   y: number;
   total: number;
+  rotation: number;
   count: number;
+  lastActive: number | null;
+  tentative: number[] | null;
   drive: number[] | null;
   braking: boolean;
 };
@@ -1186,6 +1189,7 @@ function observeEarlierForce(
     if ((!prior && block !== 0) || elapsed - block * width > 0.25) return null;
     let drive = prior?.drive ?? null;
     let braking = prior?.braking ?? false;
+    let tentative = null;
     if (prior) {
       const size = Math.hypot(prior.x, prior.y);
       const strong =
@@ -1193,14 +1197,23 @@ function observeEarlierForce(
       // A turn can delay resolving the direction, but the initial force
       // must persist until then. Never pick a brake after coasting.
       if (prior.block === 0 && !strong) return null;
-      if (!drive && prior.total < (DEPARTURE_ACCEL / 2) * prior.count)
-        return null;
-      if (strong && size >= SUSTAINED_ACCEL_COHERENCE * prior.total) {
+      if (strong) {
         const heading = [prior.x / size, prior.y / size];
-        // Follow curves on the same side of the axis. A conflicting force
-        // suspends this evidence until the train drives forward again.
-        braking = drive != null && dot(drive, heading) <= 0;
-        if (!braking) drive = heading;
+        // An uncertain axis can rule out a reversal, never confirm a stop.
+        if (prior.tentative && dot(prior.tentative, heading) <= 0) return null;
+        if (size >= SUSTAINED_ACCEL_COHERENCE * prior.total) {
+          // Follow curves without letting a brake reverse the axis.
+          braking = drive != null && dot(drive, heading) <= 0;
+          if (!braking) drive = heading;
+        } else if (!drive) tentative = heading;
+      } else if (!drive) {
+        // When the phone is quiet, alternating vibration has magnitude
+        // but little net force. A turn invalidates the uncertain axis.
+        const turning =
+          prior.rotation > MAX_ROTATION_DEG_PER_SECOND * prior.count;
+        const force = turning ? prior.total : size;
+        if (force < (DEPARTURE_ACCEL / 2) * prior.count) return null;
+        if (!turning) tentative = prior.tentative;
       }
     }
     prior = {
@@ -1210,13 +1223,24 @@ function observeEarlierForce(
       x: 0,
       y: 0,
       total: 0,
+      rotation: 0,
       count: 0,
+      lastActive: drive ? null : (prior?.lastActive ?? null),
+      tentative,
       drive,
       braking,
     };
   }
   const projected = projectHorizontal(frame);
   if (!projected) return null;
+  // A short coast can straddle two strong four-second means. Once the
+  // launch starts, check continuity before accepting another force.
+  if (!prior.drive && signals[0] >= DEPARTURE_ACCEL / 2) {
+    if (prior.lastActive != null && seconds - prior.lastActive > 0.5)
+      return null;
+    if (prior.lastActive != null || signals[0] >= DEPARTURE_ACCEL)
+      prior.lastActive = seconds;
+  }
   // Rotation cannot establish a train axis. Keep the full magnitude in
   // the denominator so a few quiet samples cannot dominate the block.
   if (signals[2] <= MAX_ROTATION_DEG_PER_SECOND) {
@@ -1225,6 +1249,7 @@ function observeEarlierForce(
     prior.y += projected[1] * scale;
   }
   prior.total += signals[0];
+  prior.rotation += signals[2];
   prior.count++;
   prior.last = seconds;
   return prior;

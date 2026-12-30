@@ -1102,6 +1102,53 @@ test.each<GradualBrakeCase>([
     launchTurn: 'continue',
     expected: true,
   },
+  {
+    name: 'coasting across the first block before braking',
+    launchTurn: 'coast',
+    phase: 'traction',
+    afterTurn: { tick: 45, force: 0.55 },
+    expected: false,
+  },
+  {
+    name: 'coasting before braking after an acceleration departure',
+    launchTurn: 'coast',
+    phase: 'traction',
+    moving: false,
+    afterTurn: { tick: 55, force: 0.55 },
+    expected: false,
+  },
+  {
+    name: 'an immediate reversal of the tentative direction',
+    launchTurn: 'coast',
+    phase: 'traction',
+    afterTurn: { tick: 39, force: 0.55 },
+    expected: false,
+  },
+  {
+    name: 'a brief dip while still accelerating',
+    launchTurn: 'coast',
+    afterTurn: { tick: 39, force: -0.55 },
+    expected: true,
+  },
+  {
+    name: 'unresolved direction after half a second of coasting',
+    launchTurn: 'coast',
+    afterTurn: { tick: 40, force: -0.55 },
+    expected: false,
+  },
+  {
+    name: 'vibration during coasting before a brake',
+    launchTurn: 'coast',
+    phase: 'traction',
+    afterTurn: { tick: 65, force: 0.55, vibration: 0.18 },
+    expected: false,
+  },
+  {
+    name: 'vibration alone between two bursts of acceleration',
+    launchTurn: 'coast',
+    afterTurn: { tick: 80, force: -0.55, vibration: 0.18 },
+    expected: false,
+  },
   { name: 'gap at model boundary', gap: true, expected: false },
   { name: 'force before a held stop', held: true, expected: false },
 ])(
@@ -1155,6 +1202,7 @@ test.each([
   'short_range',
   'legacy',
   'earlier brake',
+  'coast across blocks',
 ])(
   'checkpoints preserve the earlier force and fail closed on missing data (%s)',
   (scenario) => {
@@ -1171,6 +1219,10 @@ test.each([
     for (let i = 0; i <= 550; i++) {
       const row = gradualBrakeSample(i, 'shrinking', {
         intermediate: scenario === 'earlier brake' ? 'brake' : undefined,
+        ...(scenario === 'coast across blocks' && {
+          launchTurn: 'coast',
+          afterTurn: { tick: 45, force: -0.55 },
+        }),
       });
       if (row.pressure) pressure.add(row.pressure.timeMs, row.pressure.hpa);
       trial.addField(i * 100, row.field);
@@ -1180,8 +1232,13 @@ test.each([
         trial.step(motion, true, undefined, pressure)?.pressureReleaseConfirmed
       )
         stops.push(i * 100);
-      // Halfway through the first four-second mean, then one vote before release.
-      if (i !== 260 && i !== 545) continue;
+      // Within the first block, during the coast and one vote before release.
+      if (
+        i !== 260 &&
+        i !== 545 &&
+        !(i === 282 && scenario === 'coast across blocks')
+      )
+        continue;
       const state = JSON.parse(
         JSON.stringify(
           { trial: ImuStopTrial.checkpoint(trial) },
@@ -1204,6 +1261,11 @@ test.each([
       if (roundTrip.status !== 0) throw new Error(roundTrip.stderr);
       const saved = JSON.parse(roundTrip.stdout.split('\n')[1]).trial;
       expect(saved.earlier_force).toEqual(state.trial.earlier_force ?? null);
+      if (i === 282) {
+        expect(saved.earlier_force.lastActive).toBeCloseTo(3.4);
+        expect(saved.earlier_force.tentative[0]).toBeLessThan(0);
+        expect(saved.earlier_force.drive).toBeNull();
+      }
       if (scenario === 'earlier brake' && i === 545) {
         expect(saved.earlier_force.braking).toBe(true);
         expect(saved.earlier_force.drive[0]).toBeLessThan(0);

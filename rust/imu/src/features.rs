@@ -667,7 +667,11 @@ pub(super) struct EarlierForce {
     x: f64,
     y: f64,
     total: f64,
+    rotation: f64,
     count: usize,
+    #[serde(rename = "lastActive")]
+    last_active: Option<f64>,
+    tentative: Option<[f64; 2]>,
     pub drive: Option<[f64; 2]>,
     pub braking: bool,
 }
@@ -699,30 +703,62 @@ impl EarlierForce {
                 next.count >= (4. * WIDTH) as usize && size >= DEPARTURE_ACCEL * next.count as f64;
             // A turn can delay resolving the direction, but the force must
             // persist until then. Never pick a brake after coasting.
-            if (next.block == 0 && !strong)
-                || (next.drive.is_none() && next.total < (DEPARTURE_ACCEL / 2.) * next.count as f64)
-            {
+            if next.block == 0 && !strong {
                 return None;
             }
-            if strong && size >= COHERENCE * next.total {
+            let mut tentative = None;
+            if strong {
                 let heading = [next.x / size, next.y / size];
-                // Follow curves without letting a brake reverse the axis.
-                next.braking = next
-                    .drive
-                    .is_some_and(|[x, y]| x * heading[0] + y * heading[1] <= 0.);
-                if !next.braking {
-                    next.drive = Some(heading);
+                let conflicts = |[x, y]: [f64; 2]| x * heading[0] + y * heading[1] <= 0.;
+                // An uncertain axis can rule out a reversal, never confirm a stop.
+                if next.tentative.is_some_and(conflicts) {
+                    return None;
+                }
+                if size >= COHERENCE * next.total {
+                    // Follow curves without letting a brake reverse the axis.
+                    next.braking = next.drive.is_some_and(conflicts);
+                    if !next.braking {
+                        next.drive = Some(heading);
+                    }
+                } else if next.drive.is_none() {
+                    tentative = Some(heading);
+                }
+            } else if next.drive.is_none() {
+                // Alternating vibration alone cannot bridge a coast when
+                // the phone is quiet. A turn invalidates the uncertain axis.
+                let turning = next.rotation > MAX_ROTATION * next.count as f64;
+                let force = if turning { next.total } else { size };
+                if force < (DEPARTURE_ACCEL / 2.) * next.count as f64 {
+                    return None;
+                }
+                if !turning {
+                    tentative = next.tentative;
                 }
             }
             next = Self {
                 departure,
                 block,
+                last_active: if next.drive.is_none() {
+                    next.last_active
+                } else {
+                    None
+                },
+                tentative,
                 drive: next.drive,
                 braking: next.braking,
                 ..Default::default()
             };
         }
         let projected = project_horizontal(f)?;
+        // Coasting can straddle two strong blocks while the axis is unresolved.
+        if next.drive.is_none() && f.signals[0] >= DEPARTURE_ACCEL / 2. {
+            if next.last_active.is_some_and(|t| f.seconds - t > 0.5) {
+                return None;
+            }
+            if next.last_active.is_some() || f.signals[0] >= DEPARTURE_ACCEL {
+                next.last_active = Some(f.seconds);
+            }
+        }
         // Rotation can weaken the evidence but cannot establish a train axis.
         if f.signals[2] <= MAX_ROTATION {
             let scale = (MAX_ACCEL / f.signals[0]).min(1.);
@@ -730,6 +766,7 @@ impl EarlierForce {
             next.y += projected.y * scale;
         }
         next.total += f.signals[0];
+        next.rotation += f.signals[2];
         next.count += 1;
         next.last = f.seconds;
         Some(next)

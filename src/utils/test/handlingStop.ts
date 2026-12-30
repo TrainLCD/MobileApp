@@ -7,6 +7,7 @@ export type GradualBrakeOptions = {
   intermediate?: 'brake' | 'longBrake' | 'resume';
   launch?: number;
   launchTurn?: 'coast' | 'continue';
+  afterTurn?: { tick: number; force: number; vibration?: number };
 };
 
 // At 53 s the pressure clock reads 50.3 s. Over the last two seconds
@@ -21,6 +22,7 @@ export function gradualBrakeSample(
     intermediate,
     launch = 0.8,
     launchTurn,
+    afterTurn,
   }: GradualBrakeOptions = {}
 ) {
   const timestamp = i / 10;
@@ -46,6 +48,11 @@ export function gradualBrakeSample(
   )
     force = 0.55;
   if (intermediate === 'resume' && i >= 240 && i < 280) force = -0.55;
+  // Vary the end of coasting relative to the four-second boundary.
+  if (afterTurn?.vibration && i >= 35 && i < afterTurn.tick)
+    force = afterTurn.vibration * (-1) ** i;
+  if (afterTurn && i >= afterTurn.tick && i < afterTurn.tick + 40)
+    force = afterTurn.force;
   const x = force * Math.cos(yaw);
   const y = -force * Math.sin(yaw);
   const z = 0.05 * Math.sin(i * 2.4);
@@ -75,6 +82,7 @@ export const handlingStopCases = [
   ['gradual release with pressure drift', false],
   ['gradual release of traction', false],
   ['gradual release of renewed traction', false],
+  ['gradual release after short coasting', false],
   ['stale gravity', false],
   ['missing rotation', false],
   ['missing acceleration', false],
@@ -92,24 +100,24 @@ export function feedHandlingStop(
   field: (timeMs: number, magnitude: number) => void,
   pressure: (timeMs: number, hpa: number) => void
 ) {
-  if (
-    scenario === 'gradual release' ||
-    scenario === 'gradual release with pressure drift' ||
-    scenario === 'gradual release of traction' ||
-    scenario === 'gradual release of renewed traction'
-  ) {
+  if (scenario.startsWith('gradual release')) {
     const wave =
       scenario === 'gradual release with pressure drift'
         ? 'drift'
         : 'shrinking';
-    const intermediate =
-      scenario === 'gradual release of renewed traction' ? 'brake' : undefined;
-    const phase =
-      intermediate || scenario === 'gradual release of traction'
-        ? 'traction'
-        : 'braking';
+    const options: GradualBrakeOptions = {};
+    if (scenario === 'gradual release of traction') options.phase = 'traction';
+    if (scenario === 'gradual release of renewed traction') {
+      options.phase = 'traction';
+      options.intermediate = 'brake';
+    }
+    if (scenario === 'gradual release after short coasting') {
+      options.phase = 'traction';
+      options.launchTurn = 'coast';
+      options.afterTurn = { tick: 55, force: 0.55 };
+    }
     for (let i = 0; i <= 550; i++) {
-      const row = gradualBrakeSample(i, wave, { phase, intermediate });
+      const row = gradualBrakeSample(i, wave, options);
       field(i * 100, row.field);
       if (row.pressure) pressure(row.pressure.timeMs, row.pressure.hpa);
       motion(row.motion);
