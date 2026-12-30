@@ -1111,6 +1111,7 @@ test('Rust restores trial and distance after a lost reply without replaying metr
 
 test.each([
   'manual',
+  'manualLoss',
   'unavailable',
   'trial',
   'distance',
@@ -1172,7 +1173,10 @@ test.each([
         performance.now() - (motionReceipt(store) ?? Number.POSITIVE_INFINITY)
     );
     const clock = jest.fn();
-    const recover = failure !== 'unavailable' && failure !== 'manual';
+    const recover =
+      failure !== 'unavailable' &&
+      failure !== 'manual' &&
+      failure !== 'manualLoss';
     const sample = {
       timeMs: 1500,
       acceleration: { x: 1, y: 0, z: 0 },
@@ -1244,6 +1248,29 @@ test.each([
     expect(accept.mock.calls.length).toBeLessThan(15);
     expect(step).not.toHaveBeenCalled();
     expect(distance.snapshot().distanceM).toBeGreaterThan(0);
+    if (failure === 'manualLoss') {
+      const original = d.send.bind(d);
+      jest
+        .spyOn(d, 'send')
+        .mockImplementation((input) =>
+          JSON.parse(input as string).input?.op === 'take'
+            ? 'null'
+            : original(input)
+        );
+      engine.switchTo('typescript');
+      stream?.remove();
+      expect(trial.lastMotionTimeMs).toBe(1400);
+      expect(distance.snapshot()).toMatchObject({
+        phase: 'invalid',
+        reason: 'sample-gap',
+      });
+      expect(finish()).toMatchObject({
+        imuTrials: 15,
+        imuEstimates: 15,
+        imuBridgeErrors: 1,
+      });
+      return;
+    }
     if (failure === 'context') {
       const original = t.send.bind(t);
       jest.spyOn(t, 'send').mockImplementation((event) => {
@@ -1848,4 +1875,147 @@ test('GPS discards a failed replacement and can recover on the next delivery', (
       'begin',
     ]);
   });
+});
+
+test('the JS owner replays only inputs after its last checkpoint across all three modes', () => {
+  const expo = require('expo') as typeof import('expo');
+  const native = {
+    available: true,
+    imuCheckpoint: true,
+    ImuSession: CliSession,
+  };
+  jest.mocked(expo.requireNativeModule).mockReturnValue(native);
+  jest.mocked(expo.requireOptionalNativeModule).mockReturnValue(native);
+  const { createStore } = require('jotai') as typeof import('jotai');
+  const { rideGuidanceAtom } =
+    require('~/lib/rideGuidance/engine') as typeof import('~/lib/rideGuidance/engine');
+  const { rideEstimator, rideTrial } =
+    require('~/lib/imuRust') as typeof import('~/lib/imuRust');
+  const { ImuShadowEstimator } =
+    require('~/lib/imuShadow') as typeof import('~/lib/imuShadow');
+  const { ImuStopTrial } =
+    require('~/lib/imuStopTrial') as typeof import('~/lib/imuStopTrial');
+  const { imuDifference } =
+    require('~/lib/imuParity') as typeof import('~/lib/imuParity');
+  const { startImuWindow } =
+    require('~/lib/imuMetrics') as typeof import('~/lib/imuMetrics');
+  const { profileScenario } =
+    require('./imu-profile-scenario') as typeof import('./imu-profile-scenario');
+  const { BarometerWindow } =
+    require('~/lib/barometerWindow') as typeof import('~/lib/barometerWindow');
+  const pressure = new BarometerWindow();
+  const store = createStore();
+  const engine = store.get(rideGuidanceAtom);
+  engine.switchTo('typescript');
+  const finish = startImuWindow(store);
+  const leg = {
+    fromId: 1,
+    toId: 2,
+    distanceM: 300,
+    etaSeconds: 40,
+    missingPairs: [],
+  };
+  const reference = new ImuStopTrial();
+  const estimate = new ImuShadowEstimator(leg);
+  const trial = rideTrial(undefined, store);
+  const distance = rideEstimator(leg, undefined, store);
+  const { motion } = profileScenario();
+  for (let i = 0; i < 266; i++) {
+    if (i === 257) {
+      expect(operations).toEqual([]);
+      engine.switchTo('rust');
+    }
+    if (i === 258) {
+      expect(operations.filter((op) => op === 'restoreImu')).toHaveLength(2);
+      expect(operations.filter((op) => op === 'motion')).toHaveLength(2);
+      expect(operations.filter((op) => op === 'estimate')).toHaveLength(2);
+      // Lose the next field acknowledgement after Rust accepted it.
+      const send = CliSession.prototype.send;
+      jest.spyOn(CliSession.prototype, 'send').mockImplementationOnce(function (
+        this: CliSession,
+        event
+      ) {
+        send.call(this, event);
+        return undefined;
+      });
+    }
+    if (i === 260) engine.switchTo('compare');
+    if (i === 263) {
+      expect(engine.mode).toBe('compare');
+      engine.switchTo('typescript');
+    }
+    const { sample } = motion[i];
+    if (i % 10 === 0) pressure.add(sample.timeMs, 1010 + i / 1000);
+    expect(trial.addField(sample.timeMs, 42)).toBe(
+      reference.addField(sample.timeMs, 42)
+    );
+    expect(
+      imuDifference(
+        reference.step(sample, true, undefined, pressure),
+        trial.step(sample, true, undefined, pressure)
+      )
+    ).toBeNull();
+    expect(
+      imuDifference(
+        estimate.step(sample, sample.timeMs),
+        distance.step(sample, sample.timeMs)
+      )
+    ).toBeNull();
+  }
+  expect(finish()).toMatchObject({
+    imuBridgeErrors: 1,
+    imuTrials: 266,
+    imuEstimates: 266,
+    imuMatches: 6,
+    imuMismatches: 0,
+  });
+});
+
+test('losing a JS checkpoint preserves the replay tail until the next successful read', () => {
+  const expo = require('expo') as typeof import('expo');
+  const { createStore } = require('jotai') as typeof import('jotai');
+  const { rideGuidanceAtom } =
+    require('~/lib/rideGuidance/engine') as typeof import('~/lib/rideGuidance/engine');
+  const { rideTrial } =
+    require('~/lib/imuRust') as typeof import('~/lib/imuRust');
+  const { ImuStopTrial } =
+    require('~/lib/imuStopTrial') as typeof import('~/lib/imuStopTrial');
+  let reads = 0;
+  // Batch monotone field writes for the CLI. Return the actual Rust state.
+  class Fields {
+    input: string[] = [];
+    send(event: string) {
+      const request = JSON.parse(event);
+      this.input.push(event);
+      if (request.kind === 'field') return 'true';
+      if (request.input?.op === 'checkpoint' && ++reads === 1) return null;
+      return execFileSync(binary, [], {
+        input: this.input.join('\n'),
+        encoding: 'utf8',
+      })
+        .trimEnd()
+        .split('\n')
+        .at(-1);
+    }
+  }
+  const native = { imuCheckpoint: true, available: true, ImuSession: Fields };
+  jest.mocked(expo.requireNativeModule).mockReturnValue(native);
+  jest.mocked(expo.requireOptionalNativeModule).mockReturnValue(native);
+  const store = createStore();
+  const engine = store.get(rideGuidanceAtom);
+  engine.switchTo('rust');
+  const trial = rideTrial(undefined, store);
+  const field = jest.spyOn(ImuStopTrial.prototype, 'addField');
+  for (let i = 0; i < 256; i++) trial.addField(i * 100, 42);
+  expect(reads).toBe(1);
+  engine.switchTo('typescript');
+  expect(trial.addField(25500, 42)).toBe(false);
+  expect(field).toHaveBeenCalledTimes(257);
+  field.mockClear();
+  engine.switchTo('rust');
+  for (let i = 256; i < 512; i++) trial.addField(i * 100, 42);
+  expect(reads).toBe(2);
+  engine.switchTo('typescript');
+  expect(trial.addField(51100, 42)).toBe(false);
+  expect(field).toHaveBeenCalledTimes(2);
 });

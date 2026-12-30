@@ -4,6 +4,7 @@ import {
   compareEstimator,
   compareTrial,
   eventTimeMs,
+  type ImuState,
   type RideEstimator,
   type RideTrial,
 } from './imuParity';
@@ -25,19 +26,27 @@ function imuComparison(report?: Report): CompareImu | null {
 }
 
 export function rideEstimator(
-  leg: Leg,
+  source: Leg | ImuShadowEstimator,
   receivedAtMs?: number,
-  report?: Report
+  report?: Report,
+  state?: ImuState
 ): RideEstimator {
-  const estimator = new ImuShadowEstimator(leg, receivedAtMs);
+  const estimator =
+    source instanceof ImuShadowEstimator
+      ? source
+      : new ImuShadowEstimator(source, receivedAtMs);
   const compare = imuComparison(report);
   return compare
-    ? compareEstimator(estimator, compare, receivedAtMs)
+    ? compareEstimator(estimator, compare, receivedAtMs, state)
     : estimator;
 }
-export function rideTrial(trial: ImuStopTrial, report?: Report): RideTrial {
+export function rideTrial(
+  trial: ImuStopTrial,
+  report?: Report,
+  state?: ImuState
+): RideTrial {
   const compare = imuComparison(report);
-  return compare ? compareTrial(trial, compare) : trial;
+  return compare ? compareTrial(trial, compare, state) : trial;
 }
 
 if (__DEV__ && totals) {

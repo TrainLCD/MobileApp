@@ -128,12 +128,14 @@ pub(super) struct Observation {
     recovery_stop_candidate: bool,
 }
 
+#[derive(Serialize, Deserialize)]
 struct PlatformRest {
     departure: f64,
     since: f64,
     pressure_since: f64,
     last: f64,
 }
+#[derive(Serialize, Deserialize)]
 struct HandlingScore {
     time: f64,
     pressure_time: f64,
@@ -147,6 +149,7 @@ struct HandlingScore {
     rest: f64,
 }
 
+#[derive(Serialize, Deserialize)]
 struct HandlingStop {
     departure: f64,
     field_time: f64,
@@ -283,7 +286,7 @@ impl Tunnel {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 struct Tunnel {
     handling: Option<HandlingStop>,
     peak: f64,
@@ -472,6 +475,7 @@ struct TunnelContext {
     complete_motion: bool,
 }
 
+#[derive(Serialize, Deserialize)]
 struct FieldScore {
     time: f64,
     veto: Option<bool>,
@@ -480,7 +484,7 @@ struct FieldScore {
     vibrating: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 struct Field {
     samples: Vec<(f64, f64)>,
     scores: Vec<FieldScore>,
@@ -529,9 +533,10 @@ impl Field {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub(super) struct Trial {
     frames: Vec<Frame>,
+    #[serde(default, deserialize_with = "optional_mid_leg")]
     mid_leg: mid_leg::MidLeg,
     held_shake: Option<(f64, f64)>,
     field: Field,
@@ -546,6 +551,12 @@ pub(super) struct Trial {
     series: Option<u64>,
     tunnel: Tunnel,
 }
+fn optional_mid_leg<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<mid_leg::MidLeg, D::Error> {
+    Ok(Option::<mid_leg::MidLeg>::deserialize(input)?.unwrap_or_default())
+}
+
 impl Trial {
     pub fn new() -> Self {
         Self {

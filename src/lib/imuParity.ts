@@ -22,7 +22,12 @@ type Pressure =
       delivered: number | null;
     };
 
+export type ImuState =
+  | { trial: ReturnType<typeof ImuStopTrial.checkpoint> }
+  | { estimator: ReturnType<typeof ImuShadowEstimator.checkpoint> };
+
 export type ImuEvent =
+  | { kind: 'restoreImu'; state: ImuState }
   | { kind: 'resetTrial' }
   | { kind: 'incompleteMotion'; timeMs: number | null }
   | { kind: 'moving' | 'stopped'; timeMs: number }
@@ -169,9 +174,11 @@ export type RideTrial = Omit<ImuStopTrial, 'step'> & {
 export function compareEstimator(
   estimator: ImuShadowEstimator,
   compare: CompareImu,
-  receivedAtMs?: number
+  receivedAtMs?: number,
+  state?: ImuState
 ): RideEstimator {
   compare({ kind: 'leg', leg: segment(estimator.leg), receivedAtMs }, null);
+  if (state) compare({ kind: 'restoreImu', state }, null);
   const check = (event: ImuEvent, value: Estimate) => {
     compare(event, value);
     return value;
@@ -237,10 +244,13 @@ export function guidance(leg?: StopTrialLeg) {
 
 export function compareTrial(
   trial: ImuStopTrial,
-  compare: CompareImu
+  compare: CompareImu,
+  state?: ImuState
 ): RideTrial {
-  const pressure = pressureReader();
+  // A restored detector already knows the OS pressure series.
+  const pressure = pressureReader(!!state);
   compare({ kind: 'resetTrial' }, null);
+  if (state) compare({ kind: 'restoreImu', state }, null);
   return {
     get guidanceLeg() {
       return trial.guidanceLeg;

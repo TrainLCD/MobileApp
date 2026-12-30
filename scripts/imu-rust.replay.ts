@@ -1366,3 +1366,71 @@ test.each([
     expect(stops).toEqual(stop ? [40000] : []);
   }
 );
+
+test('checkpoints carry calibration, braking and restart across both engines', () => {
+  const { motion } = profileScenario();
+  const trial = new ImuStopTrial();
+  const pressure = new BarometerWindow();
+  const times = [6, 15, 300, 388, 494, 1000, 1120, 1205];
+  const inputs: string[] = [];
+  const states = new Map<number, number>();
+  const expected: ReturnType<typeof trial.step>[] = [];
+  const compare: CompareImu = (event) => inputs.push(JSON.stringify(event));
+  const reference = compareTrial(trial, compare);
+  reference.guidanceLeg = {
+    ...leg,
+    getDepartureSensorMs: () => 100,
+    getMidLegStartMs: () => 0,
+  };
+  for (const [i, { sample }] of motion.entries()) {
+    if (i % 10 === 0) pressure.add(sample.timeMs, 1010 + i / 1000);
+    reference.addField(sample.timeMs, 42);
+    expected.push(reference.step(sample, true, undefined, pressure));
+    if (times.includes(i)) {
+      states.set(inputs.length, i);
+      inputs.push(
+        JSON.stringify({ kind: 'live', input: { op: 'checkpoint' } })
+      );
+    }
+  }
+  const output = spawnSync(binary, [], {
+    input: inputs.join('\n'),
+    encoding: 'utf8',
+    maxBuffer: 8 * 1024 * 1024,
+  });
+  if (output.status !== 0) throw new Error(output.stderr);
+  const rows = output.stdout.trimEnd().split('\n');
+  for (const [index, i] of states) {
+    const state = JSON.parse(rows[index]);
+    const copy = ImuStopTrial.restore(state.trial);
+    copy.guidanceLeg = reference.guidanceLeg;
+    expect(copy.lastMotionTimeMs).toBe(i * 100);
+    const next = ImuStopTrial.checkpoint(copy);
+    const resumed = spawnSync(binary, [], {
+      input: [
+        JSON.stringify({ kind: 'restoreImu', state: { trial: next } }),
+        JSON.stringify({ kind: 'live', input: { op: 'checkpoint' } }),
+      ].join('\n'),
+      encoding: 'utf8',
+    });
+    if (resumed.status !== 0) throw new Error(resumed.stderr);
+    expect(JSON.parse(resumed.stdout.split('\n')[1])).toEqual(state);
+    const window = new BarometerWindow();
+    for (let j = 0; j <= i; j += 10) window.add(j * 100, 1010 + j / 1000);
+    const series = {
+      ...window,
+      seriesId: state.trial.series,
+      observeClock: (t: number) => window.observeClock(t),
+      evidence: (t: number) => window.evidence(t),
+      recentRangeHpa: (t: number) => window.recentRangeHpa(t),
+      lastDeliveredRangeHpa: (t: number) => window.lastDeliveredRangeHpa(t),
+    };
+    for (let j = i + 1; j < Math.min(i + 151, motion.length); j++) {
+      const { sample } = motion[j];
+      if (j % 10 === 0) window.add(sample.timeMs, 1010 + j / 1000);
+      copy.addField(sample.timeMs, 42);
+      const actual = copy.step(sample, true, undefined, series);
+      expect(imuDifference(expected[j], actual)).toBeNull();
+    }
+  }
+});

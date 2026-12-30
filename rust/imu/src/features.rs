@@ -32,6 +32,7 @@ impl Forest {
     }
 }
 
+#[derive(Serialize, Deserialize)]
 pub(super) struct Frame {
     pub attitude: Option<Rotation>,
     pub seconds: f64,

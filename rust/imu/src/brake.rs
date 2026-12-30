@@ -1,12 +1,20 @@
 use super::{detector::Step, features::*, *};
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4, PI};
 
+// serde_json encodes the never-observed timestamps as null.
+fn timestamp<'de, D: serde::Deserializer<'de>>(input: D) -> Result<f64, D::Error> {
+    Ok(Option::<f64>::deserialize(input)?.unwrap_or(f64::NEG_INFINITY))
+}
+
+#[derive(Serialize, Deserialize)]
 struct Deferred {
     departure: f64,
     expires: f64,
     last: f64,
+    #[serde(deserialize_with = "timestamp")]
     peak: f64,
 }
+#[derive(Serialize, Deserialize)]
 struct ScoredBrake {
     start: f64,
     end: f64,
@@ -19,11 +27,13 @@ struct ScoredBrake {
     rebound: Option<f64>,
     settled: Option<f64>,
 }
+#[derive(Serialize, Deserialize)]
 struct VetoedBrake {
     time: f64,
     attitude: Option<Rotation>,
     handled: bool,
 }
+#[derive(Serialize, Deserialize)]
 struct Release {
     since: f64,
     peak: f64,
@@ -37,9 +47,11 @@ struct Force {
     average: Vector,
 }
 
+#[derive(Serialize, Deserialize)]
 pub(super) struct Brake {
     axis: Vector,
     up: Vector,
+    #[serde(deserialize_with = "timestamp")]
     brake_ms: f64,
     deferred: Option<Deferred>,
     scored: Option<ScoredBrake>,
@@ -48,6 +60,7 @@ pub(super) struct Brake {
     after_veto: Option<Release>,
     release: Option<f64>,
     peak: f64,
+    #[serde(deserialize_with = "timestamp")]
     high: f64,
     high_since: Option<f64>,
     agreement_at: Option<f64>,

@@ -1,6 +1,6 @@
 use super::{brake::Brake, features::*, *};
 
-#[derive(Default, Serialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Default, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Phase {
     #[default]
@@ -50,7 +50,7 @@ impl Step<'_> {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 struct Streak {
     high: Option<f64>,
     above: Option<f64>,
@@ -67,7 +67,7 @@ impl Streak {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub(super) struct Confirmed {
     pub phase: Phase,
     detector: Estimator,
@@ -239,7 +239,7 @@ impl Confirmed {
 
 const VIBRATION_STOP_EVIDENCE_MS: f64 = 2000.;
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 struct Evidence {
     vibrating: Option<f64>,
     stable_at: Option<f64>,
@@ -249,6 +249,7 @@ struct Evidence {
     score: Streak,
     previous_veto: bool,
 }
+#[derive(Serialize, Deserialize)]
 pub(super) struct Guided {
     pub base: Confirmed,
     pub phase: Phase,
