@@ -2,6 +2,8 @@ import { requireNativeModule } from 'expo';
 import type { createStore } from 'jotai';
 import { AppState, Platform } from 'react-native';
 import { ridePressureAssistAtom } from '~/store/atoms/imuShadow';
+import type { ImuEtaDeparture } from '~/store/atoms/station';
+import { monotonicNow } from '~/utils/monotonicNow';
 import type { observeMotion } from '~/utils/motionObservation';
 import { liveCommand, liveTargets } from './imuHandoff';
 import { imuComparisonResult, trackNativeImu } from './imuMetrics';
@@ -16,7 +18,11 @@ import type {
 } from './imuStopTrial';
 import { rideGuidanceAtom } from './rideGuidance/engine';
 import { received, withReceipt } from './rideGuidance/timing';
-import type { NativeSession } from './rideSession';
+import {
+  type NativeSession,
+  validEstimate,
+  validMotionDecision,
+} from './rideSession';
 
 type Store = ReturnType<typeof createStore>;
 type Packet = {
@@ -52,7 +58,28 @@ type TrialUpdate = {
   calibrating: boolean;
   aboveThresholdMs: number | null;
 };
+const validTime = (time: number) => Number.isFinite(time) && time >= 0;
+
+function readTrial(raw: string): TrialUpdate | null {
+  if (typeof raw !== 'string') throw new Error('Missing native trial');
+  const result: TrialUpdate | null = JSON.parse(raw);
+  if (result === null) return null;
+  if (
+    !validTime(result.timeMs) ||
+    !validMotionDecision(result.decision, result.timeMs) ||
+    typeof result.invalid !== 'boolean' ||
+    typeof result.gap !== 'boolean' ||
+    typeof result.reset !== 'boolean' ||
+    typeof result.calibrating !== 'boolean' ||
+    (result.aboveThresholdMs !== null &&
+      !Number.isFinite(result.aboveThresholdMs))
+  )
+    throw new Error('Invalid native trial');
+  return result;
+}
+
 export type NativeUpdate = {
+  confirmedAt?: ImuEtaDeparture;
   timeMs: number;
   decision: StopTrialObservation | null;
   estimate?: Estimate;
@@ -62,6 +89,7 @@ export type NativeUpdate = {
 
 type Options = {
   owner: object;
+  originObservedAt?: number;
   store: Store;
   trial: RideTrial;
   distance: RideEstimator | null;
@@ -86,7 +114,7 @@ type Options = {
 export type RideSubscription = {
   remove(): void;
   context?(): void;
-  prepare?(owner: object | null): void;
+  prepare?(owner: object | null, next?: Options): void;
   refresh?(options: Options): boolean;
 };
 let sequence = 0;
@@ -97,6 +125,34 @@ const awaitingUpdate = new WeakSet<RideTrial>();
 // Expo subscription (as in recording). A new trial can use the stream again.
 const rawTrials = new WeakSet<RideTrial>();
 
+// A visit can outlive its subscription. Never retain the old callbacks or
+// transfer an undelivered departure with a trial reused at the next station.
+const pendingDepartures = new WeakMap<
+  object,
+  {
+    trial: RideTrial;
+    update: TrialUpdate;
+    last: number;
+    originObservedAt?: number;
+    confirmedAt: ImuEtaDeparture;
+  }
+>();
+
+export function pendingDepartureMatchesVisit(
+  owner: object,
+  originObservedAt?: number
+) {
+  const visit = pendingDepartures.get(owner)?.originObservedAt;
+  // The first GPS fix can confirm a previously unobserved origin.
+  return visit == null || visit === originObservedAt;
+}
+
+export function discardPendingDeparture(owner: object) {
+  const pending = pendingDepartures.get(owner);
+  pendingDepartures.delete(owner);
+  return pending?.last;
+}
+
 // A native listener is separate from Expo's raw recording/waveform listeners.
 // A queued event from an earlier leg must not update its successor.
 export function startNativeRide(
@@ -106,12 +162,95 @@ export function startNativeRide(
   let options = { ...initial };
   const { store, trial } = options;
   const engine = store.get(rideGuidanceAtom);
+  let calibrating = false;
+  let phase: StopTrialPhase = 'waiting';
+  const isFresh = (timeMs: number) =>
+    options.previousMs == null || timeMs > options.previousMs;
+  function deliver(
+    result: TrialUpdate | null,
+    traveled: { timeMs: number; estimate: Estimate } | null,
+    receipt: ReturnType<typeof received>,
+    confirmedAt?: ImuEtaDeparture
+  ) {
+    const sensorMs = result?.timeMs ?? traveled?.timeMs;
+    if (sensorMs == null || !isFresh(sensorMs)) return false;
+    awaitingUpdate.delete(trial);
+    const decision = result?.decision ?? null;
+    if (result) {
+      if (result.invalid) options.leg.onInvalidMotion?.();
+      if (result.invalid || result.gap || options.previousMs == null)
+        options.diagnostic({
+          kind: 'window',
+          sensorMs,
+          reason: result.invalid ? 'invalid' : result.gap ? 'gap' : 'start',
+        });
+      if (result.calibrating !== calibrating) {
+        calibrating = result.calibrating;
+        options.diagnostic({
+          kind: 'calibration',
+          sensorMs,
+          state: calibrating
+            ? 'started'
+            : decision?.accelerationStartMs != null
+              ? 'confirmed'
+              : 'interrupted',
+        });
+      }
+      if (decision) {
+        if (
+          phase !== decision.guardedRestart ||
+          decision.stopProbability != null
+        )
+          options.diagnostic({
+            kind: decision.stopProbability != null ? 'score' : 'transition',
+            sensorMs,
+            phase: decision.guardedRestart,
+            probability: decision.stopProbability,
+            magneticGuidance: options.magnetic,
+            magneticObserved: decision.magneticSd != null,
+            magneticVeto: decision.guardedMagneticVeto ?? null,
+            aboveThresholdMs: result.aboveThresholdMs,
+          });
+        phase = decision.guardedRestart;
+      }
+    }
+    options.previousMs = sensorMs;
+    withReceipt(store, receipt, () =>
+      options.accept({
+        confirmedAt,
+        timeMs: sensorMs,
+        decision,
+        estimate: traveled?.estimate,
+        gap: !!result?.gap,
+        reset: !!result?.reset,
+      })
+    );
+    return true;
+  }
+
+  // Drain before selecting the sensor path: the user may have switched to
+  // TypeScript while inactive. Apply the edge before advancing either clock.
+  const pending = pendingDepartures.get(options.owner);
+  if (pending && options.current()) {
+    const sameVisit = pendingDepartureMatchesVisit(
+      options.owner,
+      options.originObservedAt
+    );
+    pendingDepartures.delete(options.owner);
+    if (pending.trial === trial) {
+      if (sameVisit)
+        deliver(pending.update, null, undefined, pending.confirmedAt);
+      if (isFresh(pending.last)) options.clock(pending.last);
+      options.previousMs = Math.max(options.previousMs ?? 0, pending.last);
+    }
+  }
+
   if (
     engine.mode !== 'rust' ||
     !liveTargets.has(trial) ||
     rawTrials.has(trial)
   ) {
-    previous?.prepare?.(null);
+    previous?.prepare?.(options.owner, options);
     return;
   }
   if (previous?.refresh?.(options)) return previous;
@@ -243,7 +382,21 @@ export function startNativeRide(
         moving: false,
       });
     if (estimator) configureDistance(estimator);
-    const clock = () => command<number | null>({ op: 'clock' });
+    const clock = (includeDeparture = false) => {
+      // Older binaries and ordinary clock reads return only the timestamp.
+      const reply = command<number | null | [number, string]>({
+        op: 'clock',
+        includeDeparture,
+      });
+      if (Array.isArray(reply)) {
+        if (!includeDeparture || reply.length !== 2 || !validTime(reply[0]))
+          throw new Error('Invalid IMU clock');
+        return { last: reply[0], departure: reply[1] };
+      }
+      if (reply !== null && !validTime(reply))
+        throw new Error('Invalid IMU clock');
+      return { last: reply };
+    };
     const context = () => {
       if (closed || paused || !options.current()) return;
       try {
@@ -279,7 +432,7 @@ export function startNativeRide(
         changed,
         clock: () => {
           try {
-            return clock();
+            return clock().last;
           } catch {
             controlFailed();
             return null;
@@ -319,8 +472,6 @@ export function startNativeRide(
           }
         })
       );
-    let calibrating = false;
-    let phase: StopTrialPhase = 'waiting';
     const listener = bridge.addListener('rideDecision', (packet: Packet) => {
       if (
         closed ||
@@ -358,12 +509,20 @@ export function startNativeRide(
         try {
           data = packet.retry ? JSON.parse(packet.retry) : undefined;
           field = packet.field ? JSON.parse(packet.field) : undefined;
-          result = partial ? JSON.parse(packet.trial) : null;
+          result = partial ? readTrial(packet.trial) : null;
         } catch {
           fail();
           return;
         }
         const time = getMotionSampleTimeMs(data?.acceleration?.timestamp);
+        if (
+          (result !== null && result.timeMs !== time) ||
+          (field != null &&
+            (!validTime(field.timeMs) || !Number.isFinite(field.magnitude)))
+        ) {
+          fail();
+          return;
+        }
         const retry = !partial || belongsToDistance(time);
         const failed = partial ? options.distance : trial;
         const owner = failed && liveTargets.get(failed);
@@ -417,85 +576,85 @@ export function startNativeRide(
         // Deliver a queued phase change below without feeding the new estimator.
       } else {
         try {
-          result = JSON.parse(packet.trial);
+          result = readTrial(packet.trial);
+          if (typeof packet.distance !== 'string')
+            throw new Error('Missing native distance');
           traveled = JSON.parse(packet.distance);
+          if (traveled !== null) {
+            if (!validTime(traveled.timeMs))
+              throw new Error('Invalid distance clock');
+            // An old estimator can still have queued results after a leg change.
+            if (!belongsToDistance(traveled.timeMs)) traveled = null;
+            else if (result !== null && result.timeMs !== traveled.timeMs)
+              throw new Error('Mismatched native clocks');
+            else if (!validEstimate(traveled.estimate)) {
+              // Restoring this trial will not emit its transition again.
+              // Keep the validated edge and let accept advance the clock.
+              if (!result?.decision && !result?.gap && !result?.invalid)
+                throw new Error('Invalid native distance');
+              partial = true;
+              traveled = null;
+              fail();
+            }
+          }
         } catch {
           fail();
           return;
         }
-        if (traveled && !belongsToDistance(traveled.timeMs)) traveled = null;
       }
-      const sensorMs = result?.timeMs ?? traveled?.timeMs;
-      if (
-        sensorMs == null ||
-        (options.previousMs != null && sensorMs <= options.previousMs)
-      )
-        return;
-      awaitingUpdate.delete(trial);
-      const decision = result?.decision ?? null;
-      if (result) {
-        if (result.invalid) options.leg.onInvalidMotion?.();
-        if (result.invalid || result.gap || options.previousMs == null)
-          options.diagnostic({
-            kind: 'window',
-            sensorMs,
-            reason: result.invalid ? 'invalid' : result.gap ? 'gap' : 'start',
-          });
-        if (result.calibrating !== calibrating) {
-          calibrating = result.calibrating;
-          options.diagnostic({
-            kind: 'calibration',
-            sensorMs,
-            state: calibrating
-              ? 'started'
-              : decision?.accelerationStartMs != null
-                ? 'confirmed'
-                : 'interrupted',
-          });
-        }
-        if (decision) {
-          if (
-            phase !== decision.guardedRestart ||
-            decision.stopProbability != null
-          )
-            options.diagnostic({
-              kind: decision.stopProbability != null ? 'score' : 'transition',
-              sensorMs,
-              phase: decision.guardedRestart,
-              probability: decision.stopProbability,
-              magneticGuidance: options.magnetic,
-              magneticObserved: decision.magneticSd != null,
-              magneticVeto: decision.guardedMagneticVeto ?? null,
-              aboveThresholdMs: result.aboveThresholdMs,
-            });
-          phase = decision.guardedRestart;
-        }
-      }
-      options.previousMs = sensorMs;
-      withReceipt(store, receipt, () =>
-        options.accept({
-          timeMs: sensorMs,
-          decision,
-          estimate: traveled?.estimate,
-          gap: !!result?.gap,
-          reset: !!result?.reset,
-        })
-      );
-      context();
+      if (deliver(result, traveled, receipt)) context();
     });
     dispose.push(() => listener.remove());
-    const advanceClock = () => {
-      const last = clock();
-      if (!partial && last != null) options.clock(last);
+    const advanceClock = (sameVisit: boolean) => {
+      // Freeze the producer first. Deliver a queued departure before the
+      // final sample time would make it stale. A partial packet owns its edge.
+      if (partial) return;
+      const { last, departure } = clock(sameVisit);
+      if (last == null) return;
+      if (departure != null) {
+        let update: TrialUpdate | null = null;
+        try {
+          update = readTrial(departure);
+        } catch {
+          // A malformed optional update must not discard a valid clock.
+        }
+        const decision = update?.decision;
+        if (
+          update &&
+          decision &&
+          update.timeMs <= last &&
+          isFresh(update.timeMs) &&
+          (decision.assistedPhase ?? decision.guardedRestart) === 'running'
+        ) {
+          if (!options.current()) {
+            // Reconstruct confirmation on both clocks before the inactive interval.
+            const elapsed = last - update.timeMs;
+            pendingDepartures.set(options.owner, {
+              trial,
+              update,
+              last,
+              originObservedAt: options.originObservedAt,
+              confirmedAt: {
+                observedAtMs: Date.now() - elapsed,
+                clockMs: monotonicNow() - elapsed,
+              },
+            });
+            return;
+          }
+          deliver(update, null, undefined);
+        }
+      }
+      options.clock(last);
     };
     stop = () => {
-      if (currentId === id) {
+      const active = currentId === id;
+      if (active) {
         currentId = '';
         bridge.stopRide(id);
         android?.setRideStream('', false);
         stopped = true;
       }
-      if (!paused) advanceClock();
+      if (!paused) advanceClock(active);
     };
     const connect = () => {
       if (android) {
@@ -510,12 +669,20 @@ export function startNativeRide(
       if (android) bridge.stopRide(id);
       else bridge.pauseRide(id);
     };
-    const prepare = (owner: object | null) => {
-      if (closed || paused || owner === options.owner) return;
+    const prepare = (owner: object | null, next?: Options) => {
+      if (closed || paused || (owner === options.owner && !next)) return;
+      // A mode change can coincide with React replacing the callbacks.
+      // Keep the delivered clock, just as for a same-visit refresh.
+      const sameVisit = owner === options.owner && next?.trial === trial;
+      if (sameVisit)
+        options = {
+          ...next,
+          previousMs: options.previousMs ?? next.previousMs,
+        };
       paused = true;
       try {
         pause();
-        advanceClock();
+        advanceClock(sameVisit && currentId === id);
         detach();
       } catch {
         fail();
@@ -543,7 +710,7 @@ export function startNativeRide(
         // distance estimator. Its queued estimates cannot describe a new leg.
         if (changedDistance || changedMagnetic) pause();
         if (changedDistance) {
-          distanceCutoff = clock();
+          distanceCutoff = clock().last;
           releaseDistance?.();
           releaseDistance = undefined;
           estimator = distanceSession();

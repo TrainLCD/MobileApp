@@ -1280,6 +1280,49 @@ describe('Canary ETA for a single rail leg', () => {
     return { store, send, fix };
   };
 
+  it('uses the original ETA deadline when a pending departure resumes', async () => {
+    const subscribe = jest
+      .spyOn(nativeRideMotion, 'startNativeRide')
+      .mockReturnValue({ remove: jest.fn() });
+    const { store } = start(true, stops, false);
+    await act(async () => {});
+    const visit = Date.now() - 10000;
+    act(() => store.set(observeStationVisitAtom, origin, visit, 'gps'));
+    const initial = subscribe.mock.calls[0][0];
+    const resumed = subscribe.mock.calls.at(-1)?.[0];
+    if (!resumed) throw new Error('Missing sensor subscription');
+    expect(resumed.owner).toBe(initial.owner);
+    expect(resumed.originObservedAt).toBe(visit);
+    const confirmedAt = {
+      observedAtMs: Date.now(),
+      clockMs: performance.now(),
+    };
+    advance(120000);
+    act(() =>
+      resumed.accept({
+        timeMs: 5000,
+        confirmedAt,
+        gap: false,
+        reset: false,
+        decision: {
+          timeMs: 5000,
+          accelerationStartMs: 3900,
+          baseline: 'running',
+          magnetic: 'running',
+          guardedRestart: 'running',
+          magneticSd: null,
+          stopProbability: null,
+          vetoEvidence: false,
+        },
+      })
+    );
+    expect(resumed.leg.getDepartureSensorMs?.()).toBe(3900);
+    expect(store.get(activeImuDepartureAtom)?.etaDeparture).toMatchObject(
+      confirmedAt
+    );
+    expect(store.get(displayApproachingAtom)).toBe(true);
+  });
+
   it('ignores late observations from a recording after a manual selection at the same origin', () => {
     const { store, send } = start();
     const rideKey = store.get(rideKeyAtom);

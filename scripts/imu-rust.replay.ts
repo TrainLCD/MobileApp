@@ -23,6 +23,7 @@ import { ImuStopTrial } from '../src/lib/imuStopTrial';
 import {
   type GradualBrakeOptions,
   gradualBrakeSample,
+  postTurnSample,
 } from '../src/utils/test/handlingStop';
 import { profileScenario } from './imu-profile-scenario';
 
@@ -38,6 +39,8 @@ function replay() {
     stream.push({ event, expected });
   return {
     trial: (trial = new ImuStopTrial()) => compareTrial(trial, compare),
+    restoreTrial: (state: ReturnType<typeof ImuStopTrial.checkpoint>) =>
+      compareTrial(ImuStopTrial.restore(state), compare, { trial: state }),
     estimator: (leg: Leg, start?: number) =>
       compareEstimator(new ImuShadowEstimator(leg, start), compare, start),
     verify() {
@@ -377,6 +380,34 @@ test('continued running invalidates the stop score before a smooth section', () 
   expect(phases).toEqual(['running']);
   run.verify();
 });
+
+test.each([
+  ['fading force after a turn', 30, 0.9, 0.7, 0.4, 7000],
+  ['rotation at limit', 15, 0.9, 0.7, 0.4, 2900],
+  ['opposite force during turn', 30, -0.9, 0.7, 0.4, 3000],
+  ['steady weak departure', 30, 0.9, 0.4, 0.4, 3000],
+  ['growing departure', 30, 0.9, 0.4, 0.7, 3000],
+  ['sustained departure', 30, 0.9, 0.8, 0.6, 3000],
+] as const)(
+  'restart after a synchronized stop: %s',
+  (_, rate, turn, early, late, expected) => {
+    const run = replay();
+    const trial = run.trial();
+    const starts: number[] = [];
+    trial.syncStopped(0);
+    for (let i = 1; i <= 85; i++) {
+      let x = 0;
+      if (i === 30) x = turn;
+      if (i > 30 && i <= 45) x = i <= 35 ? early : late;
+      if (i > 70) x = 0.7;
+      const obs = trial.step(sample(i * 100, x, i === 30 ? rate : 0));
+      if (obs?.accelerationStartMs != null)
+        starts.push(obs.accelerationStartMs);
+    }
+    run.verify();
+    expect(starts).toEqual([expected]);
+  }
+);
 
 test('departure, coast, braking, stop and a new leg preserve the classifier but restart integration', () => {
   const run = replay();
@@ -970,6 +1001,8 @@ test.each([
 
 test.each([
   [30.3, null, [0.35, 0.35, 0.35], 35000],
+  // A slightly stronger force leaves the penultimate mean above 0.30.
+  [30.3, null, [0.35, 0.35, 0.35], null, 0.31],
   [30.301, null, [0.35, 0.35, 0.35], null],
   [40, null, [0.55, 0.4, 0.2], 35000],
   [40, null, [0.55, 0.2, 0.2], null],
@@ -978,7 +1011,13 @@ test.each([
   [30.3, 30.3, [0.35, 0.35, 0.35], 35000],
 ] as const)(
   'phone handling with delayed pressure, ETA %s s, refresh %s and ranges %j',
-  (etaSeconds, refreshedEta, ranges, expectedMs) => {
+  (
+    etaSeconds,
+    refreshedEta,
+    ranges,
+    expectedMs,
+    turningForce: number = 0.3
+  ) => {
     const run = replay();
     const trial = run.trial();
     const pressure = new BarometerWindow();
@@ -1008,7 +1047,8 @@ test.each([
       const rate = (turning ? 45 : 3) * (1 + Math.cos(i));
       yaw += (rate * Math.PI) / 1800;
       const force =
-        (turning ? 0.3 : 0.05) + (turning ? 0.6 : 0.1) * Math.sin(i * 1.1);
+        (turning ? turningForce : 0.05) +
+        (turning ? 0.6 : 0.1) * Math.sin(i * 1.1);
       const motion = sample(
         t,
         force * Math.cos(yaw),
@@ -1395,6 +1435,135 @@ test.each([
     }
     expect(stops).toEqual(
       scenario === 'complete' || scenario === 'disturbed launch' ? [55000] : []
+    );
+  }
+);
+
+test.each([
+  'rest',
+  'quiet between scores',
+  'restored',
+  'legacy checkpoint',
+  'traction',
+  'lateral force',
+  'traction during turn',
+  'new leg',
+  'no turn',
+  'no attitude',
+  'partial motion',
+  'no departure',
+  'missing ETA',
+  'before ETA',
+  'field never quiet',
+  'field gap',
+  'strong field',
+  'strong field subsides',
+  'stale pressure',
+  'pressure drift',
+  'renewed acceleration',
+  'continued vibration',
+] as const)(
+  'rest following a turn without a tunnel pressure wave: %s',
+  (scenario) => {
+    const run = replay();
+    const source = new ImuStopTrial();
+    let trial = run.trial(source);
+    const pressure = new BarometerWindow();
+    let departureMs = scenario === 'no departure' ? null : 1000;
+    trial.guidanceLeg = {
+      ...leg,
+      // The final eight seconds start exactly at ETA in the positive case.
+      etaSeconds:
+        scenario === 'missing ETA'
+          ? null
+          : scenario === 'before ETA'
+            ? 51.001
+            : 51,
+      getDepartureSensorMs: () => departureMs,
+    };
+    const stops: number[] = [];
+    for (let i = 0; i <= 600; i++) {
+      const t = i * 100;
+      const row = postTurnSample(i, scenario === 'traction');
+      const motion = readMotionSample(row.motion);
+      if (!motion) throw new Error('Incomplete synthetic motion');
+      if (scenario === 'partial motion' && i === 510)
+        trial.noteIncompleteMotion(t);
+      // The ETA would still be satisfied, but the drive belongs to another leg.
+      if (scenario === 'new leg' && i === 580) departureMs = 500;
+      if (scenario === 'lateral force' && i > 360 && i <= 440) {
+        if (!motion.acceleration) throw new Error('Missing acceleration');
+        const { x: y, z } = motion.acceleration;
+        motion.acceleration = { x: 0.01, y, z };
+        motion.accelerationIncludingGravity = { x: 0.01, y, z: z + 9.81 };
+      }
+      if (scenario === 'traction during turn' && i > 460 && i <= 480) {
+        if (!motion.rotation) throw new Error('Missing rotation');
+        const yaw = motion.rotation.alpha;
+        const x = -0.5 * Math.cos(yaw);
+        const y = 0.5 * Math.sin(yaw);
+        motion.acceleration = { x, y, z: 0 };
+        motion.accelerationIncludingGravity = { x, y, z: 9.81 };
+      }
+      if (scenario === 'no turn') motion.rotationDegPerSecond = 0;
+      if (scenario === 'no attitude' && i === 480) motion.rotation = undefined;
+      if (scenario === 'renewed acceleration' && i > 550 && i <= 570) {
+        motion.acceleration = { x: 0.6, y: 0, z: 0 };
+        motion.accelerationIncludingGravity = { x: 0.6, y: 0, z: 9.81 };
+      }
+      if (scenario === 'continued vibration' && i > 570) {
+        const z = 0.2 * (-1) ** i;
+        motion.acceleration = { x: 0, y: 0, z };
+        motion.accelerationIncludingGravity = { x: 0, y: 0, z: z + 9.81 };
+      }
+      if (scenario !== 'field gap' || i < 560 || i > 570) {
+        const strong =
+          (scenario === 'strong field' && i >= 580) ||
+          (scenario === 'strong field subsides' && i >= 560 && i <= 570);
+        // The window at 57.75 s is quiet. The two-second windows ending
+        // at the consecutive 57.5 and 58.0 s scores are both noisy.
+        const disturbed =
+          i > 520 &&
+          (scenario === 'field never quiet' ||
+            scenario === 'quiet between scores');
+        const quiet = scenario === 'quiet between scores' && i > 555 && i < 579;
+        trial.addField(
+          t,
+          quiet
+            ? 50
+            : strong || disturbed
+              ? 50 + (i % 2) * (strong ? 60 : 12)
+              : row.field
+        );
+      }
+      if (i % 10 === 0 && (scenario !== 'stale pressure' || i < 550))
+        pressure.add(
+          t,
+          scenario === 'pressure drift' && i > 560 ? 1020.1 : 1020
+        );
+      const result = trial.step(motion, true, undefined, pressure);
+      if (
+        i === 580 &&
+        (scenario === 'restored' || scenario === 'legacy checkpoint')
+      ) {
+        const state = ImuStopTrial.checkpoint(source);
+        expect(state.field.quiet_score_ms).toBe(54500);
+        if (scenario === 'legacy checkpoint')
+          Reflect.deleteProperty(state.field, 'quiet_score_ms');
+        trial = run.restoreTrial(state);
+        trial.guidanceLeg = source.guidanceLeg;
+      }
+      if (result?.assistedPhase === 'stop') {
+        expect(result.guardedRestart).toBe('running');
+        expect(result.pressureReleaseConfirmed).toBe(true);
+        stops.push(t);
+      }
+    }
+    run.verify();
+    expect(stops).toEqual(
+      ['rest', 'quiet between scores', 'restored'].includes(scenario)
+        ? [60000]
+        : []
     );
   }
 );

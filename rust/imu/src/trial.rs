@@ -7,6 +7,7 @@ const PRESSURE_WAVE: f64 = 0.65;
 const STABLE_RANGE: f64 = 0.08;
 const SETTLED_RANGE: f64 = 0.06;
 const DEPARTURE_WAVE: f64 = 0.3;
+const POST_TURN_REST: f64 = BRAKE_MEMORY / 3.;
 
 #[derive(Deserialize, Serialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "UPPERCASE")]
@@ -200,7 +201,15 @@ impl HandlingStop {
         {
             let after_eta = (scores[0].pressure_time - self.departure) / 1000. >= last.eta_seconds;
             let short_settled = scores.iter().all(|v| v.short_range_settled);
-            if short_settled && after_eta && last.stop >= 0.5 && previous.stop >= 0.5 {
+            // A brief pressure plateau can overlap braking. Check the
+            // horizontal force at both supporting scores.
+            if short_settled
+                && after_eta
+                && last.stop >= 0.5
+                && previous.stop >= 0.5
+                && last.horizontal < DEPARTURE_ACCEL
+                && previous.horizontal < DEPARTURE_ACCEL
+            {
                 return true;
             }
             // Before ETA both models must agree throughout a decline
@@ -425,7 +434,24 @@ impl Tunnel {
         if context.due || !context.magnetic {
             self.short = None
         }
+        // Flat pressure alone is not evidence of a stop. Look for braking
+        // followed by handling and a separate quiet interval after ETA.
         let mut confirmed = false;
+        if !wave
+            && settled
+            && context.quiet_score
+            && t - context.run_start >= BRAKE_MEMORY
+            && let Some(prior) = context.prior_force
+            && let Some(sensor) = baro.sample_sensor_ms
+            && let Some(leg) = s.leg
+            && let Some(departure) = leg.eligible(t)
+            && leg
+                .eta_seconds
+                .is_some_and(|eta| sensor.min(t - POST_TURN_REST) - departure >= eta * 1000.)
+            && low_vibration(s.frames)
+        {
+            confirmed = projected_release(s.frames, now, ProjectedRelease::AfterTurn(prior));
+        }
         let mut evidence = None;
         if (stable || corroborated) && sustained(s.frames, now) == Some(false) {
             if settled {
@@ -509,6 +535,7 @@ impl Tunnel {
 }
 struct TunnelContext {
     field: Option<f64>,
+    quiet_score: bool,
     rotating: bool,
     horizontal: Option<f64>,
     due: bool,
@@ -533,8 +560,33 @@ struct FieldScore {
 struct Field {
     samples: Vec<(f64, f64)>,
     scores: Vec<FieldScore>,
+    quiet_score_ms: Option<f64>,
 }
 impl Field {
+    // See observeQuietScore. The midpoint is only used after two stop
+    // votes, independently of the ordinary magnetic veto.
+    fn observe_quiet_score(&mut self, t: f64, p: Option<f64>, field: Option<f64>) {
+        let (Some(p), Some(field)) = (p, field.filter(|v| *v <= ROTATION_FIELD_CUTOFF)) else {
+            self.quiet_score_ms = None;
+            return;
+        };
+        let previous = self.scores.last().filter(|s| t - s.time <= SCORE_GAP);
+        if previous.is_none() {
+            self.quiet_score_ms = None;
+        }
+        if p < 0.5 {
+            return;
+        }
+        if field <= FIELD_CUTOFF {
+            self.quiet_score_ms = Some(t);
+        } else if let Some(prev) = previous.filter(|s| s.veto == Some(true) && !s.weak_stop) {
+            let mid = (prev.time + t) / 2.;
+            if self.deviation(mid).is_some_and(|v| v <= FIELD_CUTOFF) {
+                self.quiet_score_ms = Some(mid);
+            }
+        }
+    }
+
     fn deviation(&self, t: f64) -> Option<f64> {
         let rows = &self.samples[self.samples.partition_point(|(time, _)| *time < t - 2000.)
             ..self.samples.partition_point(|(time, _)| *time <= t)];
@@ -695,6 +747,7 @@ impl Trial {
         {
             self.mid_leg
                 .note_partial(time, self.handling_start.is_some());
+            self.field.quiet_score_ms = None;
             self.handling_start = None;
             self.earlier_force = None;
             self.held_shake = None;
@@ -707,6 +760,7 @@ impl Trial {
         self.frames.clear();
         self.held_shake = None;
         self.field.scores.clear();
+        self.field.quiet_score_ms = None;
         self.tunnel.clear_candidates();
     }
 
@@ -788,6 +842,11 @@ impl Trial {
                 let rows = &self.field.samples;
                 rows[rows.partition_point(|r| r.0 < t - 2000.)].0 >= start
             });
+            self.field.observe_quiet_score(
+                t,
+                p,
+                handling_field.filter(|_| departure.is_some() && stable),
+            );
         }
         let veto = stable && deviation > Some(FIELD_CUTOFF);
         let quiet = magnetic && stable && deviation.is_some_and(|v| v <= FIELD_CUTOFF);
@@ -951,6 +1010,12 @@ impl Trial {
                 if running {
                     let context = TunnelContext {
                         field: handling_field,
+                        quiet_score: magnetic
+                            && p.is_some()
+                            && self
+                                .field
+                                .quiet_score_ms
+                                .is_some_and(|ms| t - ms <= POST_TURN_REST),
                         rotating: !stable,
                         horizontal: force,
                         due,

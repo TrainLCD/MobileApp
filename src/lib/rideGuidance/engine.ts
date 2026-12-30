@@ -77,6 +77,55 @@ export const buildGuidanceMode: Mode =
 
 export type RecoverySource = 'gps' | 'guidance' | 'imu';
 
+// position.rs reserves each notification in the same update as its effect.
+// Check both halves, including an empty list with a new reservation, before
+// queueing anything. A route change or cancellation can edit history silently.
+function validNotices(
+  { notices, state }: Decision,
+  { action, previous, at }: Extract<GuidanceEvent, { kind: 'guidance' }>
+) {
+  if (!Array.isArray(notices)) return false;
+  const sent = state.notified;
+  const before = previous.notified;
+  if (before === sent) return notices.length === 0;
+  if (
+    !sent ||
+    (sent.approach !== null && !Number.isSafeInteger(sent.approach)) ||
+    (sent.arrival !== null && !Number.isSafeInteger(sent.arrival)) ||
+    (sent.wrong !== null && !Number.isSafeInteger(sent.wrong))
+  )
+    return false;
+  if (action.op !== 'fix' && action.op !== 'clock') return notices.length === 0;
+  const g = action.guidance;
+  let index = 0;
+  function matches(
+    kind: Notice['kind'] | null,
+    target: Stop | null,
+    id: number | null
+  ) {
+    const notice = notices[index++];
+    return (
+      kind != null &&
+      id != null &&
+      notice?.kind === kind &&
+      notice.at === at &&
+      target?.id === id &&
+      notice.station?.id === id &&
+      notice.station.index === target.index
+    );
+  }
+  return (
+    (sent.approach === before.approach ||
+      matches('approach', g.etaApproach ?? action.approach, sent.approach)) &&
+    (sent.arrival === before.arrival ||
+      matches('arrival', g.imuArrival ?? action.station, sent.arrival)) &&
+    (sent.wrong === null ||
+      sent.wrong === before.wrong ||
+      matches(g.warning, g.next, sent.wrong)) &&
+    index === notices.length
+  );
+}
+
 function validDecision(output: Decision) {
   return (
     !!output?.state?.notified &&
@@ -383,6 +432,20 @@ export class RideGuidance {
     }
   }
 
+  private request<T>(
+    event: Exclude<GuidanceEvent, { kind: 'restoreGuidance' }>
+  ): T {
+    const send = this.session();
+    // In compare mode only the reference publishes. Let comparison report
+    // the first differing notice field instead of counting a bridge error.
+    if (this.selected !== 'rust' || event.kind !== 'guidance')
+      return send<T>(event);
+    const decision = send<Decision>(event);
+    if (!validNotices(decision, event))
+      throw new Error('Invalid ride notifications');
+    return decision as T;
+  }
+
   // The first call may have committed in Rust and lost its reply. Only the
   // last published checkpoint is authoritative. Never retry on that object,
   // or re-enter send() and change the pending OS notifications twice.
@@ -391,12 +454,12 @@ export class RideGuidance {
     valid: (answer: T) => boolean
   ): T {
     try {
-      return this.session()<T>(event);
+      return this.request<T>(event);
     } catch (error) {
       if (this.selected !== 'rust') throw error;
       this.native = undefined;
       const result = this.measureRecovery('guidance', () => {
-        const reply = this.session()<T>(event);
+        const reply = this.request<T>(event);
         if (!valid(reply)) throw new Error('Invalid retry response');
         return reply;
       });

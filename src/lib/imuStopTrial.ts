@@ -259,6 +259,7 @@ const VIBRATION_CONFIRM_MS = 12_000;
 const VIBRATION_STOP_EVIDENCE_MS = 2000;
 const BRAKE_WINDOW_MS = 2000;
 const BRAKE_MEMORY_MS = 24_000;
+const POST_TURN_REST_MS = BRAKE_MEMORY_MS / 3;
 const REST_WINDOW_MS = 3000;
 const RELEASE_WINDOW_MS = 16_000;
 const RELEASE_INTERVAL_MS = 500;
@@ -1020,7 +1021,16 @@ function corroboratesHandlingStop(
     const afterEta =
       (scores[0].pressureMs - departureMs) / 1000 >= last.etaSeconds;
     const shortSettled = scores.every((s) => s.shortRangeSettled);
-    if (shortSettled && afterEta && last.stop >= 0.5 && previous.stop >= 0.5)
+    // A brief pressure plateau can overlap braking. Both supporting
+    // scores must see less horizontal force than a departure requires.
+    if (
+      shortSettled &&
+      afterEta &&
+      last.stop >= 0.5 &&
+      previous.stop >= 0.5 &&
+      last.horizontalMean < DEPARTURE_ACCEL &&
+      previous.horizontalMean < DEPARTURE_ACCEL
+    )
       return true;
 
     // Before ETA both models must agree throughout a decline across
@@ -1357,7 +1367,10 @@ function observeEarlierForce(
 function hasProjectedRelease(
   frames: Frame[],
   now: number,
-  pattern: 'quietRebound' | 'turningRebound' | { priorForce: number[] }
+  pattern:
+    | 'quietRebound'
+    | 'turningRebound'
+    | { priorForce: number[]; afterTurn?: boolean }
 ) {
   if (!hasSettledHorizontalAcceleration(frames, now)) return false;
   const width = BRAKE_WINDOW_MS / 1000;
@@ -1409,6 +1422,45 @@ function hasProjectedRelease(
     const count = a.count + b.count;
     return [(a.x + b.x) / count, (a.y + b.y) / count];
   });
+  if (typeof pattern === 'object' && pattern.afterTurn) {
+    // Three consecutive eight-second intervals: braking, handling, rest.
+    // Don't infer a release from a turn alone or from easing off traction.
+    const [brake, fading] = [forces[10], forces[8]];
+    const a = Math.hypot(...brake);
+    const b = Math.hypot(...fading);
+    // Each four-second mean must oppose at least one departure impulse.
+    // A nearly perpendicular force can otherwise pass a sign check.
+    const minBrake = (DEPARTURE_ACCEL * DEPARTURE_SECONDS) / (2 * width);
+    return (
+      b >= DEPARTURE_ACCEL / 2 &&
+      b < a * 0.85 &&
+      dot(brake, fading) >= SUSTAINED_ACCEL_COHERENCE * a * b &&
+      dot(pattern.priorForce, brake) <= -minBrake &&
+      dot(pattern.priorForce, fading) <= -minBrake &&
+      bins
+        .slice(4, 8)
+        .every(
+          (bin) =>
+            dot(pattern.priorForce, [bin.x, bin.y]) <
+            bin.count * DEPARTURE_ACCEL
+        ) &&
+      bins
+        .slice(4, 8)
+        .some(
+          (bin) => bin.rotation > bin.count * MAX_ROTATION_DEG_PER_SECOND
+        ) &&
+      forces
+        .slice(4, 7)
+        .every((force) => Math.hypot(...force) < DEPARTURE_ACCEL) &&
+      bins
+        .slice(0, 4)
+        .every(
+          (bin) =>
+            bin.rotation <= bin.count * MAX_ROTATION_DEG_PER_SECOND &&
+            bin.energy < bin.count * DEPARTURE_ACCEL ** 2
+        )
+    );
+  }
   if (pattern === 'quietRebound') {
     if (turning) return false;
     // The phone turned under braking, then settled before the rebound.
@@ -2231,6 +2283,36 @@ function hasSustainedHorizontalAcceleration(frames: Frame[], seconds: number) {
   return assessSustainedHorizontalAcceleration(frames, seconds) === true;
 }
 
+// A turn can leave a diminishing acceleration in the same direction
+// after rotation falls below the calibration limit. Check only restarts.
+function fadingTurn(frames: Frame[], startMs: number, axis: Vector) {
+  // Calibration can overshoot one second by a sample. Match its backdated
+  // start to the nearest frame, allowing for rounding in the sum of intervals.
+  const start = startMs / 1000;
+  const index = frames.findLastIndex(
+    (row, i) => i === 0 || (frames[i - 1].seconds + row.seconds) / 2 <= start
+  );
+  const turn = frames[index];
+  if (!turn || turn.signals[2] <= MAX_ROTATION_DEG_PER_SECOND) return false;
+
+  const middle = (turn.seconds + frames[frames.length - 1].seconds) / 2;
+  const split = frames.findLastIndex((row) => row.seconds <= middle);
+  // At least two samples per half, as at the model's minimum 4 Hz.
+  if (split - index < 2 || frames.length - split - 1 < 2) return false;
+  const direction = components(axis);
+  const first = dot(
+    meanHorizontal(frames.slice(index + 1, split + 1)),
+    direction
+  );
+  const second = dot(meanHorizontal(frames.slice(split + 1)), direction);
+  return (
+    dot(turn.horizontal, direction) > first &&
+    first >= SUSTAINED_ACCEL_MPS2 &&
+    first > second &&
+    dot(frames[frames.length - 1].horizontal, direction) < SUSTAINED_ACCEL_MPS2
+  );
+}
+
 class ConfirmedStop {
   static checkpoint(s: ConfirmedStop) {
     return {
@@ -2341,7 +2423,8 @@ class ConfirmedStop {
     sustainedAccel = false,
     suppressScore = false,
     checkBrake?: { frames: Frame[]; leg: StopTrialLeg },
-    mid?: MidLegEvidence
+    mid?: MidLegEvidence,
+    restartFrames?: Frame[]
   ) {
     const t = sample.timeMs;
     if (gapMs > MAX_GAP_SECONDS * 1000) {
@@ -2377,12 +2460,21 @@ class ConfirmedStop {
         }
       }
       const { phase } = this.detector.step(sample);
+      const axis = this.detector.departureAxis;
       if (phase === 'invalid') {
-        this.detector = departureDetector();
-        this.calibrationUp = null;
-      }
-      if (phase === 'accelerating') {
-        const axis = this.detector.departureAxis;
+        this.resetDepartureDetector();
+      } else if (
+        phase === 'accelerating' &&
+        this.phase === 'stop' &&
+        restartFrames &&
+        axis &&
+        this.detector.departureStartMs != null &&
+        fadingTurn(restartFrames, this.detector.departureStartMs, axis)
+      ) {
+        // Re-arm the ordinary guard so the same tail cannot calibrate again.
+        this.resetDepartureDetector();
+        this.stoppedAt = t;
+      } else if (phase === 'accelerating') {
         this.brakeRelease =
           up && axis
             ? new BrakeReleaseEvidence([axis.x, axis.y, axis.z], up)
@@ -2857,6 +2949,7 @@ export class ImuStopTrial {
       mid_leg: MidLeg.checkpoint(s.midLeg),
       held_shake: s.heldShake && [s.heldShake.departureMs, s.heldShake.timeMs],
       field: {
+        quiet_score_ms: s.quietScoreMs,
         samples: s.field.map((f) => [f.timeMs, f.magnitude]),
         scores: s.magneticScores.map((score) => ({
           time: score.timeMs,
@@ -2923,6 +3016,7 @@ export class ImuStopTrial {
       departureMs: c.held_shake[0],
       timeMs: c.held_shake[1],
     };
+    s.quietScoreMs = c.field.quiet_score_ms ?? null;
     s.field = c.field.samples.map(([timeMs, magnitude]) => ({
       timeMs,
       magnitude,
@@ -3028,6 +3122,34 @@ export class ImuStopTrial {
     vibrating: boolean;
   }[] = [];
 
+  private quietScoreMs: number | null = null;
+
+  // The field can settle briefly between two consecutive stop votes.
+  // Inspect the same two-second window at their midpoint without changing
+  // the magnetic veto used by the other detectors.
+  private observeQuietScore(t: number, p: number | null, field: number | null) {
+    if (p == null || field == null || field > ROTATION_FIELD_CUTOFF) {
+      this.quietScoreMs = null;
+      return;
+    }
+    const previous = this.magneticScores.at(-1);
+    if (!previous || t - previous.timeMs > MAX_SCORE_GAP_MS)
+      this.quietScoreMs = null;
+    if (p < 0.5) return;
+    if (field <= FIELD_CUTOFF) {
+      this.quietScoreMs = t;
+    } else if (
+      previous?.veto &&
+      !previous.weakStop &&
+      t - previous.timeMs <= MAX_SCORE_GAP_MS
+    ) {
+      const midpoint = (previous.timeMs + t) / 2;
+      const samples = this.recentField(midpoint);
+      if (samples && sd(samples.map((f) => f.magnitude)) <= FIELD_CUTOFF)
+        this.quietScoreMs = midpoint;
+    }
+  }
+
   private shouldHoldPressureStop(t: number) {
     const scores = this.magneticScores;
     const last = scores.at(-1);
@@ -3123,6 +3245,44 @@ export class ImuStopTrial {
   private baroStableWhileStopped = false;
   private baroVariableSinceMs: number | null = null;
 
+  private priorDrive(departureMs: number) {
+    const history = this.earlierForce;
+    return history?.departure === departureMs &&
+      !history.braking &&
+      this.frames[0].seconds - history.last <= 0.25
+      ? history.drive
+      : null;
+  }
+
+  // Flat pressure alone is not evidence of a stop. Require a calibrated
+  // brake and a separate quiet interval entirely after the expected arrival.
+  private confirmsStopAfterTurn(
+    t: number,
+    pressureMs: number,
+    departure: number
+  ) {
+    const eta = this.guidanceLeg?.etaSeconds;
+    if (
+      eta == null ||
+      !Number.isFinite(eta) ||
+      eta <= 0 ||
+      Math.min(pressureMs, t - POST_TURN_REST_MS) - departure < eta * 1000 ||
+      t - this.liveDetector.runStartMs < BRAKE_MEMORY_MS ||
+      this.quietScoreMs == null ||
+      t - this.quietScoreMs > POST_TURN_REST_MS
+    )
+      return false;
+    const priorForce = this.priorDrive(departure);
+    return (
+      priorForce != null &&
+      hasLowVibration(this.frames) &&
+      hasProjectedRelease(this.frames, t / 1000, {
+        priorForce,
+        afterTurn: true,
+      })
+    );
+  }
+
   // Rotation disables the ordinary magnetic veto. Only consider a stop
   // after the stronger field that suppresses stops even during rotation.
   private confirmsStopDuringHandling(
@@ -3207,16 +3367,13 @@ export class ImuStopTrial {
       scores.shift();
     // Keep the full 12 s release clear of the strong running field.
     const canProjectRelease =
-      this.earlierForce?.departure === departureMs &&
-      !this.earlierForce.braking &&
-      this.frames[0].seconds - this.earlierForce.last <= 0.25 &&
       t - evidence.runningFieldMs >= BRAKE_MEMORY_MS / 2;
     return (
       corroboratesHandlingStop(
         scores,
         departureMs,
         this.frames,
-        canProjectRelease ? (this.earlierForce?.drive ?? null) : null
+        canProjectRelease ? this.priorDrive(departureMs) : null
       ) && hasSettledHorizontalAcceleration(this.frames, t / 1000)
     );
   }
@@ -3294,6 +3451,7 @@ export class ImuStopTrial {
 
   private resetHandlingMotion() {
     this.handlingStop = null;
+    this.quietScoreMs = null;
     this.earlierForce = null;
     this.heldShake = null;
     this.handlingFieldStartMs = null;
@@ -3480,6 +3638,11 @@ export class ImuStopTrial {
         veto = stableRotation && magneticSd > FIELD_CUTOFF;
         quietField = stableRotation && magneticSd <= FIELD_CUTOFF;
       }
+      this.observeQuietScore(
+        t,
+        p,
+        departure != null && stableRotation ? handlingMagneticSd : null
+      );
     }
     const baseline = this.baseline.phase;
     const magnetic = this.magnetic.phase;
@@ -3576,7 +3739,8 @@ export class ImuStopTrial {
       sustainedAccel,
       rotationMagneticSuppressed || holdScore,
       checkBrake,
-      midLeg
+      midLeg,
+      this.frames
     );
     const brakeReleaseConfirmed = this.guardedRestart.confirmBrakeRelease(
       this.frames,
@@ -3605,7 +3769,8 @@ export class ImuStopTrial {
             ? assistedRotationSuppressed
             : rotationMagneticSuppressed),
         checkBrake,
-        midLeg
+        midLeg,
+        this.frames
       );
       detector.confirmBrakeRelease(
         this.frames,
@@ -3737,6 +3902,15 @@ export class ImuStopTrial {
           : null;
       const settled =
         stableRange != null && stableRange <= TUNNEL_STOP_RANGE_HPA;
+      if (
+        !observedTunnelWave &&
+        settled &&
+        p != null &&
+        departure != null &&
+        baroEvidence.sampleSensorMs != null &&
+        this.confirmsStopAfterTurn(t, baroEvidence.sampleSensorMs, departure)
+      )
+        tunnelStopConfirmed = true;
       const stableLongEnough =
         settled &&
         this.tunnelStableSinceMs != null &&
