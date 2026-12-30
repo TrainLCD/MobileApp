@@ -1036,6 +1036,16 @@ type GradualBrakeCase = GradualBrakeOptions & {
   gap?: boolean;
   held?: boolean;
 };
+// The terminal force has the sign of the initial, unresolved launch.
+// A mistake in the launch direction turns easing traction into a brake.
+const disturbedLaunch = {
+  launchTurn: 'continue',
+  inMotion: true,
+  phase: 'traction',
+  disturbance: 'lateral',
+  extraTurn: [35, 60],
+  afterTurn: { tick: 120, force: 0.55 },
+} as const;
 test.each<GradualBrakeCase>([
   { name: 'settled pressure', wave: 'settled', expected: true },
   { name: 'shrinking wave', expected: true },
@@ -1189,6 +1199,58 @@ test.each<GradualBrakeCase>([
     afterTurn: { tick: 72, force: 0.55 },
     expected: false,
   },
+  {
+    ...disturbedLaunch,
+    name: 'two noisy opposite means followed by a brake during a turn',
+    inMotion: false,
+    extraTurn: [35, 80],
+    disturbance: 'reversal',
+    afterTurn: { tick: 80, force: 0.55 },
+    expected: false,
+  },
+  {
+    ...disturbedLaunch,
+    name: 'opposing vibration throughout the turn before a brake',
+    extraTurn: [35, 80],
+    disturbance: 'noisy',
+    afterTurn: { tick: 80, force: 0.55 },
+    expected: false,
+  },
+  {
+    ...disturbedLaunch,
+    name: 'sustained drive after a turn with lateral motion',
+    expected: true,
+  },
+  {
+    ...disturbedLaunch,
+    name: 'a launch from rest followed by a turn with lateral motion',
+    inMotion: false,
+    expected: false,
+  },
+  {
+    ...disturbedLaunch,
+    name: 'a turn with only longitudinal vibration',
+    disturbance: 'longitudinal',
+    expected: false,
+  },
+  {
+    ...disturbedLaunch,
+    name: 'lateral vibration without a turn',
+    extraTurn: [35, 40],
+    expected: false,
+  },
+  {
+    ...disturbedLaunch,
+    name: 'only one preceding block after handling',
+    afterTurn: { tick: 80, force: 0.55 },
+    expected: false,
+  },
+  {
+    ...disturbedLaunch,
+    name: 'a weaker opposite force after handling',
+    afterTurn: { tick: 120, force: 0.31 },
+    expected: false,
+  },
   { name: 'gap at model boundary', gap: true, expected: false },
   { name: 'force before a held stop', held: true, expected: false },
 ])(
@@ -1243,6 +1305,7 @@ test.each([
   'legacy',
   'earlier brake',
   'coast across blocks',
+  'disturbed launch',
 ])(
   'checkpoints preserve the earlier force and fail closed on missing data (%s)',
   (scenario) => {
@@ -1258,6 +1321,7 @@ test.each([
     const stops: number[] = [];
     for (let i = 0; i <= 550; i++) {
       const row = gradualBrakeSample(i, 'shrinking', {
+        ...(scenario === 'disturbed launch' && disturbedLaunch),
         intermediate: scenario === 'earlier brake' ? 'brake' : undefined,
         ...(scenario === 'coast across blocks' && {
           launchTurn: 'coast',
@@ -1276,6 +1340,7 @@ test.each([
       if (
         i !== 260 &&
         i !== 545 &&
+        !(scenario === 'disturbed launch' && [303, 330, 370].includes(i)) &&
         !(i === 282 && scenario === 'coast across blocks')
       )
         continue;
@@ -1311,6 +1376,16 @@ test.each([
         expect(saved.earlier_force.braking).toBe(true);
         expect(saved.earlier_force.drive[0]).toBeLessThan(0);
       }
+      if (scenario === 'disturbed launch' && i >= 303 && i <= 370) {
+        expect(saved.earlier_force.tentative[0]).toBeLessThan(0);
+        expect(saved.earlier_force.drive).toBeNull();
+        if (i === 303) {
+          expect(saved.earlier_force.lateral).toBeGreaterThan(0);
+          expect(saved.earlier_force.turn).toBeGreaterThan(15);
+        } else {
+          expect(saved.earlier_force.support.confirmed).toBe(i === 370);
+        }
+      }
       const restored = ImuStopTrial.checkpoint(
         ImuStopTrial.restore(state.trial)
       );
@@ -1318,7 +1393,9 @@ test.each([
       trial = ImuStopTrial.restore(saved);
       trial.guidanceLeg = guidance;
     }
-    expect(stops).toEqual(scenario === 'complete' ? [55000] : []);
+    expect(stops).toEqual(
+      scenario === 'complete' || scenario === 'disturbed launch' ? [55000] : []
+    );
   }
 );
 

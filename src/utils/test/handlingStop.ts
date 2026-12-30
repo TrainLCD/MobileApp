@@ -6,7 +6,9 @@ export type GradualBrakeOptions = {
   phase?: 'braking' | 'traction';
   intermediate?: 'brake' | 'longBrake' | 'resume';
   launch?: number;
+  inMotion?: boolean;
   launchTurn?: 'coast' | 'continue';
+  disturbance?: 'reversal' | 'noisy' | 'lateral' | 'longitudinal';
   extraTurn?: readonly [from: number, until: number];
   afterTurn?: {
     tick: number;
@@ -27,7 +29,9 @@ export function gradualBrakeSample(
     phase = 'braking',
     intermediate,
     launch = 0.8,
+    inMotion,
     launchTurn,
+    disturbance,
     extraTurn,
     afterTurn,
   }: GradualBrakeOptions = {}
@@ -44,6 +48,7 @@ export function gradualBrakeSample(
     i > 510;
   // Accelerate, coast, then brake. A second turn accompanies release.
   let force = 0;
+  if (inMotion && i < 10) force = -0.55;
   if (i >= 10 && i < 35) force = -launch;
   if (launchTurn === 'continue' && i >= 35 && i < 100) force = -0.55;
   if (i > 350) force = 0.48;
@@ -65,10 +70,26 @@ export function gradualBrakeSample(
   if (afterTurn?.vibration && i >= 35 && i < afterTurn.tick)
     force =
       afterTurn.vibration * (-1) ** Math.floor(i / (afterTurn.halfPeriod ?? 1));
+  let lateral = 0;
+  if (disturbance && i >= 40 && i < 120) {
+    if (disturbance === 'reversal' || disturbance === 'noisy') {
+      // Two opposite one-second means, each with coherence 2/3.
+      force = (i < 50 ? -0.2 : 0.2) + 0.3 * (-1) ** i;
+      if (disturbance === 'reversal' && i >= 60) force = 0.55;
+    } else {
+      // The first two seconds of the turn either disturb the axis or
+      // merely shake the phone along it. The quieter samples are identical.
+      force = i < 80 ? 0.4 : 0.2;
+      if (i < 60) {
+        if (disturbance === 'lateral') lateral = 0.5 * (-1) ** i;
+        else force += 0.55 * (-1) ** i;
+      }
+    }
+  }
   if (afterTurn && i >= afterTurn.tick && i < afterTurn.tick + 40)
     force = afterTurn.force;
-  const x = force * Math.cos(yaw);
-  const y = -force * Math.sin(yaw);
+  const x = force * Math.cos(yaw) + lateral * Math.sin(yaw);
+  const y = -force * Math.sin(yaw) + lateral * Math.cos(yaw);
   const z = 0.05 * Math.sin(i * 2.4);
   const motion = {
     acceleration: { x, y, z, timestamp },

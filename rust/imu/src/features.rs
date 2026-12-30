@@ -666,6 +666,12 @@ struct NetForce {
     count: usize,
 }
 
+#[derive(Serialize, Deserialize)]
+struct DirectionSupport {
+    heading: [f64; 2],
+    confirmed: bool,
+}
+
 // See observeEarlierForce. Summarize frames leaving the model window
 // without extending that window or retaining a second sample history.
 #[derive(Default, Serialize, Deserialize)]
@@ -682,6 +688,13 @@ pub(super) struct EarlierForce {
     last_active: Option<f64>,
     net: Option<NetForce>,
     tentative: Option<[f64; 2]>,
+    #[serde(default)]
+    underway: bool,
+    #[serde(default)]
+    turn: f64,
+    #[serde(default)]
+    lateral: f64,
+    support: Option<DirectionSupport>,
     pub drive: Option<[f64; 2]>,
     pub braking: bool,
 }
@@ -702,6 +715,7 @@ impl EarlierForce {
         }
         let mut next = prior.unwrap_or_else(|| Self {
             departure,
+            underway: true,
             ..Default::default()
         });
         // A turn can hide a coast. Use the net force over each departure
@@ -716,16 +730,12 @@ impl EarlierForce {
             if size < (DEPARTURE_ACCEL / 2.) * net.count as f64 {
                 return None;
             }
-            // A reversal can weaken the mean on one side. Keep coherence
-            // in the vector length and check both sides. Only a veto.
-            if let Some([x, y]) = next.tentative {
-                let heading = [net.x / net.total, net.y / net.total];
-                if (size >= COHERENCE * net.total || x.hypot(y) >= COHERENCE)
-                    && x * heading[0] + y * heading[1] <= 0.
-                {
-                    return None;
-                }
-                next.tentative = Some(heading);
+            // One-second means can reject an opposing force but can
+            // never overwrite the initial four-second reference.
+            if let Some([x, y]) = next.tentative
+                && x * net.x + y * net.y <= -COHERENCE * net.total * x.hypot(y)
+            {
+                return None;
             }
         }
         if block != next.block {
@@ -733,54 +743,90 @@ impl EarlierForce {
                 return None;
             }
             let size = next.x.hypot(next.y);
-            let strong =
-                next.count >= (4. * WIDTH) as usize && size >= DEPARTURE_ACCEL * next.count as f64;
+            let full = next.count >= (4. * WIDTH) as usize;
+            let count = next.count as f64;
+            let strong = full && size >= DEPARTURE_ACCEL * count;
             // A turn can delay resolving the direction, but the force must
             // persist until then. Never pick a brake after coasting.
             if next.block == 0 && !strong {
                 return None;
             }
-            let mut tentative = None;
-            if strong {
+            let mut tentative = next.tentative;
+            let mut support = None;
+            if strong && size >= COHERENCE * next.total {
                 let heading = [next.x / size, next.y / size];
                 let conflicts = |[x, y]: [f64; 2]| x * heading[0] + y * heading[1] <= 0.;
-                // An uncertain axis can rule out a reversal, never confirm a stop.
-                if next.tentative.is_some_and(conflicts) {
+                // Disambiguation after handling requires stronger,
+                // independently supported evidence.
+                if let Some(initial) = tentative
+                    && conflicts(initial)
+                    && (next
+                        .support
+                        .as_ref()
+                        .is_none_or(|s| !s.confirmed || conflicts(s.heading))
+                        || size <= initial[0].hypot(initial[1]) * count)
+                {
                     return None;
                 }
-                if size >= COHERENCE * next.total {
-                    // Follow curves without letting a brake reverse the axis.
-                    next.braking = next.drive.is_some_and(conflicts);
-                    if !next.braking {
-                        next.drive = Some(heading);
-                    }
-                } else if next.drive.is_none() {
-                    tentative = Some(heading);
+                tentative = None;
+                // Follow curves without letting a brake reverse the axis.
+                next.braking = next.drive.is_some_and(conflicts);
+                if !next.braking {
+                    next.drive = Some(heading);
                 }
             } else if next.drive.is_none() {
                 // With a quiet phone, check the net force over the full block too.
-                let turning = next.rotation > MAX_ROTATION * next.count as f64;
+                let turning = next.rotation > MAX_ROTATION * count;
                 let force = if turning { next.total } else { size };
-                if force < (DEPARTURE_ACCEL / 2.) * next.count as f64 {
+                if force < (DEPARTURE_ACCEL / 2.) * count {
                     return None;
                 }
-                tentative = next.tentative;
+                if let Some([x, y]) = tentative {
+                    if full
+                        && size >= (DEPARTURE_ACCEL / 2.) * count
+                        && x * next.x + y * next.y <= 0.
+                    {
+                        // Require two independent blocks of non-rotating
+                        // evidence after a turn with lateral motion.
+                        let heading = [next.x / size, next.y / size];
+                        let confirmed = next.support.as_ref().is_some_and(|s| {
+                            s.heading[0] * heading[0] + s.heading[1] * heading[1] >= COHERENCE
+                        });
+                        if !next.underway
+                            || (!confirmed
+                                && (next.turn < HANDLING_DEGREES
+                                    || next.lateral < (DEPARTURE_ACCEL / 2.) * count * x.hypot(y)))
+                        {
+                            return None;
+                        }
+                        support = Some(DirectionSupport { heading, confirmed });
+                    }
+                } else {
+                    tentative = Some([next.x / count, next.y / count]);
+                }
             }
             next = Self {
                 departure,
                 block,
+                last: next.last,
                 last_active: if next.drive.is_none() {
                     next.last_active
                 } else {
                     None
                 },
                 tentative,
+                underway: next.underway,
+                support,
                 drive: next.drive,
                 braking: next.braking,
                 ..Default::default()
             };
         }
         let projected = project_horizontal(f)?;
+        // Never reinterpret a launch from rest as an uncertain running start.
+        if elapsed < DEPARTURE_SECONDS && f.signals[0] < DEPARTURE_ACCEL {
+            next.underway = false;
+        }
         // Coasting can straddle two strong blocks while the axis is unresolved.
         if next.drive.is_none() && f.signals[0] >= DEPARTURE_ACCEL / 2. {
             if next.last_active.is_some_and(|t| f.seconds - t > 0.5) {
@@ -793,6 +839,12 @@ impl EarlierForce {
         let scale = (MAX_ACCEL / f.signals[0]).min(1.);
         let x = projected.x * scale;
         let y = projected.y * scale;
+        if let Some([a, b]) = next.tentative {
+            if f.signals[2] > MAX_ROTATION {
+                next.turn += f.signals[2] * (f.seconds - next.last);
+            }
+            next.lateral += (x * b - y * a).abs();
+        }
         if next.drive.is_none() && next.last_active.is_some() {
             let net = next.net.get_or_insert_default();
             net.x += x;

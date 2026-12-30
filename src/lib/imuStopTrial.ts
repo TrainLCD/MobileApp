@@ -1167,7 +1167,12 @@ type EarlierForce = {
     rotation: number;
     count: number;
   } | null;
+  // Keep the original four-second mean (including its strength) fixed.
   tentative: number[] | null;
+  underway: boolean;
+  turn: number;
+  lateral: number;
+  support: { heading: number[]; confirmed: boolean } | null;
   drive: number[] | null;
   braking: boolean;
 };
@@ -1204,19 +1209,14 @@ function observeEarlierForce(
     ) {
       const size = Math.hypot(x, y);
       if (size < (DEPARTURE_ACCEL / 2) * count) return null;
-      // A reversal within a single interval can weaken its mean. Keep
-      // the coherence in the vector length and check both sides of the
-      // reversal. These one-second means can never establish drive.
-      if (prior.tentative) {
-        const heading = [x / total, y / total];
-        if (
-          (size >= SUSTAINED_ACCEL_COHERENCE * total ||
-            Math.hypot(...prior.tentative) >= SUSTAINED_ACCEL_COHERENCE) &&
-          dot(prior.tentative, heading) <= 0
-        )
-          return null;
-        prior.tentative = heading;
-      }
+      // Compare the opposing component to the full force. Two noisy
+      // intervals must never flip the reference for the following brake.
+      if (
+        prior.tentative &&
+        dot(prior.tentative, [x, y]) <=
+          -SUSTAINED_ACCEL_COHERENCE * total * Math.hypot(...prior.tentative)
+      )
+        return null;
     }
     prior.net = null;
   }
@@ -1226,36 +1226,68 @@ function observeEarlierForce(
     if ((!prior && block !== 0) || elapsed - block * width > 0.25) return null;
     let drive = prior?.drive ?? null;
     let braking = prior?.braking ?? false;
-    let tentative = null;
+    let tentative = prior?.tentative ?? null;
+    let support: EarlierForce['support'] = null;
     if (prior) {
       const size = Math.hypot(prior.x, prior.y);
-      const strong =
-        prior.count >= 4 * width && size >= DEPARTURE_ACCEL * prior.count;
+      const full = prior.count >= 4 * width;
+      const strong = full && size >= DEPARTURE_ACCEL * prior.count;
       // A turn can delay resolving the direction, but the initial force
       // must persist until then. Never pick a brake after coasting.
       if (prior.block === 0 && !strong) return null;
-      if (strong) {
+      if (strong && size >= SUSTAINED_ACCEL_COHERENCE * prior.total) {
         const heading = [prior.x / size, prior.y / size];
-        // An uncertain axis can rule out a reversal, never confirm a stop.
-        if (prior.tentative && dot(prior.tentative, heading) <= 0) return null;
-        if (size >= SUSTAINED_ACCEL_COHERENCE * prior.total) {
-          // Follow curves without letting a brake reverse the axis.
-          braking = drive != null && dot(drive, heading) <= 0;
-          if (!braking) drive = heading;
-        } else if (!drive) tentative = heading;
+        // Only a stronger, independently supported force after handling
+        // can disambiguate a launch pointing into the other half-plane.
+        if (
+          tentative &&
+          dot(tentative, heading) <= 0 &&
+          (!prior.support?.confirmed ||
+            dot(prior.support.heading, heading) <= 0 ||
+            size <= Math.hypot(...tentative) * prior.count)
+        )
+          return null;
+        tentative = null;
+        // Follow curves without letting a brake reverse the axis.
+        braking = drive != null && dot(drive, heading) <= 0;
+        if (!braking) drive = heading;
       } else if (!drive) {
         // With a quiet phone, check the net force over the full block too.
         const turning =
           prior.rotation > MAX_ROTATION_DEG_PER_SECOND * prior.count;
         const force = turning ? prior.total : size;
         if (force < (DEPARTURE_ACCEL / 2) * prior.count) return null;
-        tentative = prior.tentative;
+        if (!tentative) {
+          tentative = [prior.x / prior.count, prior.y / prior.count];
+        } else if (
+          full &&
+          size >= (DEPARTURE_ACCEL / 2) * prior.count &&
+          dot(tentative, [prior.x, prior.y]) <= 0
+        ) {
+          // Require two consecutive, aligned blocks of non-rotating
+          // evidence. A reversal along the same axis is insufficient.
+          const heading = [prior.x / size, prior.y / size];
+          const confirmed =
+            !!prior.support &&
+            dot(prior.support.heading, heading) >= SUSTAINED_ACCEL_COHERENCE;
+          if (
+            !prior.underway ||
+            (!confirmed &&
+              (prior.turn < MAX_HANDLING_ROTATION_DEG ||
+                prior.lateral <
+                  (DEPARTURE_ACCEL / 2) *
+                    prior.count *
+                    Math.hypot(...tentative)))
+          )
+            return null;
+          support = { heading, confirmed };
+        }
       }
     }
     prior = {
       departure,
       block,
-      last: seconds,
+      last: prior?.last ?? seconds,
       x: 0,
       y: 0,
       total: 0,
@@ -1264,12 +1296,21 @@ function observeEarlierForce(
       lastActive: drive ? null : (prior?.lastActive ?? null),
       net: null,
       tentative,
+      underway: prior?.underway ?? true,
+      turn: 0,
+      lateral: 0,
+      support,
       drive,
       braking,
     };
   }
   const projected = projectHorizontal(frame);
   if (!projected) return null;
+  // Only reconsider a tentative axis when the run was already in
+  // progress throughout the first departure interval. Protect an
+  // observed launch from rest even if the phone is moved later.
+  if (elapsed < DEPARTURE_SECONDS && signals[0] < DEPARTURE_ACCEL)
+    prior.underway = false;
   // A short coast can straddle two strong four-second means. Once the
   // launch starts, check continuity before accepting another force.
   if (!prior.drive && signals[0] >= DEPARTURE_ACCEL / 2) {
@@ -1281,6 +1322,12 @@ function observeEarlierForce(
   const scale = Math.min(1, MAX_HORIZONTAL_ACCEL / signals[0]);
   const x = projected[0] * scale;
   const y = projected[1] * scale;
+  if (prior.tentative) {
+    if (signals[2] > MAX_ROTATION_DEG_PER_SECOND)
+      prior.turn += signals[2] * (seconds - prior.last);
+    // Cross product scaled by the initial mean. Normalize once per block.
+    prior.lateral += Math.abs(x * prior.tentative[1] - y * prior.tentative[0]);
+  }
   if (!prior.drive && prior.lastActive != null) {
     const net = prior.net;
     prior.net = {
@@ -2888,7 +2935,16 @@ export class ImuStopTrial {
       vibrating: score.vibrating,
     }));
     s.handlingFieldStartMs = c.handling_start;
-    s.earlierForce = c.earlier_force ? { ...c.earlier_force } : null;
+    const earlier = c.earlier_force;
+    s.earlierForce = earlier
+      ? {
+          ...earlier,
+          underway: earlier.underway ?? false,
+          turn: earlier.turn ?? 0,
+          lateral: earlier.lateral ?? 0,
+          support: earlier.support ?? null,
+        }
+      : null;
     s.previous = c.previous;
     s.nextScoreSeconds = c.next_score;
     ConfirmedStop.restore(s.baseline, c.baseline);
