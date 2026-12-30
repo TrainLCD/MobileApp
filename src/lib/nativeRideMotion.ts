@@ -76,6 +76,7 @@ type Options = {
   diagnostic: (entry: StopScoreDiagnostic) => void;
   accept: (update: NativeUpdate) => void;
   clock: (time: number) => void;
+  resume?: () => void;
   retry: (
     data: Parameters<typeof readMotionSample>[0],
     completed?: TrialUpdate | null
@@ -90,6 +91,8 @@ export type RideSubscription = {
 };
 let sequence = 0;
 let currentId = '';
+// Don't loop if the replacement stream fails before delivering any update.
+const awaitingUpdate = new WeakSet<RideTrial>();
 
 // A native listener is separate from Expo's raw recording/waveform listeners.
 // A queued event from an earlier leg must not update its successor.
@@ -295,26 +298,54 @@ export function startNativeRide(
         // The completed trial belongs to the visit, but a failed distance
         // sample belongs only to the estimator that received it.
         partial = packet.trial != null;
-        fail();
-        if (packet.field) {
-          const field = JSON.parse(packet.field);
-          withReceipt(store, receipt, () =>
-            trial.addField(field.timeMs, field.magnitude)
-          );
+        let data: Parameters<typeof readMotionSample>[0] | undefined;
+        let field: { timeMs: number; magnitude: number } | undefined;
+        try {
+          data = packet.retry ? JSON.parse(packet.retry) : undefined;
+          field = packet.field ? JSON.parse(packet.field) : undefined;
+          result = partial ? JSON.parse(packet.trial) : null;
+        } catch {
+          fail();
           return;
         }
-        if (!packet.retry) return;
-        const data: Parameters<typeof readMotionSample>[0] = JSON.parse(
-          packet.retry
-        );
-        result = partial ? JSON.parse(packet.trial) : null;
+        const time = getMotionSampleTimeMs(data?.acceleration?.timestamp);
+        const retry = !partial || belongsToDistance(time);
+        const failed = partial ? options.distance : trial;
+        const owner = failed && liveTargets.get(failed);
+        // Both platforms stop producing before sending this packet. Drain
+        // timings and detach the old listener before taking the journal.
+        // Never transfer a late distance failure to the next leg.
         if (
-          !partial ||
-          belongsToDistance(getMotionSampleTimeMs(data.acceleration?.timestamp))
+          owner &&
+          options.resume &&
+          retry &&
+          (data || field) &&
+          !awaitingUpdate.has(trial)
         ) {
-          withReceipt(store, receipt, () =>
-            options.retry(data, partial ? result : undefined)
-          );
+          remove();
+          try {
+            owner.rebuild();
+            awaitingUpdate.add(trial);
+            imuComparisonResult(store, null, 'error');
+            engine.recordImuRecovery();
+          } catch {
+            fail();
+          }
+        } else fail();
+        if (field) {
+          const { timeMs, magnitude } = field;
+          withReceipt(store, receipt, () => trial.addField(timeMs, magnitude));
+        }
+        if (retry) {
+          // A failed iOS field update also carries the unprocessed motion.
+          // A completed trial is never classified twice on a distance error.
+          if (data) {
+            const sample = data;
+            withReceipt(store, receipt, () =>
+              options.retry(sample, partial ? result : undefined)
+            );
+          }
+          if (engine.mode === 'rust' && options.current()) options.resume?.();
           return;
         }
         // Deliver a queued phase change below without feeding the new estimator.
@@ -334,6 +365,7 @@ export function startNativeRide(
         (options.previousMs != null && sensorMs <= options.previousMs)
       )
         return;
+      awaitingUpdate.delete(trial);
       const decision = result?.decision ?? null;
       if (result) {
         if (result.invalid) options.leg.onInvalidMotion?.();

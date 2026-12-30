@@ -12,6 +12,7 @@ import type {
   Action,
   Decision,
   Fix,
+  GuidanceEvent,
   History,
   Input,
   Notice,
@@ -341,13 +342,33 @@ export class RideGuidance {
 
   private session() {
     if (!this.native) {
-      this.native = openGuidanceSession();
-      // A new session starts at epoch zero on both sides. An ended ride
-      // still carries an epoch that rejects observations from the old route.
-      if (this.history.epoch !== 0)
-        this.native({ kind: 'restoreGuidance', state: this.history });
+      const session = openGuidanceSession();
+      // Even an ended ride has an epoch that rejects stale observations.
+      if (
+        this.history.epoch !== 0 &&
+        session<null>({ kind: 'restoreGuidance', state: this.history }) !== null
+      )
+        throw new Error('Invalid guidance restore response');
+      this.native = session;
     }
     return this.native;
+  }
+
+  // The first call may have committed in Rust and lost its reply. Only the
+  // last published checkpoint is authoritative. Never retry on that object,
+  // or re-enter send() and change the pending OS notifications twice.
+  private invoke<T>(
+    event: Exclude<GuidanceEvent, { kind: 'restoreGuidance' }>
+  ): T {
+    try {
+      return this.session()<T>(event);
+    } catch (error) {
+      if (this.selected !== 'rust') throw error;
+      this.native = undefined;
+      const result = this.session()<T>(event);
+      this.failures++;
+      return result;
+    }
   }
 
   query<Q extends Query>(
@@ -374,7 +395,7 @@ export class RideGuidance {
     let answer: Answers[Q['op']];
     let rustMs: number | undefined;
     try {
-      answer = this.session()<Answers[Q['op']]>({
+      answer = this.invoke<Answers[Q['op']]>({
         kind: 'rideQuery',
         query: input,
       });
@@ -408,6 +429,10 @@ export class RideGuidance {
         this.metrics?.compared(rustMs, end - start);
     }
     return expected;
+  }
+
+  recordImuRecovery() {
+    this.failures++;
   }
 
   rollbackImu(reason: 'mismatch' | 'bridge_error') {
@@ -462,7 +487,7 @@ export class RideGuidance {
       let rust: Decision | undefined;
       let rustMs: number | undefined;
       try {
-        const output = this.session()<Decision>({
+        const output = this.invoke<Decision>({
           kind: 'guidance',
           action,
           at,
@@ -482,8 +507,7 @@ export class RideGuidance {
           throw new Error('Invalid ride decision');
         rust = output;
       } catch {
-        // A failed call may have advanced the native object. Retire it and
-        // process this one event from the last published checkpoint.
+        // An invalid decision or exhausted recovery budget requires rollback.
         this.rollback(action.op);
       }
       if (!rust) result = decide(previous, input);

@@ -132,6 +132,22 @@ test('same-time switches, route changes and empty windows retain separate counte
   expect(JSON.stringify(sent())).not.toContain('latitude');
 });
 
+test('a recovered Rust query stays in the original window and counts once', () => {
+  const { store, engine, query } = setup();
+  const finish = measureRide(store);
+  mockSend
+    .mockImplementationOnce(() => {
+      throw new Error('lost reply');
+    })
+    .mockReturnValueOnce(-1);
+  expect(query()).toBe(-1);
+  finish();
+  expect(engine.status).toMatchObject({ mode: 'rust', failures: 1 });
+  expect(sent()).toMatchObject([
+    { kind: 'summary', mode: 'rust', events: 1, queries: 1, final: true },
+  ]);
+});
+
 test('times matched queries and decisions separately from validation and comparison', () => {
   const { store, engine } = setup();
   engine.switchTo('compare');
@@ -238,6 +254,10 @@ test.each(['bridge_error', 'mismatch'])(
       return 0;
     });
     const finish = measureRide(store);
+    if (reason === 'bridge_error')
+      mockSend.mockImplementationOnce(() => {
+        throw new Error('secret');
+      });
     // 0 is a valid but incorrect answer only for a non-empty list.
     if (reason === 'mismatch') {
       const point = { latitude: 1, longitude: 2 };
@@ -612,7 +632,7 @@ test('a Rust IMU bridge failure closes the old window and counts the retry only 
   const send = jest
     .fn()
     .mockReturnValueOnce({ decision: null, lastMotionTimeMs: 100 })
-    .mockImplementationOnce(() => {
+    .mockImplementation(() => {
       throw new bridge.RideBridgeError();
     });
   jest
@@ -637,7 +657,8 @@ test('a Rust IMU bridge failure closes the old window and counts the retry only 
     undefined,
     store
   ).step(sample);
-  expect(send).toHaveBeenCalledTimes(2);
+  // The failed replacement cannot replay the first confirmed input.
+  expect(send).toHaveBeenCalledTimes(3);
   finish();
   expect(sent()).toMatchObject([
     { kind: 'summary', mode: 'rust', imuTrials: 1, imuBridgeErrors: 1 },

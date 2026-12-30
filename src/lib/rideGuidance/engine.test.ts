@@ -48,8 +48,40 @@ it('keeps guiding in TypeScript if the default native session cannot open', () =
     const reference = jest.fn(() => 0);
     expect(ride.query(query, reference)).toBe(0);
     expect(ride.query(query, reference)).toBe(0);
-    expect(openGuidanceSession).toHaveBeenCalledTimes(1);
+    // One fresh session, then no more opens for subsequent inputs.
+    expect(openGuidanceSession).toHaveBeenCalledTimes(2);
     expect(reference).toHaveBeenCalledTimes(2);
     expect(ride.status).toMatchObject({ mode: 'typescript', failures: 1 });
   });
 });
+
+it.each(['open', 'query'])(
+  'recovers a transient %s error without a mode switch',
+  (failure) => {
+    const send = jest.fn(() => 0);
+    const open = jest.fn(() => send);
+    const fail = () => {
+      throw new Error('unavailable');
+    };
+    if (failure === 'open') open.mockImplementationOnce(fail);
+    else open.mockReturnValueOnce(jest.fn(fail));
+    jest.doMock('./session', () => ({ openGuidanceSession: open }));
+    jest.isolateModules(() => {
+      const { RideGuidance } = require('./engine') as typeof import('./engine');
+      const ride = new RideGuidance('rust');
+      const reference = jest.fn(() => -1);
+      const listener = jest.fn();
+      ride.onModeChange(listener);
+      expect(ride.query(query, reference)).toBe(0);
+      expect(ride.query(query, reference)).toBe(0);
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(reference).not.toHaveBeenCalled();
+      expect(listener).not.toHaveBeenCalled();
+      expect(ride.status).toMatchObject({
+        mode: 'rust',
+        revision: 0,
+        failures: 1,
+      });
+    });
+  }
+);

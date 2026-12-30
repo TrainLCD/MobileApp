@@ -135,7 +135,11 @@ export function bindGuidance(session: GuidanceTransport) {
       const output = sendUpdate(session, action, epoch, at, previous.epoch);
       return decodeDecision(output, previous) as T;
     }
-    const answer = JSON.parse(session.send(encodeRideEvent(event)));
+    const response = session.send(encodeRideEvent(event));
+    // JSON "null" is valid for restore and empty coverage. A missing bridge
+    // reply must not be coerced to that value by JSON.parse.
+    if (typeof response !== 'string') throw new Error('Missing ride response');
+    const answer = JSON.parse(response);
     if (visit && answer === 'before-visit') {
       beforeVisit = {
         source: visit.source,

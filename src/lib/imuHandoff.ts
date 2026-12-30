@@ -33,7 +33,7 @@ export function liveCommand<R>(session: NativeSession, input: object): R {
 export const nativeTargets = new WeakMap<object, NativeSession>();
 export const liveTargets = new WeakMap<
   object,
-  () => NativeSession | undefined
+  { (): NativeSession | undefined; rebuild(): void }
 >();
 export const streamed = new WeakSet<NativeSession>();
 
@@ -47,14 +47,18 @@ export function followGuidance<T extends object>(
   const history: ((target: T) => void)[] = [];
   let mode = selected();
   let restoring = false;
+  let retryingPacket = false;
   let native: NativeSession | undefined;
   // The journal stays in Rust throughout normal guidance, even on a leg
-  // change. Only a publisher handoff needs the inputs on the JS side.
+  // change. Only recovery or a publisher handoff needs it on the JS side.
   function transfer() {
     if (!native) return;
-    const [, records] = liveCommand<[number, ImuEvent[]]>(native, {
+    const journal = liveCommand<[number, ImuEvent[]]>(native, {
       op: 'take',
     });
+    if (!Array.isArray(journal) || !Array.isArray(journal[1]))
+      throw new RideBridgeError('Missing native IMU history');
+    const [, records] = journal;
     native = undefined;
     if (records[0]?.kind === 'resetTrial') history.length = 0;
     history.push((target) => {
@@ -77,6 +81,7 @@ export function followGuidance<T extends object>(
     try {
       transfer();
       mode = next;
+      retryingPacket = false;
       const target = create(next, report);
       for (const replay of history) replay(target);
       return target;
@@ -84,7 +89,11 @@ export function followGuidance<T extends object>(
       restoring = false;
     }
   }
-  function fallback(error: unknown) {
+  let target: T;
+  // The native stream owns its journal until the producer has been stopped.
+  // Only replay JS-owned inputs here. A failed live control may already be in
+  // that journal, so never blindly reapply it to a running stream.
+  function recover<R>(error: unknown, apply: (target: T) => R): R {
     if (
       !engine ||
       engine.mode !== 'rust' ||
@@ -92,36 +101,69 @@ export function followGuidance<T extends object>(
     )
       throw error;
     imuComparisonResult(store, null, 'error');
+    if (!native && !retryingPacket) {
+      try {
+        target = restore('rust');
+        const result = apply(target);
+        engine.recordImuRecovery();
+        return result;
+      } catch (retryError) {
+        if (!(retryError instanceof RideBridgeError)) throw retryError;
+      }
+    }
     engine.rollbackImu('bridge_error');
-    return restore('typescript');
+    target = restore('typescript');
+    return apply(target);
   }
-  let target: T;
   try {
     target = restore(mode);
   } catch (error) {
-    target = fallback(error);
+    target = recover(error, (restored) => restored);
   }
   function run<R>(apply: (target: T) => R, replay?: (target: T) => void): R {
     let result: R;
     try {
       if (mode !== selected()) target = restore(selected());
       result = apply(target);
-      // Rust has already recorded the operation alongside the sensor inputs.
-      if (native) return result;
     } catch (error) {
-      target = fallback(error);
-      result = apply(target);
+      result = recover(error, apply);
     }
-    if (engine && replay) history.push(replay);
+    if (!native && engine && replay) history.push(replay);
     return result;
   }
+  const acquire = () =>
+    run((target) => {
+      retryingPacket = false;
+      native = nativeTargets.get(target);
+      if (native) streamed.add(native);
+      return native;
+    });
   return Object.assign(run, {
-    native: () =>
-      run((target) => {
-        native = nativeTargets.get(target);
-        if (native) streamed.add(native);
-        return native;
-      }),
+    native: Object.assign(acquire, {
+      rebuild() {
+        // Only the stopped stream may request a handoff. The next sensor
+        // input must run on the restored Rust target before reconnecting.
+        try {
+          target = restore('rust');
+          retryingPacket = true;
+        } catch (error) {
+          if (native) {
+            // take is destructive. If its reply was lost, the remaining
+            // prefix cannot reconstruct this trial or integrate this leg.
+            // Retire the unreadable handle before the TS handoff.
+            native = undefined;
+            history.length = 0;
+            history.push((target) =>
+              replayInput(target, {
+                kind: 'invalidate',
+                reason: 'sample-gap',
+              })
+            );
+          }
+          throw error;
+        }
+      },
+    }),
   });
 }
 

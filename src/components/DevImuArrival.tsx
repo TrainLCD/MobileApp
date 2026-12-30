@@ -1336,6 +1336,14 @@ export const DevImuArrival = () => {
               ? null
               : Math.max(0, cached.at - monotonicNow());
           },
+          resume: () => {
+            if (
+              !disposed &&
+              session.current === ride &&
+              nativeSensor.current.motionSub === stream
+            )
+              bindLeg(sensor);
+          },
           retry: (data, completed) => {
             if (completed === undefined) {
               handleMotion(data);
