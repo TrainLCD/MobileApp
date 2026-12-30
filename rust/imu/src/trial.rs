@@ -200,7 +200,15 @@ impl HandlingStop {
         {
             let after_eta = (scores[0].pressure_time - self.departure) / 1000. >= last.eta_seconds;
             let short_settled = scores.iter().all(|v| v.short_range_settled);
-            if short_settled && after_eta && last.stop >= 0.5 && previous.stop >= 0.5 {
+            // A brief pressure plateau can overlap braking. Check the
+            // horizontal force at both supporting scores.
+            if short_settled
+                && after_eta
+                && last.stop >= 0.5
+                && previous.stop >= 0.5
+                && last.horizontal < DEPARTURE_ACCEL
+                && previous.horizontal < DEPARTURE_ACCEL
+            {
                 return true;
             }
             // Before ETA both models must agree throughout a decline

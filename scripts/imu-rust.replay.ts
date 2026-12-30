@@ -378,6 +378,34 @@ test('continued running invalidates the stop score before a smooth section', () 
   run.verify();
 });
 
+test.each([
+  ['fading force after a turn', 30, 0.9, 0.7, 0.4, 7000],
+  ['rotation at limit', 15, 0.9, 0.7, 0.4, 2900],
+  ['opposite force during turn', 30, -0.9, 0.7, 0.4, 3000],
+  ['steady weak departure', 30, 0.9, 0.4, 0.4, 3000],
+  ['growing departure', 30, 0.9, 0.4, 0.7, 3000],
+  ['sustained departure', 30, 0.9, 0.8, 0.6, 3000],
+] as const)(
+  'restart after a synchronized stop: %s',
+  (_, rate, turn, early, late, expected) => {
+    const run = replay();
+    const trial = run.trial();
+    const starts: number[] = [];
+    trial.syncStopped(0);
+    for (let i = 1; i <= 85; i++) {
+      let x = 0;
+      if (i === 30) x = turn;
+      if (i > 30 && i <= 45) x = i <= 35 ? early : late;
+      if (i > 70) x = 0.7;
+      const obs = trial.step(sample(i * 100, x, i === 30 ? rate : 0));
+      if (obs?.accelerationStartMs != null)
+        starts.push(obs.accelerationStartMs);
+    }
+    run.verify();
+    expect(starts).toEqual([expected]);
+  }
+);
+
 test('departure, coast, braking, stop and a new leg preserve the classifier but restart integration', () => {
   const run = replay();
   const trial = run.trial();
@@ -970,6 +998,8 @@ test.each([
 
 test.each([
   [30.3, null, [0.35, 0.35, 0.35], 35000],
+  // A slightly stronger force leaves the penultimate mean above 0.30.
+  [30.3, null, [0.35, 0.35, 0.35], null, 0.31],
   [30.301, null, [0.35, 0.35, 0.35], null],
   [40, null, [0.55, 0.4, 0.2], 35000],
   [40, null, [0.55, 0.2, 0.2], null],
@@ -978,7 +1008,13 @@ test.each([
   [30.3, 30.3, [0.35, 0.35, 0.35], 35000],
 ] as const)(
   'phone handling with delayed pressure, ETA %s s, refresh %s and ranges %j',
-  (etaSeconds, refreshedEta, ranges, expectedMs) => {
+  (
+    etaSeconds,
+    refreshedEta,
+    ranges,
+    expectedMs,
+    turningForce: number = 0.3
+  ) => {
     const run = replay();
     const trial = run.trial();
     const pressure = new BarometerWindow();
@@ -1008,7 +1044,8 @@ test.each([
       const rate = (turning ? 45 : 3) * (1 + Math.cos(i));
       yaw += (rate * Math.PI) / 1800;
       const force =
-        (turning ? 0.3 : 0.05) + (turning ? 0.6 : 0.1) * Math.sin(i * 1.1);
+        (turning ? turningForce : 0.05) +
+        (turning ? 0.6 : 0.1) * Math.sin(i * 1.1);
       const motion = sample(
         t,
         force * Math.cos(yaw),
