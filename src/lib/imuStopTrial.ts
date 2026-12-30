@@ -15,16 +15,9 @@ import {
   type MotionSample,
   type Vector,
 } from './imuShadow';
+import { FIELD_CUTOFF, featureWindowsSeconds } from './imuStopFeatures';
 
 export const STOP_MODEL_ID = forest.sourceSha256;
-const FIELD_CUTOFF = 1.4281582368892662;
-const featureWindowsSeconds = [
-  [2, 0],
-  [5, 2],
-  [8, 5],
-  [15, 8],
-  [24, 15],
-] as const;
 const floors = [0.04, 0.04, 1, 0.04, 0.04, 0.04, 1, 0.04, 0.04];
 type Frame = {
   attitude?: MotionSample['rotation'];
@@ -68,6 +61,8 @@ export type StopTrialObservation = {
   timeMs: number;
   accelerationStartMs?: number;
   vibrationStartMs?: number;
+  /** Motion restarted without a departure in the live guidance phase. */
+  guardedRestartStartMs?: number;
   baseline: StopTrialPhase;
   magnetic: StopTrialPhase;
   guardedRestart: StopTrialPhase;
@@ -4132,6 +4127,14 @@ export class ImuStopTrial {
     }
     const accelerationStartMs = this.liveDetector.confirmedAccelerationAt(t);
     const vibrationStartMs = this.liveDetector.confirmedVibrationAt(t);
+    const guardedRestartStartMs =
+      guardedRestart === 'stop' &&
+      guardedPhase === 'running' &&
+      previousAssisted === 'running' &&
+      effectivePhase === 'running'
+        ? (this.guardedRestart.confirmedAccelerationAt(t) ??
+          this.guardedRestart.confirmedVibrationAt(t))
+        : null;
     return {
       timeMs: t,
       ...(previousAssisted !== 'running' &&
@@ -4144,6 +4147,7 @@ export class ImuStopTrial {
       baseline: this.baseline.phase,
       magnetic: this.magnetic.phase,
       guardedRestart: guardedPhase,
+      ...(guardedRestartStartMs != null && { guardedRestartStartMs }),
       ...((compare || this.committedGuidance) && {
         assistedPhase: effectivePhase,
       }),
@@ -4154,7 +4158,7 @@ export class ImuStopTrial {
         barometer: candidatePressure ?? baroEvidence,
       }),
       // This signal cannot change the live phase by itself. Guidance can
-      // check it against an independently located *previous* stop and run.
+      // check the adjacent dwell and run against the selected timetable.
       ...(guardedRestart === 'running' &&
         guardedPhase === 'stop' &&
         effectivePhase === 'running' &&

@@ -124,6 +124,10 @@ export function validMotionDecision(d: unknown, timeMs: number) {
         Number.isFinite(d.accelerationStartMs)) &&
       (d.vibrationStartMs === undefined ||
         Number.isFinite(d.vibrationStartMs)) &&
+      (d.guardedRestartStartMs === undefined ||
+        (typeof d.guardedRestartStartMs === 'number' &&
+          Number.isFinite(d.guardedRestartStartMs) &&
+          d.guardedRestartStartMs <= timeMs)) &&
       nullableNumber(d.stopProbability) &&
       nullableNumber(d.magneticSd))
   );

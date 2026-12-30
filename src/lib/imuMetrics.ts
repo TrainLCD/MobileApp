@@ -12,6 +12,7 @@ const fields = new Set([
   'restartLookbackMs',
   'accelerationStartMs',
   'vibrationStartMs',
+  'guardedRestartStartMs',
   'baseline',
   'magnetic',
   'guardedRestart',
