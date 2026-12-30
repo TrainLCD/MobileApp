@@ -529,7 +529,7 @@ export const applyImuArrivalWithReasonAtom = atom(
       matchingDeparture &&
       matchesRecoveryRun(run, matchingDeparture, ctx);
     const candidate =
-      sameRun && run.kind === 'held-stop' && fix && elapsedSeconds != null
+      sameRun && elapsedSeconds != null
         ? recoverStopPair(run, fix, elapsedSeconds, arrivedAtMs)
         : undefined;
     const missed =
