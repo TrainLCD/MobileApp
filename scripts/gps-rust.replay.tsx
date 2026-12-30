@@ -381,6 +381,7 @@ test('ellipsoidal radii, missing and coincident endpoints, accuracy bonus and ta
     [station(35), createStation(2)],
   ]) {
     const { base } = observe([a, b], a, b);
+    if (base.arrivedThreshold == null) throw new Error('Missing GPS radii');
     for (const accuracy of [null, Number.NaN, 0, 30, 74.99, 75, 300, 500]) {
       for (const speed of [null, 8.99, 9, Number.POSITIVE_INFINITY]) {
         gpsComparison()?.effective(base, accuracy, speed, {

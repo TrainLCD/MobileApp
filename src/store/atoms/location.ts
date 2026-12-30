@@ -152,6 +152,13 @@ export const smoothingDecisionAtom = atom<SmoothingDecision>(
   INITIAL_SMOOTHING_DECISION
 );
 
+// DevOverlay は補正後の半径を再計算せず、駅判定と同じ測位の結果だけを使う。
+export const effectiveThresholdsAtom = atom<{
+  location: Location.LocationObject | null;
+  arrivedThreshold: number;
+  approachingThreshold: number;
+} | null>(null);
+
 // EMAスムージングの基準として使う「最後にフィルタ処理を通過した位置」
 // iOS以外の地下向け処理中は粗い座標を混ぜず、復帰時に別途確認して張り直す
 const lastFilteredLocationAtom = atom<Location.LocationObject | null>(null);
@@ -194,6 +201,7 @@ export const resetLocationState = () => {
   store.set(locationAccuracyOutlierAtom, false);
   store.set(supersededLocationAtom, null);
   store.set(smoothingDecisionAtom, INITIAL_SMOOTHING_DECISION);
+  store.set(effectiveThresholdsAtom, null);
   store.set(lastIosFilteredLocationAtom, null);
   store.set(lastIosRawLocationAtom, null);
   consecutiveSpeedRejections.standard = 0;
@@ -341,12 +349,22 @@ export const setLocation = (
 function finishNativeLocation(
   location: Location.LocationObject
 ): LocationProcessingOutcome {
+  const hold = etaBoundHoldStartedAtMs;
+  const bypass = etaBoundBypassedContext;
+  let result: ReturnType<typeof gpsEngine.finish>;
+  try {
+    result = gpsEngine.finish(
+      location,
+      Platform.OS === 'ios',
+      isImplausibleByEta(location)
+    );
+  } catch (error) {
+    etaBoundHoldStartedAtMs = hold;
+    etaBoundBypassedContext = bypass;
+    throw error;
+  }
+  const { outcome, point, history, skipSmoothing } = result;
   store.set(locationAccuracyOutlierAtom, false);
-  const { outcome, point, history, skipSmoothing } = gpsEngine.finish(
-    location,
-    Platform.OS === 'ios',
-    isImplausibleByEta(location)
-  );
   const lineType = store.get(stationState).station?.line?.lineType ?? null;
   const previous = store.get(smoothingDecisionAtom);
   if (

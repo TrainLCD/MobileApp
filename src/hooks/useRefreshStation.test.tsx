@@ -145,6 +145,43 @@ describe('useRefreshStation', () => {
     store.set(locationAtom, null);
   });
 
+  it('到着圏が取得できない間は案内を保留し、復旧後に一度だけ通知する', () => {
+    const fix = seedFix(35, 135);
+    const notify = { targetStationIds: [mockStation.id] };
+    mockUseAtomValue.mockImplementation((atom) => {
+      if (atom === locationAtom) return fix;
+      return atom === notifyState ? notify : null;
+    });
+    mockUseSetAtom.mockReturnValue(jest.fn());
+    jest
+      .spyOn(useApproachingStationModule, 'useApproachingStation')
+      .mockReturnValue(undefined);
+    jest
+      .spyOn(useNearestStationModule, 'useNearestStation')
+      .mockReturnValue(mockStation);
+    jest
+      .spyOn(useNextStationModule, 'useNextStation')
+      .mockReturnValue(mockStation);
+    jest.spyOn(useCanGoForwardModule, 'useCanGoForward').mockReturnValue(true);
+    const threshold = jest
+      .spyOn(useThresholdModule, 'useThreshold')
+      .mockReturnValue({
+        arrivedThreshold: null,
+        approachingThreshold: null,
+      });
+    const { rerender } = renderHook(useRefreshStation, {
+      wrapper: ({ children }) => <Provider store={store}>{children}</Provider>,
+    });
+    expect(mockSendNotification).not.toHaveBeenCalled();
+    threshold.mockReturnValue({
+      arrivedThreshold: 100,
+      approachingThreshold: 300,
+    });
+    rerender({});
+    rerender({});
+    expect(mockSendNotification).toHaveBeenCalledTimes(1);
+  });
+
   it('runs without crashing with basic mocks', () => {
     // locationAtom, notifyStateの順で呼ばれる
     mockUseAtomValue

@@ -199,7 +199,7 @@ export const ImuShadowPanel = () => {
       stationId: station?.id ?? null,
       arrived,
       locationArrivalStationId:
-        legStartedAtMs == null
+        legStartedAtMs == null || arrivedThresholdRef.current == null
           ? null
           : getLocationArrivalStationId({
               raw,
