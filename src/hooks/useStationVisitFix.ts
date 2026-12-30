@@ -199,7 +199,8 @@ export const useStationVisitFix = (record = false) => {
       (fix.timestamp === visit.timestamp && visit.source !== 'gps')
         ? observation(fix)
         : null;
-    if (sample) {
+    if (arrivedThreshold == null) held = true;
+    else if (sample) {
       const departureAt =
         departure?.unresolvedRestart?.observedAtMs ??
         departure?.etaDeparture?.observedAtMs;
@@ -285,6 +286,7 @@ export const useStationVisitFix = (record = false) => {
   useEffect(() => {
     if (
       record &&
+      arrivedThreshold != null &&
       !superseded &&
       store.get(locationAtom) === fix &&
       store.get(positionVisitAtom) === visit &&
@@ -304,6 +306,7 @@ export const useStationVisitFix = (record = false) => {
     }
   }, [
     record,
+    arrivedThreshold,
     store,
     previous,
     departure,

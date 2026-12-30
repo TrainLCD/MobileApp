@@ -1,5 +1,6 @@
 import { createStore } from 'jotai';
 import { TransportType } from '~/@types/graphql';
+import { trackNativeImu } from '~/lib/imuMetrics';
 import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import {
   interval,
@@ -869,4 +870,76 @@ test('keeps app counters independent of native failure and never substitutes dev
     energyMethod: 'measured',
   });
   expect(sent()[2]).toMatchObject(noEnergy);
+});
+
+test('two hours of live timing rotate without a switch, a gap or a second run', () => {
+  const { store, engine } = setup();
+  const finish = measureRide(store);
+  let times: number[] = [];
+  const read = jest.fn((_enabled: boolean) => {
+    const batch = times;
+    times = [];
+    return { durations: batch, decisions: [] };
+  });
+  const remove = trackNativeImu(store, read, false);
+  for (let i = 1; i <= 12; i++) {
+    times = Array.from({ length: 6000 }, (_, n) => (n < 5700 ? i : i + 100));
+    engine.metrics?.measured(i, null);
+    engine.measureRecovery('gps', () => true);
+    jest.advanceTimersByTime(600000 - 1);
+    expect(sent()).toHaveLength(i - 1);
+    jest.advanceTimersByTime(1);
+    expect(sent()[i - 1]).toMatchObject({
+      kind: 'summary',
+      mode: 'rust',
+      sequence: i,
+      windowIndex: i,
+      final: false,
+      imuTrials: 6000,
+      imuP95Ms: i,
+      queries: 1,
+      events: 1,
+      p95Ms: i,
+      gpsRecoverySuccesses: 1,
+    });
+  }
+  finish();
+  expect(read.mock.calls.map(([enabled]) => enabled)).toEqual([
+    ...Array(13).fill(true),
+    false,
+  ]);
+  remove();
+  jest.advanceTimersByTime(600000);
+  expect(sent()).toHaveLength(13);
+  expect(new Set(sent().map((r) => r.runId)).size).toBe(1);
+  expect(sent().at(-1)).toMatchObject({
+    windowIndex: 13,
+    final: true,
+    events: 0,
+    imuTrials: 0,
+    imuP95Ms: null,
+  });
+});
+
+test('a mode change restarts the timing window and withdrawal cancels it', () => {
+  const { store, engine, consent } = setup();
+  const finish = measureRide(store);
+  jest.advanceTimersByTime(599999);
+  engine.switchTo('compare');
+  jest.advanceTimersByTime(1);
+  expect(sent()).toHaveLength(2);
+  engine.metrics?.compared(2, 3);
+  engine.metrics?.measured(6, 0);
+  jest.advanceTimersByTime(599999);
+  expect(sent()[2]).toMatchObject({
+    mode: 'compare',
+    windowIndex: 2,
+    rustP95Ms: 2,
+    typescriptP95Ms: 3,
+    final: false,
+  });
+  consent(false);
+  finish();
+  jest.advanceTimersByTime(600000);
+  expect(sent()).toHaveLength(3);
 });

@@ -136,6 +136,9 @@ function recoveryCounts() {
   };
 }
 
+// Bound the lifetime of exact percentile samples even on an unchanged route.
+const LIVE_WINDOW_MS = 10 * 60 * 1000;
+
 export function measureRide(store: Store) {
   const engine = store.get(rideGuidanceAtom);
   const runId = nextId();
@@ -144,7 +147,7 @@ export function measureRide(store: Store) {
   let origin = context(store);
   let mode = engine.mode;
   let start = sample(engine.energyMeter, mode);
-  let finishImu = startImuWindow(store);
+  const finishImu = startImuWindow(store);
   let recovery = recoveryCounts();
   let durations: number[] = [];
   const rustDurations: number[] = [];
@@ -154,6 +157,11 @@ export function measureRide(store: Store) {
   active.add(store);
   pending.get(store)?.(origin);
   trackWindow(store, runId, windowIndex);
+
+  let timer = setTimeout(rotate, LIVE_WINDOW_MS);
+  function rotate() {
+    if (active.has(store) && store.get(telemetryEnabledAtom)) close(false);
+  }
 
   function comparisonTimes() {
     const rust = durationStats(rustDurations);
@@ -168,8 +176,7 @@ export function measureRide(store: Store) {
 
   function close(final: boolean, change?: ModeChange) {
     const end = sample(engine.energyMeter, final ? 'end' : engine.mode);
-    const imu = finishImu();
-    if (!final) finishImu = startImuWindow(store);
+    const imu = finishImu(!final);
     const summary = {
       ...origin,
       kind: 'summary',
@@ -188,6 +195,8 @@ export function measureRide(store: Store) {
     };
     void sendRideEvent(store, 'ride_guidance', end.timestamp, summary);
     if (final) return;
+    clearTimeout(timer);
+    timer = setTimeout(rotate, LIVE_WINDOW_MS);
     origin = context(store);
     if (change)
       void sendRideEvent(store, 'ride_guidance', end.timestamp, {
@@ -254,6 +263,7 @@ export function measureRide(store: Store) {
     ),
   ];
   return () => {
+    clearTimeout(timer);
     for (const unsubscribe of subscriptions) unsubscribe();
     engine.metrics = undefined;
     active.delete(store);

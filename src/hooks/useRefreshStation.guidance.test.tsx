@@ -4,11 +4,12 @@ import { createStore, Provider } from 'jotai';
 import { AppState, Platform } from 'react-native';
 import { type TrainType, TransportType } from '~/@types/graphql';
 import { FxRideTrace } from '~/components/FxRideTrace';
+import { gpsGeometry } from '~/lib/gpsRust';
 import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import { configuredMode } from '~/lib/rideGuidance/session';
 import { received, withReceipt } from '~/lib/rideGuidance/timing';
 import { selectedLineAtom } from '~/store/atoms/line';
-import { locationAtom } from '~/store/atoms/location';
+import { effectiveThresholdsAtom, locationAtom } from '~/store/atoms/location';
 import {
   autoModeEnabledAtom,
   stationForHeaderAtom,
@@ -164,6 +165,37 @@ function setup(transportType = TransportType.Rail, count: 2 | 3 = 3) {
     unmount,
   };
 }
+
+it('基準半径を取得できても実効半径が欠けたら診断をクリアし、復旧後は新しい値を残す', () => {
+  const { store, fix, tick, unmount } = setup();
+  expect(store.get(effectiveThresholdsAtom)).not.toBeNull();
+  const effective = jest.spyOn(gpsGeometry, 'effective').mockReturnValue({
+    arrivedThreshold: null,
+    approachingThreshold: null,
+  });
+  try {
+    fix(0.021);
+    expect(effective).toHaveBeenCalledWith(
+      expect.any(Number),
+      expect.any(Number),
+      8,
+      null
+    );
+    expect(store.get(effectiveThresholdsAtom)).toBeNull();
+    const radii = { arrivedThreshold: 79, approachingThreshold: 304 };
+    effective.mockReturnValue(radii);
+    tick(1000);
+    fix(0.022);
+    expect(store.get(effectiveThresholdsAtom)).toEqual({
+      location: store.get(locationAtom),
+      ...radii,
+    });
+    unmount();
+    expect(store.get(effectiveThresholdsAtom)).toBeNull();
+  } finally {
+    effective.mockRestore();
+  }
+});
 
 function watchDirection(store: ReturnType<typeof createStore>) {
   act(() =>

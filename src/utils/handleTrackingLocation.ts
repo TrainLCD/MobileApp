@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 import { gpsComparison, gpsEngine } from '~/lib/gpsRust';
 import { getMaxPermitAccuracy } from '~/lib/remoteConfig';
 import { received, withReceipt } from '~/lib/rideGuidance/timing';
+import { GpsDeliveryError } from '~/lib/rideSession';
 import { store } from '~/store';
 import { shadowRecordingActiveAtom } from '~/store/atoms/imuShadow';
 import {
@@ -78,7 +79,14 @@ export const getTrackedLocationAgeMs = (): number | null => {
 // 時計が巻き戻った場合は共通入口と同じ条件で過去の基準を無効にする。
 export const isNewTrackingLocation = (timestamp: number): boolean => {
   const nowMs = Date.now();
-  if (gpsEngine) return gpsEngine.probe(timestamp, nowMs);
+  if (gpsEngine) {
+    try {
+      return gpsEngine.probe(timestamp, nowMs);
+    } catch (error) {
+      if (error instanceof GpsDeliveryError) return false;
+      throw error;
+    }
+  }
   const fresh =
     Number.isFinite(timestamp) &&
     timestamp >
@@ -123,18 +131,23 @@ const compareDelivery = (
 export const setOneShotLocation = (location: Location.LocationObject): void => {
   reportLocationSampleTime(location.timestamp);
   const nowMs = Date.now();
-  if (
-    gpsEngine
-      ? gpsEngine.begin(location, nowMs, null) === 'rejectedAsDuplicate'
-      : !acceptLocationTimestamp(location.timestamp, nowMs)
-  ) {
-    countLocationRejectedAsDuplicate();
-    if (!gpsEngine)
-      compareDelivery(location, nowMs, null, 'rejectedAsDuplicate');
-    return;
+  try {
+    if (
+      gpsEngine
+        ? gpsEngine.begin(location, nowMs, null) === 'rejectedAsDuplicate'
+        : !acceptLocationTimestamp(location.timestamp, nowMs)
+    ) {
+      countLocationRejectedAsDuplicate();
+      if (!gpsEngine)
+        compareDelivery(location, nowMs, null, 'rejectedAsDuplicate');
+      return;
+    }
+    const outcome = setLocation(location);
+    if (!gpsEngine) compareDelivery(location, nowMs, null, outcome);
+  } catch (error) {
+    // A failed location write must not abort the caller's station search.
+    if (!(error instanceof GpsDeliveryError)) throw error;
   }
-  const outcome = setLocation(location);
-  if (!gpsEngine) compareDelivery(location, nowMs, null, outcome);
 };
 
 // watchPositionAsync / startLocationUpdatesAsync 双方の継続測位の共通入口。
@@ -147,6 +160,8 @@ export const handleTrackingLocation = (
   const input = received(store, 'gps');
   const maxPermitAccuracy = getMaxPermitAccuracy();
   const finish = beginLocationDelivery(location, source, maxPermitAccuracy);
+  const previousTime = lastProcessedAtMs;
+  const previousAge = lastLocationAgeAtDeliveryMs;
   try {
     // Keep transport metadata out of application state and downstream consumers.
     let trackingLocation = location;
@@ -167,6 +182,12 @@ export const handleTrackingLocation = (
     return outcome;
   } catch (error) {
     finish('error');
+    if (error instanceof GpsDeliveryError) {
+      // Keep the heartbeat eligible until the OS redelivers or a new fix arrives.
+      lastProcessedAtMs = previousTime;
+      lastLocationAgeAtDeliveryMs = previousAge;
+      return 'error' as const;
+    }
     throw error;
   }
 };
