@@ -398,6 +398,49 @@ it('発車の反映が遅れても発車時刻より後に前駅を特定でき�
   header('CURRENT', a);
 });
 
+it.each([
+  { accuracy: 8, departureOffset: -1000, counts: true },
+  { accuracy: 100, departureOffset: -1000, counts: false },
+  { accuracy: 8, departureOffset: 0, counts: false },
+])(
+  '発車情報だけを11秒後に反映したときも有効な候補だけを引き継ぐ（%j）',
+  ({ accuracy, departureOffset, counts }) => {
+    const ride = setup('gps', false, 'OUTBOUND');
+    const { a, b, c, fix, tick, header } = ride;
+    tick(21000);
+    const first = Date.now();
+    fix(0.02, 0, first, accuracy);
+    header('CURRENT', b);
+    tick(11000);
+    act(() => showDeparture(ride, first + departureOffset));
+    header('NEXT', c);
+    tick(1000);
+    fix(0.02, 0);
+    if (!counts) {
+      header('NEXT', c);
+      tick(10000);
+      fix(0.02, 0);
+    }
+    header('CURRENT', a);
+  }
+);
+
+it('別の測位が遅れて届いた場合は前の訂正候補を引き継がない', () => {
+  const { a, c, fix, tick, header } = departAfterGpsArrival();
+  tick(1000);
+  fix(0.02, 0);
+  header('NEXT', c);
+  tick(12000);
+  fix(0.02, 0, Date.now() - 11000);
+  header('NEXT', c);
+  tick(1000);
+  fix(0.02, 0);
+  header('NEXT', c);
+  tick(1000);
+  fix(0.02, 0);
+  header('CURRENT', a);
+});
+
 it('IMU発車後に後方の測位を保留していても現在駅を手動で修正できる', () => {
   const { store, a, c, fix, tick, header, result } = departAfterGpsArrival();
   tick(10000);

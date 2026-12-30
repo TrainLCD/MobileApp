@@ -266,6 +266,18 @@ export const useStationVisitFix = (record = false) => {
       if (nearest && (outcome === 'candidate' || outcome === 'corrected')) {
         if (identifiesAfterDeparture(fix, nearest, now)) candidate = nearest;
         else held = true;
+      } else if (
+        departure &&
+        outcome === 'held' &&
+        previous?.fix === fix &&
+        previous.held &&
+        input.behind &&
+        input.previousCandidate &&
+        now - fix.timestamp > LOCATION_TIME_INTERVAL
+      ) {
+        // A delayed departure can re-render the first fix after it expires.
+        // Keep the revalidated candidate without counting the same fix twice.
+        candidate = previous.candidate;
       }
     }
   }
