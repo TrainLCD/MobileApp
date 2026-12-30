@@ -64,6 +64,7 @@ type HeldStopRun = {
   departure: Departure;
   stopFix?: LocationObject;
   restartFix?: LocationObject;
+  stopObservedAt: number;
   stopSeconds: number;
   restartSeconds: number;
   restartAt: number;
@@ -209,6 +210,15 @@ export class ImuStopRecovery {
   ): ComparisonStop | undefined {
     if (!fix) return;
     this.lastFixMs = Math.max(this.lastFixMs, fix.timestamp);
+    // A late fix can disprove a missing dwell even if it is too old to
+    // locate us, or if we have already started observing the next stop.
+    if (
+      this.run?.kind === 'held-stop' &&
+      !this.run.stopFix &&
+      fix.timestamp >= this.run.stopObservedAt &&
+      fix.timestamp <= this.run.restartAt
+    )
+      this.run = undefined;
     if (
       this.run?.kind === 'pressure-restart' &&
       this.lastFixMs >= (this.run.departure.etaDeparture?.observedAtMs ?? 0)
@@ -329,6 +339,7 @@ export class ImuStopRecovery {
       departure,
       stopFix,
       restartFix,
+      stopObservedAt: stop.observedAt,
       stopSeconds: (stop.sensorMs - first.sensorMs) / 1000,
       restartSeconds,
       restartAt,

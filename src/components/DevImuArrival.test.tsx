@@ -1488,6 +1488,38 @@ describe('Canary ETA for a single rail leg', () => {
       }
     });
 
+    it.each([
+      { taken: 389_000, delivered: 389_000, recover: false },
+      { taken: 389_000, delivered: 391_000, recover: false },
+      { taken: 389_000, delivered: 491_000, recover: false },
+      { taken: 360_000, delivered: 391_000, recover: false },
+      { taken: 390_000, delivered: 391_000, recover: false },
+      { taken: 359_999, delivered: 391_000, recover: true },
+    ])(
+      'checks the dwell by fix time ($taken ms), even when delivered at $delivered ms',
+      ({ taken, delivered, recover }) => {
+        const { store, stepBy, fix, a, c, d, e } = begin();
+        stepBy(230, 'stop');
+        stepBy(30, 'running');
+        stepBy(100, 'stop');
+        // The second stop spans 360–390 s. The fix points to C, not D.
+        const deliver = () => fix(500, c, 0, taken - delivered);
+        stepBy(29);
+        if (delivered === 389_000) deliver();
+        stepBy(1, 'running');
+        stepBy(1);
+        if (delivered === 391_000) deliver();
+        stepBy(19);
+        fix(1200, d);
+        stepBy(80, 'stop');
+        stepBy(1);
+        if (delivered === 491_000) deliver();
+        fix(1500, e);
+        stepBy(0.5, 'stop');
+        expect(store.get(stationAtom)).toBe(recover ? e : a);
+      }
+    );
+
     const pressureOnly = {
       pressureReleaseConfirmed: true,
       tunnelStop: 'pressureOnly',
