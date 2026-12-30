@@ -279,9 +279,29 @@ it.each(['imu', 'gps'] as const)(
   }
 );
 
+function showDeparture(ride: ReturnType<typeof setup>, observedAtMs?: number) {
+  const { store, stations, direction, c } = ride;
+  expect(
+    store.set(showImuDepartureAtom, {
+      stations,
+      direction,
+      bound: c,
+      leg: {
+        fromId: 2,
+        toId: 3,
+        distanceM: null,
+        etaSeconds: 90,
+        missingPairs: [],
+      },
+      etaDeparture:
+        observedAtMs == null ? undefined : { observedAtMs, clockMs: 0 },
+    })
+  ).toBe(true);
+}
+
 function departAfterGpsArrival({ pendingCorrection = false, eta = true } = {}) {
   const ride = setup('gps', false, 'OUTBOUND');
-  const { store, stations, direction, c, fix, tick, header } = ride;
+  const { c, fix, tick, header } = ride;
   tick(10000);
   fix(0.04, 0, Date.now(), 100);
   tick(20000);
@@ -289,25 +309,7 @@ function departAfterGpsArrival({ pendingCorrection = false, eta = true } = {}) {
     fix(0.02, 0, Date.now(), 100);
     tick(11000);
   }
-  act(() => {
-    expect(
-      store.set(showImuDepartureAtom, {
-        stations,
-        direction,
-        bound: c,
-        leg: {
-          fromId: 2,
-          toId: 3,
-          distanceM: null,
-          etaSeconds: 90,
-          missingPairs: [],
-        },
-        etaDeparture: eta
-          ? { observedAtMs: Date.now(), clockMs: 0 }
-          : undefined,
-      })
-    ).toBe(true);
-  });
+  act(() => showDeparture(ride, eta ? Date.now() : undefined));
   header('NEXT', c);
   return ride;
 }
@@ -351,6 +353,48 @@ it('発車前の訂正候補を発車後の1件目に数えない', () => {
   header('NEXT', c);
   tick(10000);
   fix(0.02, 0);
+  header('CURRENT', a);
+});
+
+it.each([
+  { eta: true, latitude: 0.02, accuracy: 100 },
+  { eta: false, latitude: 0.02, accuracy: 100 },
+  { eta: true, latitude: 0.0205, accuracy: 30 },
+])(
+  '発車の反映と精密な測位が同じ描画でも、保留中の粗い候補を数えない（%j）',
+  ({ eta, latitude, accuracy }) => {
+    const ride = setup('gps', false, 'OUTBOUND');
+    const { a, b, c, fix, tick, header } = ride;
+    tick(20000);
+    const observedAtMs = Date.now();
+    tick(1000);
+    fix(latitude, 0, Date.now(), accuracy);
+    header('CURRENT', b);
+    tick(11000);
+    act(() => {
+      showDeparture(ride, eta ? observedAtMs : undefined);
+      fix(0.02, 0);
+    });
+    header('NEXT', c);
+    tick(10000);
+    fix(0.02, 0);
+    header('CURRENT', a);
+  }
+);
+
+it('発車の反映が遅れても発車時刻より後に前駅を特定できた測位は1件目に数える', () => {
+  const ride = setup('gps', false, 'OUTBOUND');
+  const { a, b, fix, tick, header } = ride;
+  tick(20000);
+  const observedAtMs = Date.now();
+  tick(1000);
+  fix(0.02, 0);
+  header('CURRENT', b);
+  tick(11000);
+  act(() => {
+    showDeparture(ride, observedAtMs);
+    fix(0.02, 0);
+  });
   header('CURRENT', a);
 });
 

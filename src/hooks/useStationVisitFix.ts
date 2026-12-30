@@ -203,6 +203,22 @@ export const useStationVisitFix = (record = false) => {
       const departureAt =
         departure?.unresolvedRestart?.observedAtMs ??
         departure?.etaDeparture?.observedAtMs;
+      const engine = store.get(rideGuidanceAtom);
+      const identifiesAfterDeparture = (
+        position: NonNullable<typeof fix>,
+        station: Station,
+        at: number
+      ) =>
+        !departure ||
+        (position.coords?.accuracy != null &&
+          position.coords.accuracy < ARRIVED_MIN_THRESHOLD &&
+          fixConfirmsEarlyStop(
+            position,
+            { ...departure, target: station },
+            departureAt ?? visit.timestamp,
+            at,
+            engine
+          ));
       const input: VisitFix = {
         op: 'visitFix',
         now,
@@ -232,31 +248,23 @@ export const useStationVisitFix = (record = false) => {
         previousCandidate: !!(
           previous?.visit === visit &&
           previous.candidate &&
-          (departureAt == null || previous.fix.timestamp > departureAt) &&
           nearest &&
-          sameStop(previous.candidate, nearest)
+          sameStop(previous.candidate, nearest) &&
+          // A delayed departure can arrive with the second fix. The first
+          // already passed freshness at receipt, but not necessarily geometry.
+          identifiesAfterDeparture(
+            previous.fix,
+            nearest,
+            previous.fix.timestamp
+          )
         ),
         previousTime: previous?.fix.timestamp ?? null,
         confirmed: previous?.fix === fix && !previous.held,
       };
-      const engine = store.get(rideGuidanceAtom);
       const outcome = engine.query(input, () => evaluateVisit(input));
       held = outcome === 'held' || outcome === 'candidate';
       if (nearest && (outcome === 'candidate' || outcome === 'corrected')) {
-        // Underground fixes can jump back together after an IMU departure.
-        // Skip the full platform scan if the error circle alone is too large.
-        const identified =
-          !departure ||
-          (sample.accuracy != null &&
-            sample.accuracy < ARRIVED_MIN_THRESHOLD &&
-            fixConfirmsEarlyStop(
-              fix,
-              { ...departure, target: nearest },
-              departureAt ?? visit.timestamp,
-              now,
-              engine
-            ));
-        if (identified) candidate = nearest;
+        if (identifiesAfterDeparture(fix, nearest, now)) candidate = nearest;
         else held = true;
       }
     }
