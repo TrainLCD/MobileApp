@@ -121,6 +121,19 @@ const awaitingUpdate = new WeakSet<RideTrial>();
 // Expo subscription (as in recording). A new trial can use the stream again.
 const rawTrials = new WeakSet<RideTrial>();
 
+// A visit can outlive its subscription. Never retain the old callbacks or
+// transfer an undelivered departure with a trial reused at the next station.
+const pendingDepartures = new WeakMap<
+  object,
+  { trial: RideTrial; update: TrialUpdate; last: number }
+>();
+
+export function discardPendingDeparture(owner: object) {
+  const pending = pendingDepartures.get(owner);
+  pendingDepartures.delete(owner);
+  return pending?.last;
+}
+
 // A native listener is separate from Expo's raw recording/waveform listeners.
 // A queued event from an earlier leg must not update its successor.
 export function startNativeRide(
@@ -130,6 +143,82 @@ export function startNativeRide(
   let options = { ...initial };
   const { store, trial } = options;
   const engine = store.get(rideGuidanceAtom);
+  let calibrating = false;
+  let phase: StopTrialPhase = 'waiting';
+  const isFresh = (timeMs: number) =>
+    options.previousMs == null || timeMs > options.previousMs;
+  function deliver(
+    result: TrialUpdate | null,
+    traveled: { timeMs: number; estimate: Estimate } | null,
+    receipt: ReturnType<typeof received>
+  ) {
+    const sensorMs = result?.timeMs ?? traveled?.timeMs;
+    if (sensorMs == null || !isFresh(sensorMs)) return false;
+    awaitingUpdate.delete(trial);
+    const decision = result?.decision ?? null;
+    if (result) {
+      if (result.invalid) options.leg.onInvalidMotion?.();
+      if (result.invalid || result.gap || options.previousMs == null)
+        options.diagnostic({
+          kind: 'window',
+          sensorMs,
+          reason: result.invalid ? 'invalid' : result.gap ? 'gap' : 'start',
+        });
+      if (result.calibrating !== calibrating) {
+        calibrating = result.calibrating;
+        options.diagnostic({
+          kind: 'calibration',
+          sensorMs,
+          state: calibrating
+            ? 'started'
+            : decision?.accelerationStartMs != null
+              ? 'confirmed'
+              : 'interrupted',
+        });
+      }
+      if (decision) {
+        if (
+          phase !== decision.guardedRestart ||
+          decision.stopProbability != null
+        )
+          options.diagnostic({
+            kind: decision.stopProbability != null ? 'score' : 'transition',
+            sensorMs,
+            phase: decision.guardedRestart,
+            probability: decision.stopProbability,
+            magneticGuidance: options.magnetic,
+            magneticObserved: decision.magneticSd != null,
+            magneticVeto: decision.guardedMagneticVeto ?? null,
+            aboveThresholdMs: result.aboveThresholdMs,
+          });
+        phase = decision.guardedRestart;
+      }
+    }
+    options.previousMs = sensorMs;
+    withReceipt(store, receipt, () =>
+      options.accept({
+        timeMs: sensorMs,
+        decision,
+        estimate: traveled?.estimate,
+        gap: !!result?.gap,
+        reset: !!result?.reset,
+      })
+    );
+    return true;
+  }
+
+  // Drain before selecting the sensor path: the user may have switched to
+  // TypeScript while inactive. Apply the edge before advancing either clock.
+  const pending = pendingDepartures.get(options.owner);
+  if (pending && options.current()) {
+    pendingDepartures.delete(options.owner);
+    if (pending.trial === trial) {
+      deliver(pending.update, null, undefined);
+      if (isFresh(pending.last)) options.clock(pending.last);
+      options.previousMs = Math.max(options.previousMs ?? 0, pending.last);
+    }
+  }
+
   if (
     engine.mode !== 'rust' ||
     !liveTargets.has(trial) ||
@@ -357,8 +446,6 @@ export function startNativeRide(
           }
         })
       );
-    let calibrating = false;
-    let phase: StopTrialPhase = 'waiting';
     const listener = bridge.addListener('rideDecision', (packet: Packet) => {
       if (
         closed ||
@@ -489,77 +576,14 @@ export function startNativeRide(
           return;
         }
       }
-      deliver(result, traveled, receipt);
+      if (deliver(result, traveled, receipt)) context();
     });
-    function deliver(
-      result: TrialUpdate | null,
-      traveled: { timeMs: number; estimate: Estimate } | null,
-      receipt: ReturnType<typeof received>
-    ) {
-      const sensorMs = result?.timeMs ?? traveled?.timeMs;
-      if (
-        sensorMs == null ||
-        (options.previousMs != null && sensorMs <= options.previousMs)
-      )
-        return;
-      awaitingUpdate.delete(trial);
-      const decision = result?.decision ?? null;
-      if (result) {
-        if (result.invalid) options.leg.onInvalidMotion?.();
-        if (result.invalid || result.gap || options.previousMs == null)
-          options.diagnostic({
-            kind: 'window',
-            sensorMs,
-            reason: result.invalid ? 'invalid' : result.gap ? 'gap' : 'start',
-          });
-        if (result.calibrating !== calibrating) {
-          calibrating = result.calibrating;
-          options.diagnostic({
-            kind: 'calibration',
-            sensorMs,
-            state: calibrating
-              ? 'started'
-              : decision?.accelerationStartMs != null
-                ? 'confirmed'
-                : 'interrupted',
-          });
-        }
-        if (decision) {
-          if (
-            phase !== decision.guardedRestart ||
-            decision.stopProbability != null
-          )
-            options.diagnostic({
-              kind: decision.stopProbability != null ? 'score' : 'transition',
-              sensorMs,
-              phase: decision.guardedRestart,
-              probability: decision.stopProbability,
-              magneticGuidance: options.magnetic,
-              magneticObserved: decision.magneticSd != null,
-              magneticVeto: decision.guardedMagneticVeto ?? null,
-              aboveThresholdMs: result.aboveThresholdMs,
-            });
-          phase = decision.guardedRestart;
-        }
-      }
-      options.previousMs = sensorMs;
-      withReceipt(store, receipt, () =>
-        options.accept({
-          timeMs: sensorMs,
-          decision,
-          estimate: traveled?.estimate,
-          gap: !!result?.gap,
-          reset: !!result?.reset,
-        })
-      );
-      context();
-    }
     dispose.push(() => listener.remove());
     const advanceClock = (sameVisit: boolean) => {
       // Freeze the producer first. Deliver a queued departure before the
       // final sample time would make it stale. A partial packet owns its edge.
       if (partial) return;
-      const { last, departure } = clock(sameVisit && options.current());
+      const { last, departure } = clock(sameVisit);
       if (last == null) return;
       if (departure != null) {
         let update: TrialUpdate | null = null;
@@ -573,9 +597,15 @@ export function startNativeRide(
           update &&
           decision &&
           update.timeMs <= last &&
+          isFresh(update.timeMs) &&
           (decision.assistedPhase ?? decision.guardedRestart) === 'running'
-        )
+        ) {
+          if (!options.current()) {
+            pendingDepartures.set(options.owner, { trial, update, last });
+            return;
+          }
           deliver(update, null, undefined);
+        }
       }
       options.clock(last);
     };

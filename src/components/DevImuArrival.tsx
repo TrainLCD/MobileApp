@@ -41,6 +41,7 @@ import type {
   StopTrialPhase,
 } from '~/lib/imuStopTrial';
 import {
+  discardPendingDeparture,
   type NativeUpdate,
   type RideSubscription,
   startNativeRide,
@@ -454,6 +455,11 @@ export const DevImuArrival = () => {
       (saved.target == null || sameRouteStation(saved.target, target)) &&
       saved.correction === correction;
     nativeSensor.current.motionSub?.prepare?.(canKeepRide ? saved : null);
+    if (saved && !canKeepRide) {
+      // The restart guard still needs the last native time of the old visit.
+      const last = discardPendingDeparture(saved);
+      if (last != null) saved.timeMs = Math.max(last, saved.timeMs ?? last);
+    }
     const carryTrial =
       !canKeepRide &&
       sameRide &&
