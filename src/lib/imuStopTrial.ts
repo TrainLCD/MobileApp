@@ -995,7 +995,8 @@ function hasRecedingWave(scores: HandlingScore[]) {
 function corroboratesHandlingStop(
   scores: HandlingScore[],
   departureMs: number,
-  completeFrames: Frame[] | null
+  frames: Frame[],
+  priorForce: number[] | null
 ) {
   const last = scores.at(-1);
   const previous = scores.at(-2);
@@ -1042,7 +1043,7 @@ function corroboratesHandlingStop(
     // Rotation can mask the stop score throughout a gradual release.
     if (
       afterEta &&
-      completeFrames &&
+      priorForce &&
       meanRest >= 0.7 &&
       scores.every(
         (s) => s.rest >= 0.5 && s.horizontalMean < DEPARTURE_ACCEL
@@ -1050,7 +1051,7 @@ function corroboratesHandlingStop(
       ((shortSettled &&
         scores.every((s) => s.rangeHpa < TUNNEL_DEPARTURE_WAVE_HPA)) ||
         hasRecedingWave(scores)) &&
-      hasProjectedRelease(completeFrames, last.timeMs / 1000, 'gradualBrake')
+      hasProjectedRelease(frames, last.timeMs / 1000, { priorForce })
     )
       return true;
   }
@@ -1124,13 +1125,100 @@ function hasSettledHorizontalAcceleration(frames: Frame[], seconds: number) {
   );
 }
 
+// DeviceMotion Z-X-Y angles. Even a pose within the general time limit
+// can point in the wrong direction during a fast turn.
+function projectHorizontal({ seconds, attitude, horizontal, signals }: Frame) {
+  if (
+    attitude?.timestamp == null ||
+    Math.abs((seconds * 1000 - attitude.timestamp * 1000) * signals[2]) >=
+      MAX_HANDLING_ROTATION_DEG * 1000 ||
+    ![attitude.alpha, attitude.beta, attitude.gamma].every(Number.isFinite)
+  )
+    return null;
+  const { alpha, beta, gamma } = attitude;
+  const [x, y, z] = horizontal;
+  const across = Math.cos(gamma) * x + Math.sin(gamma) * z;
+  const along =
+    Math.sin(beta) * (Math.sin(gamma) * x - Math.cos(gamma) * z) +
+    Math.cos(beta) * y;
+  return [
+    Math.cos(alpha) * across - Math.sin(alpha) * along,
+    Math.sin(alpha) * across + Math.cos(alpha) * along,
+  ];
+}
+
+// A reversal can precede the entire 24 s model window. Summarize frames
+// as they leave it, retaining only the last coherent four-second force
+// of this leg. A weak tail in the departure direction alone is traction.
+type EarlierForce = {
+  departure: number;
+  block: number;
+  last: number;
+  x: number;
+  y: number;
+  total: number;
+  count: number;
+  direction: number[] | null;
+};
+
+function observeEarlierForce(
+  history: EarlierForce | null,
+  frame: Frame,
+  departure: number,
+  runStartMs: number
+): EarlierForce | null {
+  const { seconds, signals } = frame;
+  // A held stop can restart motion without changing the guidance departure.
+  // Include the acceleration that confirmed this run, never the previous run.
+  const start = Math.max(departure, runStartMs - DEPARTURE_SECONDS * 1000);
+  const elapsed = seconds - start / 1000;
+  if (elapsed < 0) return null;
+  const projected = projectHorizontal(frame);
+  if (!projected) return null;
+  let prior =
+    history?.departure === departure && seconds - history.last <= 0.25
+      ? history
+      : null;
+  const width = (2 * BRAKE_WINDOW_MS) / 1000;
+  const block = Math.floor(elapsed / width);
+  if (!prior || block !== prior.block) {
+    if (elapsed - block * width > 0.25) return null;
+    let direction = prior?.direction ?? null;
+    if (prior && prior.count >= 4 * width) {
+      const size = Math.hypot(prior.x, prior.y);
+      if (
+        size >= DEPARTURE_ACCEL * prior.count &&
+        size >= SUSTAINED_ACCEL_COHERENCE * prior.total
+      )
+        direction = [prior.x / size, prior.y / size];
+    }
+    prior = {
+      departure,
+      block,
+      last: seconds,
+      x: 0,
+      y: 0,
+      total: 0,
+      count: 0,
+      direction,
+    };
+  }
+  const scale = Math.min(1, MAX_HORIZONTAL_ACCEL / signals[0]);
+  prior.x += projected[0] * scale;
+  prior.y += projected[1] * scale;
+  prior.total += signals[0];
+  prior.count++;
+  prior.last = seconds;
+  return prior;
+}
+
 // #7770 and #7782 compare forces in phone coordinates when the field is
 // quiet. While the phone is turning, rotate each sample into a common
 // horizontal plane before averaging. No absolute compass heading is needed.
 function hasProjectedRelease(
   frames: Frame[],
   now: number,
-  pattern: 'quietRebound' | 'turningRebound' | 'gradualBrake'
+  pattern: 'quietRebound' | 'turningRebound' | { priorForce: number[] }
 ) {
   if (!hasSettledHorizontalAcceleration(frames, now)) return false;
   const width = BRAKE_WINDOW_MS / 1000;
@@ -1147,30 +1235,15 @@ function hasProjectedRelease(
   const projected: Frame[] = [];
   let previous = now - BRAKE_MEMORY_MS / 1000;
   for (const frame of frames) {
-    const { seconds, attitude, horizontal, signals } = frame;
-    if (
-      attitude?.timestamp == null ||
-      seconds - previous > 0.25 ||
-      // A pose within the general time limit can still point in the
-      // wrong direction if the phone turned quickly between samples.
-      Math.abs((seconds * 1000 - attitude.timestamp * 1000) * signals[2]) >=
-        MAX_HANDLING_ROTATION_DEG * 1000 ||
-      ![attitude.alpha, attitude.beta, attitude.gamma].every(Number.isFinite)
-    )
-      return false;
+    const { seconds, signals } = frame;
+    const force = projectHorizontal(frame);
+    if (!force || seconds - previous > 0.25) return false;
     previous = seconds;
     const bin = bins[Math.floor((now - seconds) / width)];
     if (!bin) continue; // Exactly on the oldest (open) boundary.
-    const { alpha, beta, gamma } = attitude;
-    // DeviceMotion Z-X-Y angles. Keep the full force for the acceleration
+    // Keep the full force for the acceleration
     // veto. Only the long-term averages clip impulses as in meanHorizontal.
-    const [x, y, z] = horizontal;
-    const across = Math.cos(gamma) * x + Math.sin(gamma) * z;
-    const along =
-      Math.sin(beta) * (Math.sin(gamma) * x - Math.cos(gamma) * z) +
-      Math.cos(beta) * y;
-    const dx = Math.cos(alpha) * across - Math.sin(alpha) * along;
-    const dy = Math.sin(alpha) * across + Math.cos(alpha) * along;
+    const [dx, dy] = force;
     if (seconds >= now - 2)
       projected.push({ ...frame, horizontal: [dx, dy, 0] });
     const scale = Math.min(1, MAX_HORIZONTAL_ACCEL / signals[0]);
@@ -1250,9 +1323,14 @@ function hasProjectedRelease(
     dot(first, second) >= SUSTAINED_ACCEL_COHERENCE * a * b &&
     dot(a > b ? first : second, tail) >= Math.SQRT1_2 * peak * end;
   if (!aligned) return false;
-  if (pattern === 'gradualBrake') {
-    // Three disjoint four-second means must fade in the same direction.
-    return b < a * 0.85 && end < Math.min(b, a / 2, DEPARTURE_ACCEL);
+  if (pattern !== 'turningRebound') {
+    // As for the calibrated axis, allow at most 45 degrees off-axis.
+    return (
+      dot(pattern.priorForce, first) <= -Math.SQRT1_2 * a &&
+      dot(pattern.priorForce, second) <= -Math.SQRT1_2 * b &&
+      b < a * 0.85 &&
+      end < Math.min(b, a / 2, DEPARTURE_ACCEL)
+    );
   }
   // The earlier brake may end anywhere in the first half of the history.
   return forces
@@ -2650,6 +2728,7 @@ export class ImuStopTrial {
         })),
       },
       handling_start: s.handlingFieldStartMs,
+      earlier_force: s.earlierForce && { ...s.earlierForce },
       previous: s.previous && motionInput(s.previous),
       next_score: observed(s.nextScoreSeconds) ?? 0,
       baseline: ConfirmedStop.checkpoint(s.baseline),
@@ -2717,6 +2796,7 @@ export class ImuStopTrial {
       vibrating: score.vibrating,
     }));
     s.handlingFieldStartMs = c.handling_start;
+    s.earlierForce = c.earlier_force ? { ...c.earlier_force } : null;
     s.previous = c.previous;
     s.nextScoreSeconds = c.next_score;
     ConfirmedStop.restore(s.baseline, c.baseline);
@@ -2886,6 +2966,7 @@ export class ImuStopTrial {
     departureSensorMs: number;
   } | null = null;
   private handlingFieldStartMs: number | null = null;
+  private earlierForce: EarlierForce | null = null;
   private handlingStop: {
     departureMs: number;
     runningFieldMs: number;
@@ -2976,17 +3057,17 @@ export class ImuStopTrial {
     });
     while (scores.length > 1 && t - scores[1].timeMs >= BRAKE_WINDOW_MS)
       scores.shift();
-    // Without a reversal, the falling force could be the end of traction.
     // Keep the full 12 s release clear of the strong running field.
     const canProjectRelease =
-      this.handlingFieldStartMs != null &&
-      t - this.handlingFieldStartMs >= BRAKE_MEMORY_MS &&
+      this.earlierForce?.departure === departureMs &&
+      this.frames[0].seconds - this.earlierForce.last <= 0.25 &&
       t - evidence.runningFieldMs >= BRAKE_MEMORY_MS / 2;
     return (
       corroboratesHandlingStop(
         scores,
         departureMs,
-        canProjectRelease ? this.frames : null
+        this.frames,
+        canProjectRelease ? (this.earlierForce?.direction ?? null) : null
       ) && hasSettledHorizontalAcceleration(this.frames, t / 1000)
     );
   }
@@ -3047,6 +3128,7 @@ export class ImuStopTrial {
   }
 
   syncStopped(t: number) {
+    this.earlierForce = null;
     this.guardedRestart.syncStopped(t);
     this.committedGuidance?.syncStopped(t);
     this.assisted?.syncStopped(t);
@@ -3063,6 +3145,7 @@ export class ImuStopTrial {
 
   private resetHandlingMotion() {
     this.handlingStop = null;
+    this.earlierForce = null;
     this.heldShake = null;
     this.handlingFieldStartMs = null;
   }
@@ -3181,8 +3264,29 @@ export class ImuStopTrial {
     });
     this.previous = sample;
     this.handlingFieldStartMs ??= t;
-    while (this.frames.length && this.frames[0].seconds < seconds - 24)
-      this.frames.shift();
+    const departure =
+      useMagneticGuidance &&
+      pressureWindow &&
+      this.liveDetector.guidancePhase === 'running' &&
+      t - this.handlingFieldStartMs >= BRAKE_MEMORY_MS
+        ? this.guidanceLeg?.getDepartureSensorMs?.()
+        : null;
+    if (departure == null || this.earlierForce?.departure !== departure)
+      this.earlierForce = null;
+    while (this.frames.length && this.frames[0].seconds < seconds - 24) {
+      const oldest = this.frames.shift();
+      if (
+        oldest &&
+        departure != null &&
+        oldest.seconds >= this.handlingFieldStartMs / 1000
+      )
+        this.earlierForce = observeEarlierForce(
+          this.earlierForce,
+          oldest,
+          departure,
+          this.liveDetector.runStartMs
+        );
+    }
 
     let p: number | null = null;
     let magneticSd: number | null = null;

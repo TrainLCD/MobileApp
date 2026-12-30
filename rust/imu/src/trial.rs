@@ -173,7 +173,7 @@ impl HandlingStop {
             })
     }
 
-    fn corroborated(&self, complete_frames: Option<&[Frame]>) -> bool {
+    fn corroborated(&self, frames: &[Frame], prior_force: Option<[f64; 2]>) -> bool {
         let scores = &self.scores;
         let n = scores.len();
         if n < 2 {
@@ -219,14 +219,18 @@ impl HandlingStop {
             }
             // Rotation can mask the stop score throughout a gradual release.
             if after_eta
-                && let Some(frames) = complete_frames
+                && let Some(direction) = prior_force
                 && mean_rest >= 0.7
                 && scores
                     .iter()
                     .all(|v| v.rest >= 0.5 && v.horizontal < DEPARTURE_ACCEL)
                 && ((short_settled && scores.iter().all(|v| v.range < DEPARTURE_WAVE))
                     || self.receding_wave())
-                && projected_release(frames, last.time / 1000., ProjectedRelease::GradualBrake)
+                && projected_release(
+                    frames,
+                    last.time / 1000.,
+                    ProjectedRelease::GradualBrake(direction),
+                )
             {
                 return true;
             }
@@ -313,12 +317,11 @@ impl Tunnel {
         while scores.len() > 1 && t - scores[1].time >= BRAKE_WINDOW {
             scores.remove(0);
         }
-        // A fading force during a strong running field may be traction.
         // Require all 12 s of the gradual release to follow that field.
-        let can_project_release =
-            context.complete_motion && t - candidate.field_time >= BRAKE_MEMORY / 2.;
-        candidate.corroborated(can_project_release.then_some(s.frames))
-            && settled(s.frames, t / 1000.)
+        let prior = context
+            .prior_force
+            .filter(|_| t - candidate.field_time >= BRAKE_MEMORY / 2.);
+        candidate.corroborated(s.frames, prior) && settled(s.frames, t / 1000.)
     }
 }
 
@@ -514,6 +517,7 @@ struct TunnelContext {
     hold: bool,
     run_start: f64,
     complete_motion: bool,
+    prior_force: Option<[f64; 2]>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -582,6 +586,7 @@ pub(super) struct Trial {
     held_shake: Option<(f64, f64)>,
     field: Field,
     handling_start: Option<f64>,
+    earlier_force: Option<EarlierForce>,
     previous: Option<Sample>,
     next_score: f64,
     baseline: Confirmed,
@@ -619,6 +624,7 @@ impl Trial {
         }
     }
     pub fn stop(&mut self, t: f64) {
+        self.earlier_force = None;
         self.guarded.stop(t);
         for other in [&mut self.committed, &mut self.assisted]
             .into_iter()
@@ -690,12 +696,14 @@ impl Trial {
             self.mid_leg
                 .note_partial(time, self.handling_start.is_some());
             self.handling_start = None;
+            self.earlier_force = None;
             self.held_shake = None;
             self.tunnel.handling = None;
         }
     }
     fn clear_window(&mut self) {
         self.handling_start = None;
+        self.earlier_force = None;
         self.frames.clear();
         self.held_shake = None;
         self.field.scores.clear();
@@ -731,8 +739,25 @@ impl Trial {
         let start = *self.handling_start.get_or_insert(t);
         self.frames.push(frame);
         self.previous = Some(sample);
-        self.frames
-            .drain(..self.frames.partition_point(|f| f.seconds < now - 24.));
+        let departure = leg.and_then(|l| l.departure_ms).filter(|_| {
+            magnetic
+                && pressure.as_ref().is_some_and(|p| p.series.is_some())
+                && self.running()
+                && t - start >= BRAKE_MEMORY
+        });
+        if self.earlier_force.as_ref().map(|p| p.departure) != departure {
+            self.earlier_force = None;
+        }
+        let run_start = self.live().start();
+        let expired = self.frames.partition_point(|f| f.seconds < now - 24.);
+        for f in self.frames.drain(..expired) {
+            if let Some(d) = departure
+                && f.seconds >= start / 1000.
+            {
+                self.earlier_force =
+                    EarlierForce::observe(self.earlier_force.take(), &f, d, run_start);
+            }
+        }
         let due = now >= self.next_score;
         let mut p = None;
         let mut stable = true;
@@ -772,7 +797,6 @@ impl Trial {
         let baseline = self.baseline.phase;
         let reference = self.magnetic.phase;
         let previous = self.live().phase;
-        let run_start = self.live().start();
         let resumed = self.assisted.is_some() && pressure.is_none();
         if resumed {
             self.assisted = None
@@ -935,6 +959,11 @@ impl Trial {
                         hold: magnetic && self.field.hold(&step, self.tunnel.handling.as_ref()),
                         run_start: self.live().start(),
                         complete_motion: t - start >= BRAKE_MEMORY,
+                        prior_force: self
+                            .earlier_force
+                            .as_ref()
+                            .filter(|p| self.frames[0].seconds - p.last <= 0.25)
+                            .and_then(|p| p.direction),
                     };
                     let (stopped, evidence) = self.tunnel.stop(&step, e, &pressure, &context);
                     tunnel_stop = evidence;

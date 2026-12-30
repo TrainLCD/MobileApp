@@ -5,8 +5,15 @@ import type { DeviceMotionMeasurement } from 'expo-sensors';
 export function gradualBrakeSample(
   i: number,
   wave: 'settled' | 'shrinking' | 'plateau' | 'drift',
-  forces: readonly [number, number, number] = [0.4, 0.23, 0.05],
-  fieldUntil = 390
+  {
+    forces = [0.4, 0.23, 0.05],
+    fieldUntil = 390,
+    phase = 'braking',
+  }: {
+    forces?: readonly [number, number, number];
+    fieldUntil?: number;
+    phase?: 'braking' | 'traction';
+  } = {}
 ) {
   const timestamp = i / 10;
   const yaw = (Math.max(i - 510, 0) * Math.PI) / 30;
@@ -18,6 +25,8 @@ export function gradualBrakeSample(
   if (i > 470) force = forces[1];
   if (i > 510) force = forces[2];
   force += 0.05 * Math.sin(i * 1.1);
+  // Keep the turn, pressure, magnetic field and initial departure identical.
+  if (i > 350 && phase === 'traction') force = -force;
   const x = force * Math.cos(yaw);
   const y = -force * Math.sin(yaw);
   const z = 0.05 * Math.sin(i * 2.4);
@@ -45,6 +54,7 @@ export function gradualBrakeSample(
 export const handlingStopCases = [
   ['gradual release', true],
   ['gradual release with pressure drift', false],
+  ['gradual release of traction', false],
   ['stale gravity', false],
   ['missing rotation', false],
   ['missing acceleration', false],
@@ -64,11 +74,17 @@ export function feedHandlingStop(
 ) {
   if (
     scenario === 'gradual release' ||
-    scenario === 'gradual release with pressure drift'
+    scenario === 'gradual release with pressure drift' ||
+    scenario === 'gradual release of traction'
   ) {
-    const wave = scenario === 'gradual release' ? 'shrinking' : 'drift';
+    const wave =
+      scenario === 'gradual release with pressure drift'
+        ? 'drift'
+        : 'shrinking';
+    const phase =
+      scenario === 'gradual release of traction' ? 'traction' : 'braking';
     for (let i = 0; i <= 550; i++) {
-      const row = gradualBrakeSample(i, wave);
+      const row = gradualBrakeSample(i, wave, { phase });
       field(i * 100, row.field);
       if (row.pressure) pressure(row.pressure.timeMs, row.pressure.hpa);
       motion(row.motion);

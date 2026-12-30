@@ -637,10 +637,85 @@ pub(super) fn rebound(frames: &[Frame], now: f64) -> bool {
             > std::f64::consts::FRAC_PI_2 + (excursion(brake) + excursion(intervals[0]))
 }
 
+fn project_horizontal(f: &Frame) -> Option<Vector> {
+    let r = f.attitude?;
+    let timestamp = r.timestamp?;
+    // Even within GAP_MS, skew during a fast turn can mimic a reversal.
+    if ((f.seconds * 1000. - timestamp * 1000.) * f.signals[2]).abs() >= HANDLING_DEGREES * 1000. {
+        return None;
+    }
+    let (sa, ca) = r.alpha.sin_cos();
+    let (sb, cb) = r.beta.sin_cos();
+    let (sg, cg) = r.gamma.sin_cos();
+    let Vector { x, y, z } = f.horizontal;
+    let across = cg * x + sg * z;
+    let along = sb * (sg * x - cg * z) + cb * y;
+    Some(Vector {
+        x: ca * across - sa * along,
+        y: sa * across + ca * along,
+        z: 0.,
+    })
+}
+
+// See observeEarlierForce. Summarize frames leaving the model window
+// without extending that window or retaining a second sample history.
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct EarlierForce {
+    pub departure: f64,
+    block: u64,
+    pub last: f64,
+    x: f64,
+    y: f64,
+    total: f64,
+    count: usize,
+    pub direction: Option<[f64; 2]>,
+}
+impl EarlierForce {
+    pub fn observe(prior: Option<Self>, f: &Frame, departure: f64, run_start: f64) -> Option<Self> {
+        const WIDTH: f64 = 2. * BRAKE_WINDOW / 1000.;
+        // A held stop can restart motion without changing the guidance departure.
+        let start = departure.max(run_start - DEPARTURE_SECONDS * 1000.);
+        let elapsed = f.seconds - start / 1000.;
+        if elapsed < 0. {
+            return None;
+        }
+        let projected = project_horizontal(f)?;
+        let prior = prior.filter(|p| p.departure == departure && f.seconds - p.last <= 0.25);
+        let block = (elapsed / WIDTH) as u64;
+        let mut next = match prior {
+            Some(p) if p.block == block => p,
+            _ if elapsed - block as f64 * WIDTH > 0.25 => return None,
+            _ => Self {
+                departure,
+                block,
+                direction: prior.and_then(|p| {
+                    let size = p.x.hypot(p.y);
+                    if p.count >= (4. * WIDTH) as usize
+                        && size >= DEPARTURE_ACCEL * p.count as f64
+                        && size >= COHERENCE * p.total
+                    {
+                        Some([p.x / size, p.y / size])
+                    } else {
+                        p.direction
+                    }
+                }),
+                ..Default::default()
+            },
+        };
+        let scale = (MAX_ACCEL / f.signals[0]).min(1.);
+        next.x += projected.x * scale;
+        next.y += projected.y * scale;
+        next.total += f.signals[0];
+        next.count += 1;
+        next.last = f.seconds;
+        Some(next)
+    }
+}
+
 pub(super) enum ProjectedRelease {
     QuietRebound,
     TurningRebound,
-    GradualBrake,
+    GradualBrake([f64; 2]),
 }
 
 // See hasProjectedRelease. Use a common horizontal plane even when the
@@ -662,31 +737,15 @@ pub(super) fn projected_release(frames: &[Frame], now: f64, pattern: ProjectedRe
     let mut projected = Vec::new();
     let mut previous = now - BRAKE_MEMORY / 1000.;
     for f in frames {
-        let Some(r) = f.attitude else { return false };
-        let Some(timestamp) = r.timestamp else {
+        let Some(horizontal) = project_horizontal(f) else {
             return false;
         };
-        // Even within GAP_MS, skew during a fast turn can mimic a reversal.
-        if f.seconds - previous > 0.25
-            || ((f.seconds * 1000. - timestamp * 1000.) * f.signals[2]).abs()
-                >= HANDLING_DEGREES * 1000.
-        {
+        if f.seconds - previous > 0.25 {
             return false;
         }
         previous = f.seconds;
         let Some(bin) = bins.get_mut(((now - f.seconds) / WIDTH) as usize) else {
             continue;
-        };
-        let (sa, ca) = r.alpha.sin_cos();
-        let (sb, cb) = r.beta.sin_cos();
-        let (sg, cg) = r.gamma.sin_cos();
-        let Vector { x, y, z } = f.horizontal;
-        let across = cg * x + sg * z;
-        let along = sb * (sg * x - cg * z) + cb * y;
-        let horizontal = Vector {
-            x: ca * across - sa * along,
-            y: sa * across + ca * along,
-            z: 0.,
         };
         // Only clip impulses in the long-term averages, never in settled.
         if f.seconds >= now - 2. {
@@ -754,9 +813,12 @@ pub(super) fn projected_release(frames: &[Frame], now: f64, pattern: ProjectedRe
     if !aligned {
         return false;
     }
-    if matches!(pattern, ProjectedRelease::GradualBrake) {
-        // Three disjoint four-second means must fade in the same direction.
-        return b < a * 0.85 && end < b.min(a / 2.).min(DEPARTURE_ACCEL);
+    if let ProjectedRelease::GradualBrake([x, y]) = pattern {
+        let prior = Vector { x, y, z: 0. };
+        return prior.dot(first) <= -std::f64::consts::FRAC_1_SQRT_2 * a
+            && prior.dot(second) <= -std::f64::consts::FRAC_1_SQRT_2 * b
+            && b < a * 0.85
+            && end < b.min(a / 2.).min(DEPARTURE_ACCEL);
     }
     forces[6..].iter().any(|brake| {
         brake.norm() >= DEPARTURE_ACCEL && brake.dot(first) < 0. && brake.dot(second) < 0.

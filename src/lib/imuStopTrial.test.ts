@@ -3308,6 +3308,19 @@ describe('pressure-assisted stops and restarts', () => {
     'motion gap',
     'unchanged force',
     'turn mimics force drop',
+    'traction fades',
+    'no prior force',
+    'prior force is lateral',
+    'prior force is a phone turn',
+    'newer force agrees with traction',
+    'newer force opposes release',
+    'prior force has a stale attitude',
+    'prior force lacks attitude',
+    'prior motion gap',
+    'gap at history boundary',
+    'prior force before a held stop',
+    'prior motion interrupted',
+    'departure changes',
     'force reverses',
     'renewed acceleration',
     'missing attitude',
@@ -3349,7 +3362,20 @@ describe('pressure-assisted stops and restarts', () => {
     const stops: number[] = [];
     for (let i = 0; i <= 550; i++) {
       const t = i * 100;
-      const row = gradualBrakeSample(i, wave, forces);
+      const row = gradualBrakeSample(i, wave, {
+        forces,
+        phase:
+          scenario === 'traction fades' ||
+          scenario === 'newer force opposes release'
+            ? 'traction'
+            : 'braking',
+      });
+      if (scenario === 'departure changes' && i === 300)
+        trial.guidanceLeg = {
+          ...trial.guidanceLeg,
+          etaSeconds: 40.3,
+          getDepartureSensorMs: () => 10000,
+        };
       if (scenario === 'ETA changed' && i === 540)
         trial.guidanceLeg = { ...trial.guidanceLeg, etaSeconds: 50 };
       if (scenario === 'one vibration score' && i === 540)
@@ -3369,13 +3395,65 @@ describe('pressure-assisted stops and restarts', () => {
         !(scenario === 'only one second of pressure progress' && i === 550)
       )
         pressure.add(row.pressure.timeMs, row.pressure.hpa);
-      if (scenario === 'incomplete motion' && i === 401) {
+      if (
+        (scenario === 'incomplete motion' && i === 401) ||
+        (scenario === 'prior motion interrupted' && i === 290)
+      ) {
         trial.noteIncompleteMotion(t);
         continue;
       }
+      if (scenario === 'gap at history boundary' && (i === 308 || i === 309))
+        continue;
+      if (scenario === 'prior force before a held stop' && i === 40)
+        trial.syncStopped(t);
       if (scenario === 'motion gap' && (i === 401 || i === 402)) continue;
+      if (scenario === 'prior motion gap' && (i === 51 || i === 52)) continue;
       const motion = readMotionSample(row.motion);
       if (!motion) throw new Error('Incomplete synthetic motion');
+      if (i < 35 && motion.acceleration) {
+        if (
+          scenario === 'no prior force' ||
+          scenario === 'prior force is lateral'
+        ) {
+          const y = scenario === 'no prior force' ? 0 : motion.acceleration.x;
+          motion.acceleration = { ...motion.acceleration, x: 0, y };
+          motion.accelerationIncludingGravity = {
+            ...motion.accelerationIncludingGravity,
+            x: 0,
+            y,
+          };
+        }
+        if (scenario === 'prior force is a phone turn' && motion.rotation)
+          motion.rotation.alpha = Math.PI;
+        if (scenario === 'prior force lacks attitude' && i === 15)
+          motion.rotation = undefined;
+        if (
+          scenario === 'prior force has a stale attitude' &&
+          i === 15 &&
+          motion.rotation
+        ) {
+          motion.rotationDegPerSecond = 60;
+          motion.rotation.timestamp = t / 1000 - 0.25;
+        }
+      }
+      if (
+        (scenario === 'newer force agrees with traction' ||
+          scenario === 'newer force opposes release') &&
+        i >= 160 &&
+        i < 200
+      ) {
+        motion.acceleration = { x: 0.55, y: 0, z: 0 };
+        motion.accelerationIncludingGravity = { x: 0.55, y: 0, z: 9.81 };
+      }
+      // Enough to restart after a held stop, too short for a new reference.
+      if (
+        scenario === 'prior force before a held stop' &&
+        i >= 100 &&
+        i < 113
+      ) {
+        motion.acceleration = { x: -0.6, y: 0, z: 0 };
+        motion.accelerationIncludingGravity = { x: -0.6, y: 0, z: 9.81 };
+      }
       if (scenario === 'turn ended' && i >= 530)
         motion.rotationDegPerSecond = 0;
       if (scenario === 'missing attitude' && i === 400)
@@ -3399,6 +3477,7 @@ describe('pressure-assisted stops and restarts', () => {
     }
     expect(stops).toEqual(
       scenario === 'settled short range' ||
+        scenario === 'newer force opposes release' ||
         scenario === 'shrinking approach wave'
         ? [55_000]
         : []

@@ -1024,38 +1024,137 @@ test.each([
 
 // The last >20 µT vote falls at 43 s (exactly 12 s before release)
 // with the stronger field through tick 417, and at 43.5 s through 421.
-test.each([
-  ['settled', 50.3, 0.05, 417, true],
-  ['shrinking', 50.3, 0.05, 417, true],
-  ['shrinking', 50.3, 0.05, 421, false],
-  ['shrinking', 50.301, 0.05, 417, false],
-  ['plateau', 50.3, 0.05, 417, false],
-  ['shrinking', 50.3, -0.05, 417, false],
-] as const)(
-  'gradual release with %s pressure, ETA %s s, final force %s and field through tick %i',
-  (wave, etaSeconds, end, fieldUntil, expected) => {
+test.each<{
+  name: string;
+  expected: boolean;
+  wave?: Parameters<typeof gradualBrakeSample>[1];
+  etaSeconds?: number;
+  end?: number;
+  fieldUntil?: number;
+  moving?: boolean;
+  phase?: 'braking' | 'traction';
+  gap?: boolean;
+  held?: boolean;
+}>([
+  { name: 'settled pressure', wave: 'settled', expected: true },
+  { name: 'shrinking wave', expected: true },
+  { name: 'late field', fieldUntil: 421, expected: false },
+  { name: 'before ETA', etaSeconds: 50.301, expected: false },
+  { name: 'plateau', wave: 'plateau', expected: false },
+  { name: 'reversed tail', end: -0.05, expected: false },
+  { name: 'acceleration departure', moving: false, expected: true },
+  { name: 'traction', phase: 'traction', expected: false },
+  {
+    name: 'traction after acceleration departure',
+    phase: 'traction',
+    moving: false,
+    expected: false,
+  },
+  { name: 'gap at model boundary', gap: true, expected: false },
+  { name: 'force before a held stop', held: true, expected: false },
+])(
+  'gradual release with $name',
+  ({
+    expected,
+    wave = 'shrinking',
+    etaSeconds = 50.3,
+    end = 0.05,
+    fieldUntil = 417,
+    moving = true,
+    phase,
+    gap,
+    held,
+  }) => {
     const run = replay();
     const trial = run.trial();
     const pressure = new BarometerWindow();
-    trial.startFromMovingFix(0);
+    if (moving) trial.startFromMovingFix(0);
     trial.guidanceLeg = { ...leg, etaSeconds, getDepartureSensorMs: () => 0 };
     const stops: number[] = [];
     for (let i = 0; i <= 550; i++) {
-      const row = gradualBrakeSample(i, wave, [0.4, 0.23, end], fieldUntil);
+      const row = gradualBrakeSample(i, wave, {
+        forces: [0.4, 0.23, end],
+        fieldUntil,
+        phase,
+      });
       trial.addField(i * 100, row.field);
       if (row.pressure) pressure.add(row.pressure.timeMs, row.pressure.hpa);
+      if (gap && (i === 308 || i === 309)) continue;
+      if (held && i === 40) trial.syncStopped(i * 100);
+      if (held && i >= 100 && i < 113 && row.motion.acceleration) {
+        row.motion.acceleration.x = -0.6;
+        row.motion.accelerationIncludingGravity.x = -0.6;
+      }
       const motion = readMotionSample(row.motion);
       if (!motion) throw new Error('Incomplete synthetic motion');
       const obs = trial.step(motion, true, undefined, pressure, row.motion);
-      if (obs?.pressureReleaseConfirmed) {
+      if (obs?.assistedPhase === 'stop' && (!held || i > 130)) {
+        expect(obs.pressureReleaseConfirmed).toBe(true);
         expect(obs.stopProbability).toBeLessThan(0.5);
         expect(obs.guardedRestart).toBe('running');
-        expect(obs.assistedPhase).toBe('stop');
         stops.push(obs.timeMs);
       }
     }
     run.verify();
     expect(stops).toEqual(expected ? [55000] : []);
+  }
+);
+
+test.each(['complete', 'earlier_force', 'short_range', 'legacy'])(
+  'checkpoints preserve the earlier force and fail closed on missing data (%s)',
+  (omitted) => {
+    let trial = new ImuStopTrial();
+    trial.startFromMovingFix(0);
+    const pressure = new BarometerWindow();
+    const guidance = {
+      ...leg,
+      etaSeconds: 50.3,
+      getDepartureSensorMs: () => 0,
+    };
+    trial.guidanceLeg = guidance;
+    const stops: number[] = [];
+    for (let i = 0; i <= 550; i++) {
+      const row = gradualBrakeSample(i, 'shrinking');
+      if (row.pressure) pressure.add(row.pressure.timeMs, row.pressure.hpa);
+      trial.addField(i * 100, row.field);
+      const motion = readMotionSample(row.motion);
+      if (!motion) throw new Error('Incomplete synthetic motion');
+      if (
+        trial.step(motion, true, undefined, pressure)?.pressureReleaseConfirmed
+      )
+        stops.push(i * 100);
+      // Halfway through the first four-second mean, then one vote before release.
+      if (i !== 260 && i !== 545) continue;
+      const state = JSON.parse(
+        JSON.stringify(
+          { trial: ImuStopTrial.checkpoint(trial) },
+          (key, value) =>
+            i === 545 &&
+            (key === omitted ||
+              (omitted === 'legacy' &&
+                (key === 'earlier_force' || key === 'short_range')))
+              ? undefined
+              : value
+        )
+      );
+      const roundTrip = spawnSync(binary, [], {
+        input: [
+          JSON.stringify({ kind: 'restoreImu', state }),
+          JSON.stringify({ kind: 'live', input: { op: 'checkpoint' } }),
+        ].join('\n'),
+        encoding: 'utf8',
+      });
+      if (roundTrip.status !== 0) throw new Error(roundTrip.stderr);
+      const saved = JSON.parse(roundTrip.stdout.split('\n')[1]).trial;
+      expect(saved.earlier_force).toEqual(state.trial.earlier_force ?? null);
+      const restored = ImuStopTrial.checkpoint(
+        ImuStopTrial.restore(state.trial)
+      );
+      expect(saved.tunnel.handling).toEqual(restored.tunnel.handling);
+      trial = ImuStopTrial.restore(saved);
+      trial.guidanceLeg = guidance;
+    }
+    expect(stops).toEqual(omitted === 'complete' ? [55000] : []);
   }
 );
 
