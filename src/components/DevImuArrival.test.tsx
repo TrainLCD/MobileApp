@@ -23,6 +23,7 @@ import * as trackDistances from '~/lib/trackDistances';
 import * as appStore from '~/store';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import {
+  gpsRecoveryStationAtom,
   holdingImuArrivalAtom,
   holdingImuProgressAtom,
 } from '~/store/atoms/imuArrival';
@@ -1855,6 +1856,148 @@ describe('Canary ETA for a single rail leg', () => {
         expect(store.get(stationAtom)).toBe(weak ? a : d);
       }
     );
+
+    it.each([
+      'dwell',
+      'run',
+      'between stations',
+      'passing the target',
+      'next stop',
+      'stale',
+      'future',
+    ])(
+      'keeps the motion history when GPS cannot locate a station (%s)',
+      (sample) => {
+        const { store, stepBy, a, b, c, d, fix } = begin();
+        stepBy(100, 'running', 'stop');
+        if (sample === 'dwell') fix(1200, b);
+        if (sample === 'stale') fix(20, b, 0, -10_001);
+        if (sample === 'future') fix(20, b, 0, 1);
+        stepBy(30, 'running', 'running');
+        if (sample === 'run') fix(1200, b);
+        if (sample === 'passing the target')
+          fix(10, { ...b, latitude: 35.011 }, 11);
+        if (sample === 'between stations') fix(15, { ...b, latitude: 35.015 });
+        stepBy(100);
+        if (sample === 'next stop') fix(1200, b);
+        expect(store.get(stationAtom)).toBe(a);
+        stepBy(0, 'stop', 'stop');
+        expect(store.get(stationForHeaderAtom)).toBe(c);
+        expect(store.get(currentStationVisitAtom)).toMatchObject({
+          station: c,
+          source: 'imu',
+        });
+        stepBy(30, 'running');
+        expect(store.get(imuEtaTargetAtom)).toBe(d);
+      }
+    );
+
+    it.each([20, 300])(
+      'does not revive motion history after GPS identified B (accuracy %s m)',
+      (accuracy) => {
+        const { store, stepBy, a, b, fix } = begin();
+        stepBy(100, 'running', 'stop');
+        stepBy(30, 'running', 'running');
+        fix(accuracy, b);
+        stepBy(1);
+        fix(1200, b);
+        stepBy(99, 'stop', 'stop');
+        expect(store.get(stationAtom)).toBe(a);
+        expect(store.get(ambiguousImuStopAtom)).toBe(true);
+      }
+    );
+
+    it.each([10_000, 10_001])(
+      'checks a station fix present at the first stop (age %s ms)',
+      (age) => {
+        const { store, stepBy, a, b, c, fix } = begin();
+        stepBy(100 - age / 1000);
+        fix(15, b);
+        stepBy(age / 1000, 'running', 'stop');
+        stepBy(30, 'running', 'running');
+        fix(1200, b);
+        stepBy(100, 'stop', 'stop');
+        expect(store.get(stationAtom)).toBe(age === 10_000 ? a : c);
+      }
+    );
+
+    it('retires the motion run when the timetable resolves a two-stop fix', () => {
+      const { store, stepBy, a, b, c, fix } = begin();
+      stepBy(100, 'running', 'stop');
+      stepBy(30, 'running', 'running');
+      stepBy(100);
+      fix(1200, { ...c, latitude: 35.019 });
+      expect(store.get(gpsRecoveryStationAtom)).toBe(c);
+      stepBy(1);
+      fix(1200, b);
+      stepBy(0, 'stop', 'stop');
+      expect(store.get(stationAtom)).toBe(a);
+    });
+
+    it('keeps both the noise guard and the frozen run during a broad fix', () => {
+      const { store, stepBy, c, d, e, fix } = begin();
+      stepBy(100, 'running', 'stop');
+      stepBy(30, 'running', 'running');
+      stepBy(100, 'stop', 'stop');
+      expect(store.get(stationAtom)).toBe(c);
+      stepBy(30, 'running', 'running');
+      stepBy(100, 'running', 'stop');
+      stepBy(30, 'running', 'running');
+      const noisy = { magneticSd: 8 };
+      stepBy(110, 'stop', 'stop', noisy);
+      fix(1200, d);
+      stepBy(7, 'stop', 'stop', noisy);
+      expect(store.get(stationAtom)).toBe(c);
+      stepBy(1, 'stop', 'stop', noisy);
+      expect(store.get(stationAtom)).toBe(e);
+    });
+
+    it('keeps a confirmed held stop if its fixes cannot resolve the pair', () => {
+      const { store, stepBy, b, d, fix } = begin(false, (_, rows) => {
+        rows[3].cumulativeMinutes = 400 / 60;
+        rows[3].departureCumulativeMinutes = 430 / 60;
+      });
+      stepBy(230, 'stop', 'stop');
+      expect(store.get(ambiguousImuStopAtom)).toBe(true);
+      stepBy(1);
+      fix(1200, b);
+      stepBy(30, 'running', 'running', { accelerationStartMs: 261000 });
+      fix(1200, b);
+      stepBy(139, 'stop', 'stop');
+      expect(store.get(stationAtom)).toBe(d);
+    });
+
+    it.each(['updated', 'expired', 'identified', 'between stations'])(
+      'honors a conflicting fix at the stop without extending travel (%s)',
+      (mode) => {
+        const { store, stepBy, a, b, c, fix } = begin();
+        stepBy(100, 'running', 'stop');
+        stepBy(30, 'running', 'running');
+        stepBy(110);
+        if (mode === 'between stations') fix(10, { ...b, latitude: 35.015 });
+        else fix(1200, b, 8);
+        stepBy(0, 'stop', 'stop');
+        expect(store.get(stationAtom)).toBe(a);
+        stepBy(11);
+        if (mode === 'updated') fix(1200, b, 0);
+        if (mode === 'identified') fix(10, c, 0);
+        stepBy(0, 'stop', 'stop');
+        expect(store.get(stationAtom)).toBe(
+          mode === 'updated' || mode === 'between stations' ? c : a
+        );
+      }
+    );
+
+    it('keeps the motion history when a precise fix covers two stops', () => {
+      const { store, stepBy, b, c, fix } = begin(false, (stations) => {
+        stations[2].latitude = 35.011;
+      });
+      stepBy(100, 'running', 'stop');
+      stepBy(30, 'running', 'running');
+      fix(150, b);
+      stepBy(100, 'stop', 'stop');
+      expect(store.get(stationAtom)).toBe(c);
+    });
 
     it.each(['expired', 'discarded', 'during dwell', 'after restart'])(
       'checks for accepted positions during the motion history (%s)',

@@ -8,6 +8,7 @@ import {
   ARRIVED_MIN_THRESHOLD,
   BAD_ACCURACY_THRESHOLD,
 } from '~/constants/threshold';
+import { gpsGeometry } from '~/lib/gpsRust';
 import {
   hasReachedImuArrivalTime,
   MAX_GAP_SECONDS,
@@ -23,7 +24,10 @@ import type {
   ImuEtaDeparture,
   ImuLegContext,
 } from '~/store/atoms/station';
-import { getAccuracyBonus } from './accuracyBonus';
+import {
+  getAccuracyBonus,
+  getEffectiveArrivalThreshold,
+} from './accuracyBonus';
 import { getIsHoliday } from './isHoliday';
 import {
   freshRailSpeed,
@@ -52,6 +56,55 @@ export const fixCoversStation = (fix: LocationObject, station: Station) => {
   );
 };
 
+// GPS can resume tracking between stations without identifying a visit.
+// Require the centre in the arrival radius and rule out other stops in
+// the error circle, including on short legs with sub-200 m accuracy.
+export const fixIdentifiesStation = (
+  fix: LocationObject,
+  { origin, target, stations, etaRoute }: ImuLegContext
+) => {
+  const accuracy = fix.coords?.accuracy;
+  if (
+    !etaRoute ||
+    !Number.isFinite(fix.coords?.latitude) ||
+    !Number.isFinite(fix.coords?.longitude) ||
+    accuracy == null ||
+    !Number.isFinite(accuracy) ||
+    accuracy <= 0
+  )
+    return false;
+  let nearest: Station | undefined;
+  let minimum = Number.POSITIVE_INFINITY;
+  let covered: Station | undefined;
+  for (const station of stations) {
+    if (!hasCoordinates(station)) return false;
+    const distance = getDistance(fix.coords, station);
+    if (!Number.isFinite(distance)) return false;
+    if (distance <= accuracy) {
+      if (covered && !sameStop(station, covered)) return false;
+      covered = station;
+    }
+    if (distance < minimum) {
+      minimum = distance;
+      nearest = station;
+    } else if (distance === minimum && nearest && !sameStop(station, nearest)) {
+      nearest = undefined;
+    }
+  }
+  if (!nearest) return false;
+  const { arrivedThreshold } = gpsGeometry.threshold(origin, target);
+  if (arrivedThreshold == null) return false;
+  const radius = getEffectiveArrivalThreshold(
+    arrivedThreshold,
+    accuracy,
+    sameStop(nearest, target) ? fix.coords.speed : null
+  );
+  return (
+    minimum < radius &&
+    etaRoute.service.observedOriginIndex(nearest, fix.timestamp) != null
+  );
+};
+
 export const fixConfirmsEarlyStop = (
   fix: LocationObject | null,
   ctx: ImuLegContext,
@@ -62,6 +115,7 @@ export const fixConfirmsEarlyStop = (
 
 type HeldStopRun = {
   kind: 'held-stop';
+  motionRun?: MotionRun & { elapsed: number };
   departure: Departure;
   stopFix?: LocationObject;
   restartFix?: LocationObject;
@@ -128,6 +182,7 @@ export class ImuStopRecovery {
     pressureOnly: boolean;
     motionCandidate?: Departure;
     motionRun?: MotionRun;
+    motionAttempt?: { timestamp: number; moving: boolean };
     motionConfirmed: boolean;
     attempt?: {
       fixTimestamp?: number;
@@ -139,6 +194,7 @@ export class ImuStopRecovery {
   private motionRun?: MotionRun;
   private noisyStopSince?: number;
   private latestSampleAt = Number.NEGATIVE_INFINITY;
+  private lastStationFixMs = Number.NEGATIVE_INFINITY;
   private lastFixMs = Number.NEGATIVE_INFINITY;
   private motionStopped = false;
   private pressureGuard?: 'armed' | 'waiting';
@@ -281,7 +337,7 @@ export class ImuStopRecovery {
       this.latestSampleAt = Number.NEGATIVE_INFINITY;
       if (phase !== 'stop') return;
       // Freeze eligibility at the live edge, even if motion arrived first.
-      // forArrival consumes this candidate only after confirmation.
+      // Only a confirmed stop can use this run in forArrival.
       this.stop.motionCandidate = undefined;
       this.stop.motionConfirmed =
         this.motionStopped && observation?.tunnelStop !== 'pressureOnly';
@@ -292,7 +348,7 @@ export class ImuStopRecovery {
         first &&
         observation &&
         prior.departure.etaDeparture === first &&
-        this.lastFixMs < prior.stopObservedAt - LOCATION_TIME_INTERVAL &&
+        this.lastStationFixMs < prior.stopObservedAt - LOCATION_TIME_INTERVAL &&
         (prior.departure.ambiguousStopAt == null ||
           this.stop.motionConfirmed) &&
         (this.motionStopped ||
@@ -338,6 +394,18 @@ export class ImuStopRecovery {
       this.run = undefined;
   }
 
+  // A fix can arrive just before the first stop or during a held dwell,
+  // before restart creates the run. A later broad fix must not revive it.
+  observeStationFix(timestamp: number) {
+    this.lastStationFixMs = Math.max(this.lastStationFixMs, timestamp);
+    this.afterMotionRecovery = false;
+    this.motionRun = undefined;
+    if (this.stop) {
+      this.stop.motionCandidate = undefined;
+      this.stop.motionRun = undefined;
+    }
+  }
+
   observeFix(
     fix: LocationObject | null,
     lookbackMs?: number,
@@ -354,12 +422,6 @@ export class ImuStopRecovery {
     const now = Date.now();
     const age = now - fix.timestamp;
     if (!(age >= 0 && age <= LOCATION_TIME_INTERVAL)) return;
-    this.afterMotionRecovery = false;
-    this.motionRun = undefined;
-    if (this.stop) {
-      this.stop.motionCandidate = undefined;
-      this.stop.motionRun = undefined;
-    }
     if (!this.stop && !this.run) return;
     if (this.stop) {
       const { fixes, observedAt, attempt, sensorMs } = this.stop;
@@ -508,14 +570,49 @@ export class ImuStopRecovery {
     fix: LocationObject | null,
     comparison?: Departure
   ) {
+    const restart = this.forRestartArrival(elapsed, fix, comparison);
+    const stop = this.stop;
+    if (comparison || !stop?.motionRun) return restart;
+    const { motionRun, motionAttempt } = stop;
+    const now = Date.now();
+    const fresh =
+      fix &&
+      now >= fix.timestamp &&
+      now - fix.timestamp <= LOCATION_TIME_INTERVAL;
+    // While the centre is between stations GPS can temporarily block the
+    // arrival. Retry once on expiry. Speed evidence needs a newer fix.
+    if (
+      motionAttempt &&
+      !(fresh && fix.timestamp > motionAttempt.timestamp) &&
+      (motionAttempt.moving ||
+        now - motionAttempt.timestamp <= LOCATION_TIME_INTERVAL)
+    )
+      return restart;
+    if (fresh) {
+      stop.motionAttempt = {
+        timestamp: fix.timestamp,
+        moving: (freshRailSpeed(fix, now) ?? 0) > MAX_STOP_SPEED_MPS,
+      };
+    } else {
+      stop.motionRun = undefined;
+    }
+    // GPS can identify a pair even if neither fix alone located a stop.
+    // Only fall back to motion when that independent check fails.
+    if (restart?.run?.kind === 'held-stop')
+      return {
+        run: { ...restart.run, motionRun: { ...motionRun, elapsed } },
+        elapsed: restart.elapsed,
+      };
+    return { run: motionRun, elapsed };
+  }
+
+  private forRestartArrival(
+    elapsed: number,
+    fix: LocationObject | null,
+    comparison?: Departure
+  ) {
     const { stop, run } = this;
     if (!stop) return;
-    if (!comparison && stop.motionRun) {
-      const motionRun = stop.motionRun;
-      stop.motionRun = undefined;
-      if (!run || (run.kind === 'held-stop' && !run.stopFix))
-        return { run: motionRun, elapsed };
-    }
     if (!run && !comparison) return;
     if (run?.kind === 'pressure-restart') {
       // Use only the time at this stop edge. No retry during the dwell.
@@ -610,7 +707,7 @@ const uniqueNearestPlatform = (fix: LocationObject, stations: Station[]) => {
 // both arrival clocks and the two independent intervals agree. Never
 // extrapolate another station from elapsed time alone.
 const recoverMotionRun = (
-  { departure, stopSeconds, restartSeconds, stopObservedAt }: MotionRun,
+  { departure, stopSeconds, restartSeconds }: MotionRun,
   fix: LocationObject | null,
   elapsed: number,
   now: number
@@ -622,8 +719,7 @@ const recoverMotionRun = (
     !etaDeparture ||
     eta == null ||
     !Number.isFinite(eta) ||
-    eta <= 0 ||
-    (fix && !(fix.timestamp < stopObservedAt - LOCATION_TIME_INTERVAL))
+    eta <= 0
   )
     return;
   const holiday = getIsHoliday(new Date(now));
@@ -704,7 +800,15 @@ const recoverMotionRun = (
       hasReachedImuArrivalTime(eta, stopSeconds) &&
       hasReachedImuArrivalTime(run / 1000, duration / 1000)
     ) {
+      // Even an ambiguous position can exclude this particular stop.
+      if (
+        fix &&
+        now - fix.timestamp <= LOCATION_TIME_INTERVAL &&
+        (fix.timestamp > now || !fixCoversStation(fix, target))
+      )
+        return;
       return {
+        byMotion: true,
         target,
         etaRoute: { ...etaRoute, targetIndex: nextIndex },
         etaSeconds: finish / 1000,
@@ -729,7 +833,19 @@ export const recoverStopPair = (
 ) => {
   if (run.kind === 'motion-run')
     return recoverMotionRun(run, fix, elapsed, now);
-  if (run.kind !== 'held-stop' || !fix) return;
+  if (run.kind !== 'held-stop') return;
+  const located = fix && recoverLocatedPair(run, fix, elapsed, now);
+  if (located) return located;
+  if (run.motionRun)
+    return recoverMotionRun(run.motionRun, fix, run.motionRun.elapsed, now);
+};
+
+const recoverLocatedPair = (
+  run: HeldStopRun,
+  fix: LocationObject,
+  elapsed: number,
+  now: number
+) => {
   const {
     departure,
     stopFix,
@@ -883,6 +999,7 @@ export const recoverStopPair = (
     Math.abs(stopSeconds - stop) < margin &&
     Math.abs(elapsed - arrival) < margin;
   const recovered = {
+    byMotion: false,
     target,
     etaRoute: { ...etaRoute, targetIndex: nextIndex },
     etaSeconds: arrival,

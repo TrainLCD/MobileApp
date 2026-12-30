@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { AppState, Platform } from 'react-native';
 import { type Station, TransportType } from '~/@types/graphql';
 import { LOCATION_TIME_INTERVAL } from '~/constants/location';
+import { BAD_ACCURACY_THRESHOLD } from '~/constants/threshold';
 import { useEstimateArrivalTimesRoute } from '~/hooks/useEstimateArrivalTimesRoute';
 import { useIsAppActive } from '~/hooks/useIsAppActive';
 import { useNextStation } from '~/hooks/useNextStation';
@@ -55,6 +56,8 @@ import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import {
   applyImuArrivalWithReasonAtom,
   fixConfirmsEarlyStop,
+  gpsRecoveryStationAtom,
+  holdingImuProgressAtom,
 } from '~/store/atoms/imuArrival';
 import {
   backgroundTrialHandoffAtom,
@@ -104,6 +107,7 @@ import {
 } from '~/utils/imuDecisionTelemetry';
 import {
   type ComparisonStop,
+  fixIdentifiesStation,
   ImuStopRecovery,
   matchesRecoveryRun,
 } from '~/utils/imuStopRecovery';
@@ -760,7 +764,7 @@ export const DevImuArrival = () => {
           !!decision.recovered,
           comparison != null,
           decision.recovered
-            ? run?.kind === 'motion-run'
+            ? decision.recovered.byMotion
             : ride.recovery.afterMotionRecovery
         );
         if (comparison) {
@@ -1008,7 +1012,6 @@ export const DevImuArrival = () => {
         // because a stale accuracy circle covered the target at the stop.
         ride.awaitingStopConfirmation =
           ride.pendingStopArrival &&
-          (!fix || Date.now() - fix.timestamp > LOCATION_TIME_INTERVAL) &&
           ride.recovery.waitForStopConfirmation(observation, timeMs);
         if (ride.awaitingStopConfirmation) return;
         const earlyFix =
@@ -1052,6 +1055,26 @@ export const DevImuArrival = () => {
       const timestamp = store.get(locationSampleTimeAtom);
       if (timestamp != null) ride.recovery.observeSampleTime(timestamp);
     });
+    const observeStationFix = () => {
+      const fix = store.get(locationAtom);
+      if (!fix?.coords || !context.etaRoute) return;
+      const age = Date.now() - fix.timestamp;
+      if (!(age >= 0 && age <= LOCATION_TIME_INTERVAL)) return;
+      // A precise fix can identify the platform even in the millisecond
+      // of departure. Coarse fixes also need the GPS progress checks.
+      const accuracy = fix.coords.accuracy;
+      if (accuracy != null && accuracy >= BAD_ACCURACY_THRESHOLD) {
+        if (store.get(holdingImuProgressAtom)) return;
+        if (store.get(gpsRecoveryStationAtom)) {
+          ride.recovery.observeStationFix(fix.timestamp);
+          return;
+        }
+      }
+      if (fixIdentifiesStation(fix, context))
+        ride.recovery.observeStationFix(fix.timestamp);
+    };
+    // Include a current fix already present when the sensor owner subscribes.
+    observeStationFix();
     // The recorder publishes phase changes, not every running sample. Capture
     // the first fresh measurement here for both sensor owners.
     const observeRecoveryFix = () => {
@@ -1060,6 +1083,7 @@ export const DevImuArrival = () => {
         ? store.get(recordedRidePhaseAtom)?.trial
         : ride.trial;
       const motionMs = trial?.lastMotionTimeMs;
+      observeStationFix();
       const held = ride.recovery.observeFix(
         store.get(locationAtom),
         trial?.restartLookbackMs,
