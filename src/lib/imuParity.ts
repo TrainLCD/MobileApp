@@ -22,7 +22,12 @@ type Pressure =
       delivered: number | null;
     };
 
+export type ImuState =
+  | { trial: ReturnType<typeof ImuStopTrial.checkpoint> }
+  | { estimator: ReturnType<typeof ImuShadowEstimator.checkpoint> };
+
 export type ImuEvent =
+  | { kind: 'restoreImu'; state: ImuState }
   | { kind: 'resetTrial' }
   | { kind: 'incompleteMotion'; timeMs: number | null }
   | { kind: 'moving' | 'stopped'; timeMs: number }
@@ -124,6 +129,12 @@ export function imuDifference(
   return null;
 }
 
+// Rust accepts an absent attitude, but requires all three angles when present.
+export function rotationInput(r: MotionSample['rotation']) {
+  if (r && ![r.alpha, r.beta, r.gamma].every(Number.isFinite)) return undefined;
+  return r;
+}
+
 // JSON represents non-finite values as null. Preserve invalid-motion semantics
 // without sending null coordinates to a typed native vector.
 export function motionInput(sample: MotionSample): MotionSample {
@@ -137,10 +148,8 @@ export function motionInput(sample: MotionSample): MotionSample {
       rotationDegPerSecond: null,
     };
   }
-  const r = sample.rotation;
-  if (r && ![r.alpha, r.beta, r.gamma].every(Number.isFinite))
-    return { ...sample, rotation: undefined };
-  return sample;
+  const rotation = rotationInput(sample.rotation);
+  return rotation === sample.rotation ? sample : { ...sample, rotation };
 }
 
 export const segment = ({ distanceM, etaSeconds }: Segment) => ({
@@ -169,9 +178,11 @@ export type RideTrial = Omit<ImuStopTrial, 'step'> & {
 export function compareEstimator(
   estimator: ImuShadowEstimator,
   compare: CompareImu,
-  receivedAtMs?: number
+  receivedAtMs?: number,
+  state?: ImuState
 ): RideEstimator {
   compare({ kind: 'leg', leg: segment(estimator.leg), receivedAtMs }, null);
+  if (state) compare({ kind: 'restoreImu', state }, null);
   const check = (event: ImuEvent, value: Estimate) => {
     compare(event, value);
     return value;
@@ -237,10 +248,13 @@ export function guidance(leg?: StopTrialLeg) {
 
 export function compareTrial(
   trial: ImuStopTrial,
-  compare: CompareImu
+  compare: CompareImu,
+  state?: ImuState
 ): RideTrial {
-  const pressure = pressureReader();
+  // A restored detector already knows the OS pressure series.
+  const pressure = pressureReader(!!state);
   compare({ kind: 'resetTrial' }, null);
+  if (state) compare({ kind: 'restoreImu', state }, null);
   return {
     get guidanceLeg() {
       return trial.guidanceLeg;

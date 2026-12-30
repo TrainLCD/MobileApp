@@ -337,6 +337,66 @@ export const hasReachedImuArrivalTime = (
  * A confirmed physical stop is required to construct a new estimator.
  */
 export class ImuShadowEstimator {
+  // Only detector state crosses the bridge. Keep the caller's station IDs,
+  // aliases and route metadata on the original leg.
+  static checkpoint(s: ImuShadowEstimator) {
+    const { distanceM, etaSeconds } = s.leg;
+    return {
+      leg: { distanceM, etaSeconds },
+      last: s.lastMs,
+      received: s.lastReceivedMs,
+      pending_gap: s.pendingReceiptGapMs,
+      start: s.startMs,
+      phase: s.phase,
+      reason: s.reason,
+      axis: s.axis,
+      calibration: s.calibration,
+      calibration_seconds: s.calibrationSeconds,
+      filtered: s.filteredAccel,
+      x: s.x,
+      v: s.v,
+      imu_x: s.imuX,
+      imu_v: s.imuV,
+      p00: s.p00,
+      p01: s.p01,
+      p11: s.p11,
+      handling_ms: s.handlingMs,
+      turn: s.handlingRotationDeg,
+      stopped_seconds: s.stoppedSeconds,
+      braking: s.sawBraking,
+      moving: s.sawMovement,
+      last_eta: s.lastEtaSeconds,
+    };
+  }
+  static restore(
+    s: ImuShadowEstimator,
+    c: ReturnType<typeof ImuShadowEstimator.checkpoint>
+  ) {
+    s.lastMs = c.last;
+    s.lastReceivedMs = c.received;
+    s.pendingReceiptGapMs = c.pending_gap;
+    s.startMs = c.start;
+    s.phase = c.phase;
+    s.reason = c.reason;
+    s.axis = c.axis;
+    s.calibration = c.calibration;
+    s.calibrationSeconds = c.calibration_seconds;
+    s.filteredAccel = c.filtered;
+    s.x = c.x;
+    s.v = c.v;
+    s.imuX = c.imu_x;
+    s.imuV = c.imu_v;
+    s.p00 = c.p00;
+    s.p01 = c.p01;
+    s.p11 = c.p11;
+    s.handlingMs = c.handling_ms;
+    s.handlingRotationDeg = c.turn;
+    s.stoppedSeconds = c.stopped_seconds;
+    s.sawBraking = c.braking;
+    s.sawMovement = c.moving;
+    s.lastEtaSeconds = c.last_eta;
+  }
+
   private lastMs: number | null = null;
   private lastReceivedMs: number | null;
   private pendingReceiptGapMs: number | null = null;

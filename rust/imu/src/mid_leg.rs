@@ -22,7 +22,7 @@ pub(super) struct Evidence {
     pub corroborated: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub(super) struct MidLeg {
     start: Option<f64>,
     partial_at: Option<f64>,

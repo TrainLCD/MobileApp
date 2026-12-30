@@ -213,6 +213,7 @@ export function startNativeRide(
     const configure = () =>
       command({
         op: 'configure',
+        checkpoint: true,
         leg: guidance(options.leg),
         magnetic: options.magnetic,
         previousMs: options.previousMs,
@@ -228,6 +229,7 @@ export function startNativeRide(
     const configureDistance = (target: NativeSession) =>
       liveCommand(target, {
         op: 'configure',
+        checkpoint: true,
         magnetic: false,
         previousMs: distanceCutoff ?? options.previousMs,
         keepGap: false,

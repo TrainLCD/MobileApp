@@ -128,17 +128,21 @@ pub(super) struct Observation {
     recovery_stop_candidate: bool,
 }
 
+#[derive(Serialize, Deserialize)]
 struct PlatformRest {
     departure: f64,
     since: f64,
     pressure_since: f64,
     last: f64,
 }
+#[derive(Serialize, Deserialize)]
 struct HandlingScore {
     time: f64,
     pressure_time: f64,
     range: f64,
-    short_range: f64,
+    // Older engine checkpoints only carry the settled flag.
+    short_range_settled: bool,
+    short_range: Option<f64>,
     eta_seconds: f64,
     rotating: bool,
     quiet: bool,
@@ -147,6 +151,7 @@ struct HandlingScore {
     rest: f64,
 }
 
+#[derive(Serialize, Deserialize)]
 struct HandlingStop {
     departure: f64,
     field_time: f64,
@@ -157,11 +162,14 @@ impl HandlingStop {
     // If a wave still occupies the 15 s window, each new reading must
     // remove more of that range than the entire recent variation.
     fn receding_wave(&self) -> bool {
-        self.scores[0].short_range <= SETTLED_RANGE
-            && self.scores.iter().all(|v| v.short_range < DEPARTURE_WAVE)
-            && self.scores.windows(2).all(|w| {
-                w[0].pressure_time == w[1].pressure_time
-                    || w[1].range + w[1].short_range < w[0].range
+        self.scores[0].short_range_settled
+            && self.scores.iter().enumerate().all(|(i, v)| {
+                v.short_range.is_some_and(|r| {
+                    r < DEPARTURE_WAVE
+                        && (i == 0
+                            || v.pressure_time == self.scores[i - 1].pressure_time
+                            || v.range + r < self.scores[i - 1].range)
+                })
             })
     }
 
@@ -191,7 +199,7 @@ impl HandlingStop {
                 .all(|v| v.rotating && v.horizontal < SUSTAINED)
         {
             let after_eta = (scores[0].pressure_time - self.departure) / 1000. >= last.eta_seconds;
-            let short_settled = scores.iter().all(|v| v.short_range <= SETTLED_RANGE);
+            let short_settled = scores.iter().all(|v| v.short_range_settled);
             if short_settled && after_eta && last.stop >= 0.5 && previous.stop >= 0.5 {
                 return true;
             }
@@ -294,7 +302,8 @@ impl Tunnel {
             pressure_time,
             range,
             eta_seconds,
-            short_range: pressure.delivered.unwrap_or(f64::INFINITY),
+            short_range_settled: pressure.delivered.is_some_and(|r| r <= SETTLED_RANGE),
+            short_range: pressure.delivered,
             rotating: context.rotating,
             quiet: field <= FIELD_CUTOFF,
             horizontal,
@@ -313,7 +322,7 @@ impl Tunnel {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 struct Tunnel {
     handling: Option<HandlingStop>,
     peak: f64,
@@ -507,6 +516,7 @@ struct TunnelContext {
     complete_motion: bool,
 }
 
+#[derive(Serialize, Deserialize)]
 struct FieldScore {
     time: f64,
     veto: Option<bool>,
@@ -515,7 +525,7 @@ struct FieldScore {
     vibrating: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 struct Field {
     samples: Vec<(f64, f64)>,
     scores: Vec<FieldScore>,
@@ -564,9 +574,10 @@ impl Field {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub(super) struct Trial {
     frames: Vec<Frame>,
+    #[serde(default, deserialize_with = "optional_mid_leg")]
     mid_leg: mid_leg::MidLeg,
     held_shake: Option<(f64, f64)>,
     field: Field,
@@ -581,6 +592,12 @@ pub(super) struct Trial {
     series: Option<u64>,
     tunnel: Tunnel,
 }
+fn optional_mid_leg<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<mid_leg::MidLeg, D::Error> {
+    Ok(Option::<mid_leg::MidLeg>::deserialize(input)?.unwrap_or_default())
+}
+
 impl Trial {
     pub fn new() -> Self {
         Self {

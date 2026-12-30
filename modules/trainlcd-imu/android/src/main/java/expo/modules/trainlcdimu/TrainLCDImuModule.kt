@@ -28,6 +28,7 @@ class TrainLCDImuModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("TrainLCDImu")
     Constant("available") { true }
+    Constant("imuCheckpoint") { true }
     Events("rideDecision")
     Function("motionClock") { motionClock() }
     OnDestroy {

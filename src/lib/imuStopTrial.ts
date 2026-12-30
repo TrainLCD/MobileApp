@@ -1,5 +1,6 @@
 import forest from '../../assets/imu/stop-forest.json';
 import type { BarometerEvidence, TrialPressure } from './barometerWindow';
+import { motionInput, rotationInput } from './imuParity';
 import {
   DEPARTURE_ACCEL,
   DEPARTURE_SECONDS,
@@ -12,6 +13,7 @@ import {
   MAX_HORIZONTAL_ACCEL,
   MAX_ROTATION_DEG_PER_SECOND,
   type MotionSample,
+  type Vector,
 } from './imuShadow';
 
 export const STOP_MODEL_ID = forest.sourceSha256;
@@ -32,6 +34,13 @@ type Frame = {
   vertical: number;
 };
 type Field = { timeMs: number; magnitude: number };
+
+// Checkpoints use the Rust detector field names and units. The JSON bridge
+// represents a never-observed timestamp (-Infinity) as null.
+const xyz = ([x, y, z]: number[]): Vector => ({ x, y, z });
+const components = ({ x, y, z }: Vector) => [x, y, z];
+const observed = (t: number) => (Number.isFinite(t) ? t : null);
+
 export type StopTrialPhase = 'waiting' | 'running' | 'stop';
 export type StopTrialLeg = Pick<Leg, 'distanceM' | 'etaSeconds'> & {
   /** Both sensor owners report the start of their observation on the device clock. */
@@ -302,6 +311,91 @@ function hasIndependentRebound(
 // it only after an opposing acceleration and a diminishing forward response.
 // Without a calibrated departure or after a gap the forest keeps its own gate.
 class BrakeReleaseEvidence {
+  static checkpoint(s: BrakeReleaseEvidence) {
+    return {
+      axis: xyz(s.axis),
+      up: xyz(s.up),
+      brake_ms: observed(s.brakeMs),
+      high: observed(s.highScoreMs),
+      pressure_eligible: s.pressureEligible,
+      veto_since: s.vetoedBrakeSince,
+      release: s.releaseMs,
+      peak: s.peak,
+      high_since: s.highScoreSinceMs,
+      agreement_at: s.agreementAtMs,
+      deferred: s.deferredStop && {
+        departure: s.deferredStop.departureMs,
+        expires: s.deferredStop.expiresAtMs,
+        last: s.deferredStop.lastDeferredMs,
+        peak: observed(s.deferredStop.peakMs),
+      },
+      scored: s.scoredBrake && {
+        start: s.scoredBrake.startMs,
+        end: s.scoredBrake.endMs,
+        last: s.scoredBrake.lastScoreMs,
+        peak: s.scoredBrake.peakProbability,
+        aligned: s.scoredBrake.axisAligned,
+        attitude: rotationInput(s.scoredBrake.attitude),
+        turn: s.scoredBrake.turnRadians,
+        rebound: s.scoredBrake.reboundMs,
+        settled: s.scoredBrake.settledSinceMs,
+        direction:
+          s.scoredBrake.brakeDirection && xyz(s.scoredBrake.brakeDirection),
+      },
+      vetoed: s.vetoedBrake && {
+        time: s.vetoedBrake.timeMs,
+        attitude: rotationInput(s.vetoedBrake.attitude),
+        handled: s.vetoedBrake.handlingObserved,
+      },
+      after_veto: s.releaseAfterVeto && {
+        since: s.releaseAfterVeto.since,
+        peak: s.releaseAfterVeto.peak,
+        settled: s.releaseAfterVeto.settledSince,
+      },
+    };
+  }
+  static restore(c: ReturnType<typeof BrakeReleaseEvidence.checkpoint>) {
+    const s = new BrakeReleaseEvidence(components(c.axis), components(c.up));
+    s.brakeMs = c.brake_ms ?? Number.NEGATIVE_INFINITY;
+    s.highScoreMs = c.high ?? Number.NEGATIVE_INFINITY;
+    s.pressureEligible = c.pressure_eligible;
+    s.vetoedBrakeSince = c.veto_since;
+    s.releaseMs = c.release;
+    s.peak = c.peak;
+    s.highScoreSinceMs = c.high_since;
+    s.agreementAtMs = c.agreement_at;
+    s.deferredStop = c.deferred && {
+      departureMs: c.deferred.departure,
+      expiresAtMs: c.deferred.expires,
+      lastDeferredMs: c.deferred.last,
+      peakMs: c.deferred.peak ?? Number.NEGATIVE_INFINITY,
+    };
+    s.scoredBrake = c.scored && {
+      startMs: c.scored.start,
+      endMs: c.scored.end,
+      lastScoreMs: c.scored.last,
+      peakProbability: c.scored.peak,
+      axisAligned: c.scored.aligned,
+      attitude: c.scored.attitude,
+      turnRadians: c.scored.turn,
+      reboundMs: c.scored.rebound,
+      settledSinceMs: c.scored.settled,
+      brakeDirection: c.scored.direction && components(c.scored.direction),
+    };
+    s.vetoedBrake = c.vetoed && {
+      timeMs: c.vetoed.time,
+      attitude: c.vetoed.attitude,
+      handlingObserved: c.vetoed.handled,
+    };
+    s.releaseAfterVeto = c.after_veto && {
+      since: c.after_veto.since,
+      peak: c.after_veto.peak,
+      settledSince: c.after_veto.settled,
+    };
+
+    return s;
+  }
+
   pressureEligible = false;
   private brakeMs = Number.NEGATIVE_INFINITY;
   private deferredStop: {
@@ -869,7 +963,9 @@ type HandlingScore = {
   timeMs: number;
   pressureMs: number;
   rangeHpa: number;
-  shortRangeHpa: number;
+  // Older engine checkpoints only carry the settled flag.
+  shortRangeSettled: boolean;
+  shortRangeHpa: number | null;
   etaSeconds: number;
   rotating: boolean;
   lowFieldVariation: boolean;
@@ -882,9 +978,10 @@ type HandlingScore = {
 // more of that range than the entire recent pressure variation.
 function hasRecedingWave(scores: HandlingScore[]) {
   return (
-    scores[0].shortRangeHpa <= TUNNEL_STOP_RANGE_HPA &&
+    scores[0].shortRangeSettled &&
     scores.every(
       (s, i) =>
+        s.shortRangeHpa != null &&
         s.shortRangeHpa < TUNNEL_DEPARTURE_WAVE_HPA &&
         (i === 0 ||
           s.pressureMs === scores[i - 1].pressureMs ||
@@ -921,9 +1018,7 @@ function corroboratesHandlingStop(
   ) {
     const afterEta =
       (scores[0].pressureMs - departureMs) / 1000 >= last.etaSeconds;
-    const shortSettled = scores.every(
-      (s) => s.shortRangeHpa <= TUNNEL_STOP_RANGE_HPA
-    );
+    const shortSettled = scores.every((s) => s.shortRangeSettled);
     if (shortSettled && afterEta && last.stop >= 0.5 && previous.stop >= 0.5)
       return true;
 
@@ -1456,6 +1551,44 @@ function resumeHighScore(
 // Only the first unlocated run may use these additional observations.
 // This is the replay reference for rust/imu/src/mid_leg.rs.
 class MidLeg {
+  static checkpoint(s: MidLeg | null) {
+    if (!s) return null;
+    return {
+      start: s.start,
+      last_score: observed(s.lastScore),
+      smooth_peak: s.smoothPeak && [s.smoothPeak.since, s.smoothPeak.last],
+      partial_at: s.partialAt,
+      history_start: s.historyStart,
+      quiet_since: s.quietSince,
+      last_rest: s.lastRest,
+      vote: s.vote,
+      prior: s.prior,
+      accelerating_peak: s.acceleratingPeak,
+      held_rebound: s.heldRebound,
+      handling: s.handling,
+    };
+  }
+  static restore(c: ReturnType<typeof MidLeg.checkpoint>) {
+    if (c?.start == null) return null;
+    const s = new MidLeg(c.start);
+    s.lastScore = c.last_score ?? Number.NEGATIVE_INFINITY;
+    s.smoothPeak = c.smooth_peak && {
+      since: c.smooth_peak[0],
+      last: c.smooth_peak[1],
+    };
+    s.partialAt = c.partial_at;
+    s.historyStart = c.history_start;
+    s.quietSince = c.quiet_since;
+    s.lastRest = c.last_rest;
+    s.vote = c.vote;
+    s.prior = c.prior;
+    s.acceleratingPeak = c.accelerating_peak;
+    s.heldRebound = c.held_rebound;
+    s.handling = c.handling;
+
+    return s;
+  }
+
   private partialAt: number | null = null;
   private historyStart: number | null = null;
   private quietSince: number | null = null;
@@ -1882,6 +2015,41 @@ function hasSustainedHorizontalAcceleration(frames: Frame[], seconds: number) {
 }
 
 class ConfirmedStop {
+  static checkpoint(s: ConfirmedStop) {
+    return {
+      detector: ImuShadowEstimator.checkpoint(s.detector),
+      calibration: s.calibrationUp && xyz(s.calibrationUp),
+      brake: s.brakeRelease && BrakeReleaseEvidence.checkpoint(s.brakeRelease),
+      score: { high: s.highScoreSince, above: s.aboveSince },
+      last_score: observed(s.lastScoreAt),
+      phase: s.phase,
+      since: s.runningSince,
+      above_ms: s.aboveThresholdMs,
+      previous_veto: s.previousVeto,
+      stopped: s.stoppedAt,
+      from_vibration: s.lastStopFromVibration,
+      quiet: s.quietSince,
+    };
+  }
+  static restore(
+    s: ConfirmedStop,
+    c: ReturnType<typeof ConfirmedStop.checkpoint>
+  ) {
+    ImuShadowEstimator.restore(s.detector, c.detector);
+    s.calibrationUp = c.calibration && components(c.calibration);
+    s.brakeRelease = c.brake && BrakeReleaseEvidence.restore(c.brake);
+    s.highScoreSince = c.score.high;
+    s.aboveSince = c.score.above;
+    s.lastScoreAt = c.last_score ?? Number.NEGATIVE_INFINITY;
+    s.phase = c.phase;
+    s.runningSince = c.since;
+    s.aboveThresholdMs = c.above_ms;
+    s.previousVeto = c.previous_veto;
+    s.stoppedAt = c.stopped;
+    s.lastStopFromVibration = c.from_vibration;
+    s.quietSince = c.quiet;
+  }
+
   phase: StopTrialPhase = 'waiting';
   private detector = departureDetector();
   private calibrationUp: number[] | null = null;
@@ -2154,6 +2322,49 @@ class ConfirmedStop {
 // The departure detector needs a sustained acceleration along one axis. When
 // that impulse is missing, sustained running vibration can arm the next stop.
 class GuidedStop extends ConfirmedStop {
+  static guidanceState(s: GuidedStop) {
+    return {
+      base: ConfirmedStop.checkpoint(s),
+      last: observed(s.lastScore),
+      e: {
+        peak: observed(s.recentPeak),
+        score: { high: s.guidanceHighScoreSince, above: s.guidanceAboveSince },
+        vibrating: s.runningVibrationSince,
+        stable_at: s.lastStableVibrationAt,
+        rest: s.restSince,
+        magnetic_run: s.magneticRunSince,
+        previous_veto: s.previousGuidanceVeto,
+      },
+      phase: s.guidancePhase,
+      previous: s.lastRawPhase,
+      vibration_start: s.vibrationRunningSince,
+      vibration_at: s.vibrationConfirmedAt,
+      observed: s.observedRun,
+    };
+  }
+  static restoreGuidance(
+    c: ReturnType<typeof GuidedStop.guidanceState>,
+    s = new GuidedStop()
+  ) {
+    ConfirmedStop.restore(s, c.base);
+    s.lastScore = c.last ?? Number.NEGATIVE_INFINITY;
+    s.recentPeak = c.e.peak ?? Number.NEGATIVE_INFINITY;
+    s.guidanceHighScoreSince = c.e.score.high;
+    s.guidanceAboveSince = c.e.score.above;
+    s.guidancePhase = c.phase;
+    s.lastRawPhase = c.previous;
+    s.vibrationRunningSince = c.vibration_start;
+    s.vibrationConfirmedAt = c.vibration_at;
+    s.observedRun = c.observed;
+    s.runningVibrationSince = c.e.vibrating;
+    s.lastStableVibrationAt = c.e.stable_at;
+    s.restSince = c.e.rest;
+    s.magneticRunSince = c.e.magnetic_run;
+    s.previousGuidanceVeto = c.e.previous_veto;
+
+    return s;
+  }
+
   guidancePhase: StopTrialPhase = 'waiting';
   private lastRawPhase: StopTrialPhase = 'waiting';
   private runningVibrationSince: number | null = null;
@@ -2419,6 +2630,137 @@ class GuidedStop extends ConfirmedStop {
 }
 
 export class ImuStopTrial {
+  static checkpoint(s: ImuStopTrial) {
+    return {
+      frames: s.frames.map((frame) => ({
+        ...frame,
+        attitude: rotationInput(frame.attitude),
+        horizontal: xyz(frame.horizontal),
+      })),
+      mid_leg: MidLeg.checkpoint(s.midLeg),
+      held_shake: s.heldShake && [s.heldShake.departureMs, s.heldShake.timeMs],
+      field: {
+        samples: s.field.map((f) => [f.timeMs, f.magnitude]),
+        scores: s.magneticScores.map((score) => ({
+          time: score.timeMs,
+          veto: score.veto,
+          active: score.active,
+          weak_stop: score.weakStop,
+          vibrating: score.vibrating,
+        })),
+      },
+      handling_start: s.handlingFieldStartMs,
+      previous: s.previous && motionInput(s.previous),
+      next_score: observed(s.nextScoreSeconds) ?? 0,
+      baseline: ConfirmedStop.checkpoint(s.baseline),
+      magnetic: ConfirmedStop.checkpoint(s.magnetic),
+      guarded: GuidedStop.guidanceState(s.guardedRestart),
+      assisted: s.assisted && GuidedStop.guidanceState(s.assisted),
+      committed:
+        s.committedGuidance && GuidedStop.guidanceState(s.committedGuidance),
+      series: s.pressureSeries ?? null,
+      tunnel: {
+        handling: s.handlingStop && {
+          departure: s.handlingStop.departureMs,
+          field_time: s.handlingStop.runningFieldMs,
+          scores: s.handlingStop.scores.map((score) => ({
+            time: score.timeMs,
+            pressure_time: score.pressureMs,
+            range: score.rangeHpa,
+            short_range_settled: score.shortRangeSettled,
+            short_range: score.shortRangeHpa,
+            eta_seconds: score.etaSeconds,
+            rotating: score.rotating,
+            quiet: score.lowFieldVariation,
+            horizontal: score.horizontalMean,
+            stop: score.stop,
+            rest: score.rest,
+          })),
+        },
+        peak: s.tunnelPeakRangeHpa,
+        stable_since: s.tunnelStableSinceMs,
+        platform: s.platformRest && {
+          departure: s.platformRest.departureMs,
+          since: s.platformRest.sinceMs,
+          pressure_since: s.platformRest.pressureSinceMs,
+          last: s.platformRest.lastScoreMs,
+        },
+        short: s.shortPressureScore && [
+          s.shortPressureScore.timeMs,
+          s.shortPressureScore.departureSensorMs,
+        ],
+        stable_stopped: s.baroStableWhileStopped,
+        variable_since: s.baroVariableSinceMs,
+      },
+    };
+  }
+  static restore(c: ReturnType<typeof ImuStopTrial.checkpoint>) {
+    const s = new ImuStopTrial();
+    s.frames = c.frames.map((frame) => ({
+      ...frame,
+      horizontal: components(frame.horizontal),
+    }));
+    s.midLeg = MidLeg.restore(c.mid_leg);
+    s.heldShake = c.held_shake && {
+      departureMs: c.held_shake[0],
+      timeMs: c.held_shake[1],
+    };
+    s.field = c.field.samples.map(([timeMs, magnitude]) => ({
+      timeMs,
+      magnitude,
+    }));
+    s.magneticScores = c.field.scores.map((score) => ({
+      timeMs: score.time,
+      veto: score.veto,
+      active: score.active,
+      weakStop: score.weak_stop,
+      vibrating: score.vibrating,
+    }));
+    s.handlingFieldStartMs = c.handling_start;
+    s.previous = c.previous;
+    s.nextScoreSeconds = c.next_score;
+    ConfirmedStop.restore(s.baseline, c.baseline);
+    ConfirmedStop.restore(s.magnetic, c.magnetic);
+    GuidedStop.restoreGuidance(c.guarded, s.guardedRestart);
+    s.assisted = c.assisted && GuidedStop.restoreGuidance(c.assisted);
+    s.committedGuidance =
+      c.committed && GuidedStop.restoreGuidance(c.committed);
+    s.pressureSeries = c.series ?? undefined;
+    const t = c.tunnel;
+    s.handlingStop = t.handling && {
+      departureMs: t.handling.departure,
+      runningFieldMs: t.handling.field_time,
+      scores: t.handling.scores.map((score) => ({
+        timeMs: score.time,
+        pressureMs: score.pressure_time,
+        rangeHpa: score.range,
+        shortRangeSettled: score.short_range_settled,
+        shortRangeHpa: score.short_range ?? null,
+        etaSeconds: score.eta_seconds,
+        rotating: score.rotating,
+        lowFieldVariation: score.quiet,
+        horizontalMean: score.horizontal,
+        stop: score.stop,
+        rest: score.rest,
+      })),
+    };
+    s.tunnelPeakRangeHpa = t.peak;
+    s.tunnelStableSinceMs = t.stable_since;
+    s.platformRest = t.platform && {
+      departureMs: t.platform.departure,
+      sinceMs: t.platform.since,
+      pressureSinceMs: t.platform.pressure_since,
+      lastScoreMs: t.platform.last,
+    };
+    s.shortPressureScore = t.short && {
+      timeMs: t.short[0],
+      departureSensorMs: t.short[1],
+    };
+    s.baroStableWhileStopped = t.stable_stopped;
+    s.baroVariableSinceMs = t.variable_since;
+    return s;
+  }
+
   guidanceLeg?: StopTrialLeg;
   private recentField(t: number) {
     const field = this.field.filter(
@@ -2617,13 +2959,15 @@ export class ImuStopTrial {
         previous.etaSeconds !== etaSeconds)
     )
       scores.length = 0;
+    const shortRangeHpa = pressureWindow?.lastDeliveredRangeHpa(t) ?? null;
     scores.push({
       timeMs: t,
       pressureMs: pressure.sampleSensorMs,
       rangeHpa: pressure.rangeHpa,
       etaSeconds,
-      shortRangeHpa:
-        pressureWindow?.lastDeliveredRangeHpa(t) ?? Number.POSITIVE_INFINITY,
+      shortRangeSettled:
+        shortRangeHpa != null && shortRangeHpa <= TUNNEL_STOP_RANGE_HPA,
+      shortRangeHpa,
       rotating,
       lowFieldVariation: magneticSd <= FIELD_CUTOFF,
       horizontalMean: Math.hypot(...meanHorizontal(recent)),
