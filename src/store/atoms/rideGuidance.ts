@@ -3,7 +3,11 @@ import { Platform } from 'react-native';
 import { STORAGE_KEYS } from '~/constants/storage';
 import { storage } from '~/lib/storage';
 
-export type RideGuidancePreference = 'default' | 'typescript' | 'rust';
+export type RideGuidancePreference =
+  | 'default'
+  | 'typescript'
+  | 'rust'
+  | 'compare';
 
 export const supportsRideGuidanceSelection = () =>
   Platform.OS === 'ios' || Platform.OS === 'android';
@@ -15,7 +19,8 @@ export const initialRideGuidancePreferenceAtom = atom(
     if (!supportsRideGuidanceSelection()) return 'default';
     try {
       const value = storage.getString(STORAGE_KEYS.RIDE_GUIDANCE_MODE);
-      if (value === 'rust' || value === 'typescript') return value;
+      if (value === 'rust' || value === 'typescript' || value === 'compare')
+        return value;
     } catch (error) {
       console.error('Failed to read ride guidance mode', error);
     }

@@ -10,6 +10,7 @@ import {
 import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import { storage } from '~/lib/storage';
 import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
+import { rideGuidancePreferenceAtom } from '~/store/atoms/rideGuidance';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
 import {
   consoleLogOptInAtom,
@@ -129,8 +130,19 @@ describe('ExperimentalSettingsScreen', () => {
         screen.getByLabelText('Rust').props.accessibilityState.checked
       ).toBe(true);
       press('rideGuidanceDefault');
+      expect(createStore().get(rideGuidancePreferenceAtom)).toBe('default');
       expect(engine.mode).toBe('compare');
       expect(createStore().get(rideGuidanceAtom).mode).toBe('compare');
+      press('rideGuidanceCompare');
+      expect(engine.mode).toBe('compare');
+      expect(
+        screen.getByLabelText('rideGuidanceCompare').props.accessibilityState
+          .checked
+      ).toBe(true);
+      expect(storage.getString(STORAGE_KEYS.RIDE_GUIDANCE_MODE)).toBe(
+        'compare'
+      );
+      expect(createStore().get(rideGuidancePreferenceAtom)).toBe('compare');
       finish();
       const switches = send.mock.calls
         .map(([, , , event]) => event)

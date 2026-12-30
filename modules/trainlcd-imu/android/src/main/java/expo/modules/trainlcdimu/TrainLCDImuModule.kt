@@ -14,6 +14,7 @@ class TrainLCDImuModule : Module() {
   private external fun cpuMs(thread: Boolean): Double
 
   private fun motionClock() = SystemClock.elapsedRealtimeNanos() / 1e6
+  private val battery = RideBattery()
   private val lock = Any()
   private var active = ""
   private var sink: ((String, String, Boolean) -> Unit)? = null
@@ -29,7 +30,13 @@ class TrainLCDImuModule : Module() {
     Constant("available") { true }
     Events("rideDecision")
     Function("motionClock") { motionClock() }
-    OnDestroy { stop() }
+    OnDestroy {
+      stop()
+      battery.stop()
+    }
+    Function("rideEnergy") { nextMode: String ->
+      battery.sample(appContext.reactContext?.applicationContext, nextMode)
+    }
     Function("stopRide") { id: String ->
       synchronized(lock) { if (active == id) stop() }
     }

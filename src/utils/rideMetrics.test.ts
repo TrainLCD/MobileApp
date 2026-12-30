@@ -25,6 +25,11 @@ import { measureRide, recordReplay } from './rideMetrics';
 import { sendRideEvent } from './rideObservation';
 import { createStation, createStationNumber } from './test/factories';
 
+const mockEnergy = jest.fn();
+jest.mock('expo', () => ({
+  ...jest.requireActual('expo'),
+  requireNativeModule: () => ({ rideEnergy: mockEnergy }),
+}));
 const mockSend = jest.fn();
 jest.mock('~/lib/rideGuidance/session', () => ({
   configuredMode: 'rust',
@@ -651,4 +656,116 @@ test('a Rust IMU bridge failure closes the old window and counts the retry only 
       imuBridgeErrors: 0,
     },
   ]);
+});
+
+const noEnergy = {
+  energyValue: null,
+  energyUnit: null,
+  energyScope: null,
+  energyMethod: null,
+};
+const battery = (remaining: number, unit = 'mWh', generation = 1) => ({
+  remaining,
+  unit,
+  generation,
+});
+
+test('samples once at each live boundary and reports device discharge separately for each mode', () => {
+  const { store, engine } = setup();
+  mockEnergy
+    .mockReturnValueOnce(battery(15_009_000_000))
+    .mockReturnValueOnce(battery(15_007_500_000))
+    .mockReturnValueOnce(battery(15_007_500_000));
+  const finish = measureRide(store);
+  engine.switchTo('compare');
+  finish();
+  expect(mockEnergy.mock.calls).toEqual([['rust'], ['compare'], ['end']]);
+  expect(sent()).toMatchObject([
+    {
+      mode: 'rust',
+      energyValue: 1.5,
+      energyUnit: 'mWh',
+      energyScope: 'device',
+      energyMethod: 'estimated',
+    },
+    { kind: 'switch' },
+    {
+      mode: 'compare',
+      energyValue: 0,
+      energyUnit: 'mWh',
+      energyScope: 'device',
+      energyMethod: 'estimated',
+    },
+  ]);
+  expect(sent()[0]).not.toHaveProperty('battery');
+});
+
+test('converts microampere hours and discards the next window on withdrawal', () => {
+  const { store, consent, engine } = setup();
+  mockEnergy
+    .mockReturnValueOnce(battery(3522050, 'mAh'))
+    .mockReturnValueOnce(battery(3520000, 'mAh'));
+  const finish = measureRide(store);
+  engine.switchTo('typescript');
+  consent(false);
+  finish();
+  expect(mockEnergy.mock.calls).toEqual([['rust'], ['typescript'], ['cancel']]);
+  expect(sent()).toHaveLength(2);
+  expect(sent()[0]).toMatchObject({
+    energyValue: 2.05,
+    energyUnit: 'mAh',
+    energyScope: 'device',
+  });
+});
+
+test.each([
+  null,
+  battery(8, 'mWh', 2),
+  battery(8, 'mAh'),
+  battery(11),
+  battery(-1),
+  battery(0),
+  battery(Number.NaN),
+  battery(Number.POSITIVE_INFINITY),
+])(
+  'omits all device fields on missing, interrupted or invalid readings %p',
+  (end) => {
+    const { store } = setup();
+    mockEnergy.mockReturnValueOnce(battery(10)).mockReturnValueOnce(end);
+    measureRide(store)();
+    expect(sent()[0]).toMatchObject(noEnergy);
+  }
+);
+
+test('keeps app counters independent of native failure and never substitutes device estimates', () => {
+  const { store, engine, tools } = setup();
+  const reading = (value: number) => ({
+    value,
+    unit: 'mAh',
+    scope: 'app',
+    method: 'measured',
+  });
+  tools.setEnergyMeter(
+    jest
+      .fn()
+      .mockReturnValueOnce(reading(1))
+      .mockReturnValueOnce(reading(3))
+      .mockReturnValueOnce(null)
+  );
+  mockEnergy
+    .mockImplementationOnce(() => {
+      throw new Error('unavailable');
+    })
+    .mockReturnValueOnce(battery(9))
+    .mockReturnValueOnce(battery(7));
+  const finish = measureRide(store);
+  engine.switchTo('typescript');
+  finish();
+  expect(sent()[0]).toMatchObject({
+    energyValue: 2,
+    energyUnit: 'mAh',
+    energyScope: 'app',
+    energyMethod: 'measured',
+  });
+  expect(sent()[2]).toMatchObject(noEnergy);
 });

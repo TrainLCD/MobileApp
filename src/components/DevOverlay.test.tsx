@@ -291,6 +291,7 @@ describe('DevOverlay', () => {
     it.each([
       ['rust', 'rust', 'Rust'],
       ['default', 'compare', 'Compare'],
+      ['compare', 'compare', 'Compare'],
     ] as const)(
       '乗車判定の切り戻しと再選択を診断欄に反映する（%s）',
       (preference, mode, label) => {

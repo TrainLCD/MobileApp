@@ -10,7 +10,9 @@ import {
 } from 'react-native';
 import { isClip } from 'react-native-app-clip';
 import Button from '~/components/Button';
+import { ChoiceItem } from '~/components/ChoiceItem';
 import FooterTabBar from '~/components/FooterTabBar';
+import { RideGuidanceSettings } from '~/components/RideGuidanceSettings';
 import { SettingsHeader } from '~/components/SettingsHeader';
 import { StatePanel } from '~/components/ToggleButton';
 import Typography from '~/components/Typography';
@@ -21,14 +23,9 @@ import {
   type RemoteTTSOverride,
   setRemoteTTSOverride,
 } from '~/lib/remoteTTSOverride';
-import { buildGuidanceMode, rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import { useAppColors } from '~/providers/AppColorsProvider';
 import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
-import {
-  type RideGuidancePreference,
-  rideGuidancePreferenceAtom,
-  supportsRideGuidanceSelection,
-} from '~/store/atoms/rideGuidance';
+import { supportsRideGuidanceSelection } from '~/store/atoms/rideGuidance';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
 import {
   consoleLogOptInAtom,
@@ -112,103 +109,6 @@ const ToggleItem = ({
 
       <StatePanel state={state} />
     </Pressable>
-  );
-};
-
-// 三択の設定項目。トグルでは表せない「自動 / 強制ON / 強制OFF」を、配色設定や
-// アナウンス速度と同じく radio ロールで「使用中 / 選択」を出し分けて並べる。
-const ChoiceItem = ({
-  title,
-  state,
-  isFirst,
-  isLast,
-  onSelect,
-  checkedText = translate('inUse'),
-}: {
-  title: string;
-  state: boolean;
-  isFirst: boolean;
-  isLast: boolean;
-  onSelect: () => void;
-  checkedText?: string;
-}) => {
-  const isLEDTheme = useAtomValue(isLEDThemeAtom);
-  const colors = useAppColors();
-
-  return (
-    <Pressable
-      accessibilityRole="radio"
-      accessibilityLabel={title}
-      accessibilityState={{ checked: state }}
-      onPress={onSelect}
-      style={{
-        flexDirection: 'row',
-        alignItems: 'center',
-        paddingHorizontal: 24,
-        paddingVertical: 16,
-        backgroundColor: isLEDTheme ? '#333' : colors.card,
-        borderTopLeftRadius: isFirst && !isLEDTheme ? 12 : 0,
-        borderTopRightRadius: isFirst && !isLEDTheme ? 12 : 0,
-        borderBottomLeftRadius: isLast && !isLEDTheme ? 12 : 0,
-        borderBottomRightRadius: isLast && !isLEDTheme ? 12 : 0,
-      }}
-    >
-      <Typography style={{ flex: 1, fontSize: 21, fontWeight: 'bold' }}>
-        {title}
-      </Typography>
-
-      <StatePanel
-        state={state}
-        onText={checkedText}
-        offText={translate('select')}
-      />
-    </Pressable>
-  );
-};
-
-const RideGuidanceSettings = () => {
-  const colors = useAppColors();
-  const engine = useAtomValue(rideGuidanceAtom);
-  const [preference, save] = useAtom(rideGuidancePreferenceAtom);
-  const select = (value: RideGuidancePreference) => {
-    try {
-      save(value);
-    } catch (error) {
-      console.error('Failed to save ride guidance mode', error);
-      showDialog(translate('errorTitle'), translate('failedToSavePreference'));
-      return;
-    }
-    engine.switchTo(value === 'default' ? buildGuidanceMode : value);
-  };
-
-  const labels = {
-    typescript: 'TypeScript',
-    rust: 'Rust',
-  };
-  return (
-    <>
-      <Typography style={styles.sectionTitle}>
-        {translate('rideGuidanceTitle')}
-      </Typography>
-      {(['default', 'typescript', 'rust'] as const).map((value) => (
-        <ChoiceItem
-          key={value}
-          title={
-            value === 'default'
-              ? translate('rideGuidanceDefault')
-              : labels[value]
-          }
-          state={preference === value}
-          checkedText={translate('rideGuidanceSelected')}
-          isFirst={value === 'default'}
-          isLast={value === 'rust'}
-          onSelect={() => select(value)}
-        />
-      ))}
-      <Typography style={[styles.description, { color: colors.secondaryText }]}>
-        {translate('rideGuidanceDescription')}
-      </Typography>
-    </>
   );
 };
 
