@@ -7,6 +7,7 @@ import { directionToDirectionName } from '../models/Bound';
 import {
   displayApproachingAtom,
   displayArrivedAtom,
+  heldImuNextStationAtom,
   selectedBoundAtom,
   selectedDirectionAtom,
   stationsAtom,
@@ -68,13 +69,15 @@ export const useUpdateLiveActivities = (): void => {
   const previousStation = useCurrentStation(true);
   const currentStation = useCurrentStation(false, true);
   // まもなく表示時は現在地基準で実際に接近している駅を次駅として通知する
-  const displayNextStation = useDisplayNextStation();
+  // 保留中は音声用の次駅が空になる。ヘッダーと同じ発車時の次駅を表示する。
+  const heldNextStation = useAtomValue(heldImuNextStationAtom);
+  const displayNextStation = useDisplayNextStation() ?? heldNextStation;
   // collapse 時のフォールバック用に記録基準の次駅も保持する(下の nextStation で使用)
   const recordNextStation = useNextStation();
   const { directionalStops } = useBounds(stations);
   const getStationNumberIndex = useStationNumberIndexFunc();
   // iOSロック画面ウィジェットのナンバリングサークル表示用
-  const [currentNumbering] = useNumbering();
+  const [currentNumbering] = useNumbering(false, false, heldNextStation);
   const trainType = useCurrentTrainType();
   const {
     isLoopLine: isFullLoopLine,
