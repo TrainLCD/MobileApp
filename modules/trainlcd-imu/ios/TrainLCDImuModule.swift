@@ -85,12 +85,15 @@ public final class TrainLCDImuModule: Module {
       let r = motion.rotationRate
       let attitude = motion.attitude
       let gravity = 9.80665
-      let data: [String: [String: Double]] = [
+      var data: [String: [String: Double]] = [
         "acceleration": ["x": a.x * gravity, "y": a.y * gravity, "z": a.z * gravity, "timestamp": t],
         "accelerationIncludingGravity": ["x": (a.x + g.x) * gravity, "y": (a.y + g.y) * gravity, "z": (a.z + g.z) * gravity, "timestamp": t],
-        "rotation": ["alpha": attitude.yaw, "beta": attitude.pitch, "gamma": attitude.roll, "timestamp": t],
         "rotationRate": ["alpha": r.z * 180 / Double.pi, "beta": r.y * 180 / Double.pi, "gamma": r.x * 180 / Double.pi, "timestamp": t]
       ]
+      // Attitude is optional. Do not lose valid acceleration and angular velocity.
+      if attitude.yaw.isFinite && attitude.pitch.isFinite && attitude.roll.isFinite {
+        data["rotation"] = ["alpha": attitude.yaw, "beta": attitude.pitch, "gamma": attitude.roll, "timestamp": t]
+      }
       func fail(_ retry: String? = nil, trial: String? = nil, field: String? = nil) {
         self.detachLocked()
         var failure: [String: Any] = ["id": id, "failed": true, "receivedMs": receivedMs]

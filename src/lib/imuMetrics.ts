@@ -114,13 +114,19 @@ export function trackNativeImu(
 }
 
 export function startImuWindow(store: Store) {
-  const window = new ImuWindow();
+  let window = new ImuWindow();
   for (const read of nativeReaders.get(store) ?? []) read(true);
   windows.set(store, window);
-  return () => {
-    for (const read of nativeReaders.get(store) ?? []) read(false);
-    windows.delete(store);
-    return window.summary();
+  return (continuing = false) => {
+    // The native reader swaps buffers under the feed lock. Keep it enabled
+    // across adjacent windows so samples cannot fall between stop and start.
+    for (const read of nativeReaders.get(store) ?? []) read(continuing);
+    const previous = window;
+    if (continuing) {
+      window = new ImuWindow();
+      windows.set(store, window);
+    } else windows.delete(store);
+    return previous.summary();
   };
 }
 

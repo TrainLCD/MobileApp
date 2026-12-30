@@ -198,8 +198,15 @@ export function startNativeRide(
       !bridge.stopRide ||
       (!android && !bridge.pauseRide) ||
       (android && !android.setRideStream)
-    )
-      throw new Error('Native IMU stream unavailable');
+    ) {
+      // Before acquiring either session we can still use Expo samples with
+      // the original Rust owners. Never overlap with a previous producer.
+      if (currentId) throw new Error('Native IMU stream unavailable');
+      rawTrials.add(trial);
+      imuComparisonResult(store, null, 'error');
+      engine.recordImuRecovery();
+      return;
+    }
     const session = liveTargets.get(trial)?.();
     if (!session) throw new Error('Missing native IMU session');
     const distanceSession = () => {

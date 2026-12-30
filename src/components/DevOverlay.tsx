@@ -673,14 +673,20 @@ const DevOverlay: React.FC<Props> = ({ unrotated = false }) => {
       approaching,
       nearestStation,
       distanceToNearestStation,
-      arrivedThreshold: getEffectiveArrivalThreshold(
-        arrivedThreshold,
-        simulatedLocation?.coords.accuracy,
-        etaTarget && nearestStation && sameStop(nearestStation, etaTarget)
-          ? simulatedLocation?.coords.speed
-          : null
-      ),
-      approachingThreshold: approachingThreshold + accuracyBonus,
+      arrivedThreshold:
+        arrivedThreshold == null
+          ? null
+          : getEffectiveArrivalThreshold(
+              arrivedThreshold,
+              simulatedLocation?.coords.accuracy,
+              etaTarget && nearestStation && sameStop(nearestStation, etaTarget)
+                ? simulatedLocation?.coords.speed
+                : null
+            ),
+      approachingThreshold:
+        approachingThreshold == null
+          ? null
+          : approachingThreshold + accuracyBonus,
       nextStation,
       distanceToNextStation,
     };

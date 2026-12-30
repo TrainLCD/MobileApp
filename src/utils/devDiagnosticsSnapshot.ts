@@ -108,9 +108,9 @@ export type DevDiagnosticsInput = {
   nearestStation: Station | null | undefined;
   distanceToNearestStation: number | null;
   /** 精度ボーナスを加えた実効到着圏(m) */
-  arrivedThreshold: number;
+  arrivedThreshold: number | null;
   /** 精度ボーナスを加えた実効接近圏(m) */
-  approachingThreshold: number;
+  approachingThreshold: number | null;
   nextStation: Station | null | undefined;
   /**
    * 次駅までの距離。useDistanceToNextStation は表示用に桁区切りした文字列

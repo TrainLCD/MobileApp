@@ -113,12 +113,15 @@ export const useRefreshStation = (): void => {
   const {
     arrivedThreshold: effectiveArrivedThreshold,
     approachingThreshold: effectiveApproachingThreshold,
-  } = gpsGeometry.effective(
-    arrivedThreshold,
-    approachingThreshold,
-    accuracy,
-    targetSpeed
-  );
+  } =
+    arrivedThreshold == null || approachingThreshold == null
+      ? { arrivedThreshold: null, approachingThreshold: null }
+      : gpsGeometry.effective(
+          arrivedThreshold,
+          approachingThreshold,
+          accuracy,
+          targetSpeed
+        );
 
   const scope = useAtomValue(rideScopeAtom) ?? store.get(rideScopeAtom);
   const identity =
@@ -203,6 +206,13 @@ export const useRefreshStation = (): void => {
       identity !== store.get(rideIdentityAtom) ||
       location !== store.get(locationAtom) ||
       (visit ?? undefined) !== store.get(currentStationVisitAtom)
+    )
+      return;
+    // Neither the accuracy bonus alone nor an old radius is evidence of
+    // arrival. Leave this fix and its notifications pending for a retry.
+    if (
+      effectiveArrivedThreshold == null ||
+      effectiveApproachingThreshold == null
     )
       return;
     const last = previous.current;

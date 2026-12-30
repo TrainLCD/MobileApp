@@ -625,6 +625,38 @@ mod tests {
     }
 
     #[test]
+    fn missing_attitude_keeps_the_run_but_a_missing_gyro_still_breaks_it() {
+        for missing_rate in [false, true] {
+            let s = &mut Session::default();
+            send(
+                s,
+                json!({"op":"configure","checkpoint":true,"magnetic":false,"keepGap":false,"moving":false}),
+            );
+            for i in 0..=25 {
+                let mut input = motion(i as f64 / 10.);
+                input["data"]["acceleration"]["x"] = json!(1.);
+                input["data"]["accelerationIncludingGravity"]["x"] = json!(1.);
+                if i <= 20 {
+                    input["data"]["rotation"] = input["data"]["rotationRate"].clone();
+                } else if missing_rate {
+                    input["data"]["rotationRate"] = Value::Null;
+                }
+                send(s, input);
+            }
+            let next = send(s, motion(2.6));
+            let state = send(s, json!({"op":"checkpoint"}));
+            if missing_rate {
+                assert_eq!(next["reset"], true);
+                assert_eq!(state["trial"]["guarded"]["phase"], "waiting");
+            } else {
+                assert_ne!(next["gap"], true);
+                assert_eq!(state["trial"]["guarded"]["phase"], "running");
+                assert_eq!(state["trial"]["frames"].as_array().unwrap().len(), 27);
+            }
+        }
+    }
+
+    #[test]
     fn quiet_inputs_do_not_wake_js_or_hide_gaps_and_bad_timestamps() {
         let s = &mut Session::default();
         send(s, json!({"op":"summary","enabled":true}));

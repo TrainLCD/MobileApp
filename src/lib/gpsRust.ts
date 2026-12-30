@@ -4,7 +4,11 @@ import { store } from '~/store';
 import type { LocationProcessingOutcome } from '~/utils/locationDeliveryDiagnostics';
 import { memoizeLastCalls } from '~/utils/memoizeLastCalls';
 import { rideGuidanceAtom } from './rideGuidance/engine';
-import { openRideSession, RideBridgeError } from './rideSession';
+import {
+  GpsDeliveryError,
+  openRideSession,
+  RideBridgeError,
+} from './rideSession';
 
 type Point = { latitude: number; longitude: number };
 type Stop = { id: number | null; point: Point | null };
@@ -88,6 +92,9 @@ let session: ReturnType<typeof openRideSession> | undefined;
 let checkpoint: string | undefined;
 let cachedRoute: Extract<GpsEvent, { op: 'route' }> | undefined;
 let legacy = false;
+// begin reserves a delivery time before the app evaluates ETA. Only finish
+// commits an eligible fix. Accuracy rejections are final at begin.
+let pending: { timestamp: number; before: string | undefined } | undefined;
 
 function openGps() {
   const next = openRideSession();
@@ -150,6 +157,20 @@ function send<T = void>(event: GpsEvent): T {
     }
   }
 }
+// Only a failed delivery is safe to defer. A subscriber can also throw a
+// bridge error (e.g. a geometry query) after the location was published.
+function deliver<T>(
+  event: Extract<GpsEvent, { op: 'probe' | 'begin' | 'finish' }>
+): T {
+  try {
+    return send<T>(event);
+  } catch (error) {
+    if (error instanceof RideBridgeError)
+      throw new GpsDeliveryError(error.message);
+    throw error;
+  }
+}
+
 let route: Station[] | undefined;
 let indices = new Map<Station, number>();
 function preferred(station: Station | undefined, externalIndex: number) {
@@ -161,10 +182,16 @@ function preferred(station: Station | undefined, externalIndex: number) {
     : null;
 }
 export const gpsEngine = {
-  resetClock: () => send({ kind: 'gps', op: 'resetClock' }),
-  resetFilter: () => send({ kind: 'gps', op: 'resetFilter' }),
+  resetClock() {
+    pending = undefined;
+    send({ kind: 'gps', op: 'resetClock' });
+  },
+  resetFilter() {
+    pending = undefined;
+    send({ kind: 'gps', op: 'resetFilter' });
+  },
   probe: (timestamp: number, nowMs: number) =>
-    send<boolean>({
+    deliver<boolean>({
       kind: 'gps',
       op: 'probe',
       timestamp: finite(timestamp),
@@ -172,7 +199,10 @@ export const gpsEngine = {
     }),
   begin(location: LocationObject, nowMs: number, maxAccuracy: number | null) {
     const { accuracy } = location.coords;
-    return send<'accepted' | 'rejectedAsDuplicate' | 'rejectedByAccuracy'>({
+    const before = checkpoint;
+    const result = deliver<
+      'accepted' | 'rejectedAsDuplicate' | 'rejectedByAccuracy'
+    >({
       kind: 'gps',
       op: 'begin',
       timestamp: finite(location.timestamp),
@@ -181,24 +211,62 @@ export const gpsEngine = {
       positiveInfinity: accuracy === Number.POSITIVE_INFINITY,
       maxAccuracy,
     });
+    pending =
+      result === 'accepted' && !legacy
+        ? { timestamp: location.timestamp, before }
+        : undefined;
+    return result;
   },
   finish(location: LocationObject, ios: boolean, etaRejected: boolean) {
     const { latitude, longitude, accuracy } = location.coords;
-    return send<Extract<GpsResult, { outcome: LocationProcessingOutcome }>>({
-      kind: 'gps',
-      op: 'finish',
-      timestamp: finite(location.timestamp),
-      ios,
-      point: { latitude, longitude },
-      accuracy: finite(accuracy),
-      positiveInfinity: accuracy === Number.POSITIVE_INFINITY,
-      etaRejected,
-    });
+    const delivery = pending;
+    pending = undefined;
+    try {
+      return deliver<
+        Extract<GpsResult, { outcome: LocationProcessingOutcome }>
+      >({
+        kind: 'gps',
+        op: 'finish',
+        timestamp: finite(location.timestamp),
+        ios,
+        point: { latitude, longitude },
+        accuracy: finite(accuracy),
+        positiveInfinity: accuracy === Number.POSITIVE_INFINITY,
+        etaRejected,
+      });
+    } catch (error) {
+      // The retry already retired its session. Reopen at the last committed
+      // clock and filter so another OS source can deliver this same fix.
+      if (
+        error instanceof RideBridgeError &&
+        delivery?.timestamp === location.timestamp
+      )
+        checkpoint = delivery.before;
+      throw error;
+    }
   },
 };
 
+// Render-time lookups cannot wait for the module to return. Catch outside
+// the cache so the exact same arguments can succeed on the next render.
+function geometry<A extends unknown[], T, M>(
+  query: (...args: A) => T,
+  missing: M
+) {
+  const cached = memoizeLastCalls(query, 4);
+  return (...args: A): T | M => {
+    try {
+      return cached(...args);
+    } catch (error) {
+      if (error instanceof RideBridgeError) return missing;
+      throw error;
+    }
+  };
+}
+const noRadii = { arrivedThreshold: null, approachingThreshold: null };
+
 export const gpsGeometry = {
-  nearest: memoizeLastCalls(
+  nearest: geometry(
     (
       stations: Station[],
       location: LocationObject | null,
@@ -231,9 +299,9 @@ export const gpsGeometry = {
       if (choice.routeIndex === stations.length + 1) return next;
       return stations[choice.routeIndex];
     },
-    4
+    undefined
   ),
-  threshold: memoizeLastCalls(
+  threshold: geometry(
     (current?: Station, next?: Station) =>
       send<Radii>({
         kind: 'gps',
@@ -241,9 +309,9 @@ export const gpsGeometry = {
         current: point(current),
         next: point(next),
       }),
-    4
+    noRadii
   ),
-  effective: memoizeLastCalls(
+  effective: geometry(
     (
       arrivedThreshold: number,
       approachingThreshold: number,
@@ -257,6 +325,6 @@ export const gpsGeometry = {
         accuracy: finite(accuracy),
         targetSpeed: finite(targetSpeed),
       }),
-    4
+    noRadii
   ),
 };

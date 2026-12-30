@@ -136,6 +136,7 @@ test.each([true, false])(
       expect(gpsGeometry.nearest([], location, current, next)).toBeUndefined();
       const base = gpsGeometry.threshold(current, next);
       expect(base.arrivedThreshold).toBe(200);
+      if (base.arrivedThreshold == null) throw new Error('Missing radii');
       expect(
         gpsGeometry.effective(
           base.arrivedThreshold,
@@ -1112,6 +1113,7 @@ test('Rust restores trial and distance after a lost reply without replaying metr
 test.each([
   'manual',
   'manualLoss',
+  'missingStream',
   'unavailable',
   'trial',
   'distance',
@@ -1129,7 +1131,7 @@ test.each([
       available: true,
       ImuSession: CliSession,
       addListener,
-      startRide,
+      startRide: failure === 'missingStream' ? undefined : startRide,
       pauseRide: jest.fn(),
       stopRide: jest.fn(),
       setRideStream: jest.fn(),
@@ -1212,6 +1214,23 @@ test.each([
       wakeAfterMs: () => null,
     };
     stream = startNativeRide(options);
+    if (failure === 'missingStream') {
+      expect(stream).toBeUndefined();
+      expect(startNativeRide(options)).toBeUndefined();
+      expect(startRide).not.toHaveBeenCalled();
+      expect(addListener).not.toHaveBeenCalled();
+      expect(engine.status).toMatchObject({ mode: 'rust', failures: 1 });
+      trial.step(sample);
+      distance.step(sample);
+      expect(operations.slice(-2)).toEqual(['motion', 'estimate']);
+      expect(trial.lastMotionTimeMs).toBe(1500);
+      expect(finish()).toMatchObject({
+        imuBridgeErrors: 1,
+        imuTrials: 1,
+        imuEstimates: 1,
+      });
+      return;
+    }
     expect(stream).toBeDefined();
     const [id, t, d] = startRide.mock.calls[0];
     const [, emit] = (addListener as jest.Mock).mock.calls[0];
@@ -2028,4 +2047,142 @@ test('losing a JS checkpoint preserves the replay tail until the next successful
   engine.switchTo('typescript');
   expect(trial.addField(51100, 42)).toBe(false);
   expect(field).toHaveBeenCalledTimes(2);
+});
+
+test.each([
+  ['rust', 'lost'],
+  ['typescript', 'lost'],
+  ['rust', 'malformed'],
+] as const)(
+  'unpublished GPS fix can be delivered again in %s after two %s finish replies',
+  (mode, fault) => {
+    jest.isolateModules(() => {
+      const expo = require('expo') as typeof import('expo');
+      let losses = 0;
+      class Gps extends CliSession {
+        send(event: string) {
+          const reply = super.send(event);
+          if (JSON.parse(event).op === 'finish' && losses > 0) {
+            losses--;
+            if (fault === 'malformed' && reply)
+              return JSON.stringify([null, JSON.parse(reply)[1]]);
+            return undefined;
+          }
+          return reply;
+        }
+      }
+      jest
+        .mocked(expo.requireNativeModule)
+        .mockReturnValue({ ImuSession: Gps });
+      const { store } = require('~/store') as typeof import('~/store');
+      const { rideGuidanceAtom } =
+        require('~/lib/rideGuidance/engine') as typeof import('~/lib/rideGuidance/engine');
+      const { locationAtom, accuracyHistoryAtom } =
+        require('~/store/atoms/location') as typeof import('~/store/atoms/location');
+      const {
+        handleTrackingLocation,
+        isNewTrackingLocation,
+        setOneShotLocation,
+        getTrackedLocationAgeMs,
+      } =
+        require('~/utils/handleTrackingLocation') as typeof import('~/utils/handleTrackingLocation');
+      store.get(rideGuidanceAtom).switchTo(mode);
+      const first = fix(1000, 35);
+      const second = fix(2000, 35.0001, 20);
+      losses = 2;
+      expect(handleTrackingLocation(first)).toBe('error');
+      expect(getTrackedLocationAgeMs()).toBeNull();
+      expect(store.get(locationAtom)).toBeNull();
+      expect(isNewTrackingLocation(1000)).toBe(true);
+      expect(handleTrackingLocation(first, 'task')).toBe('accepted');
+      losses = 2;
+      setOneShotLocation(second);
+      expect(store.get(locationAtom)?.timestamp).toBe(1000);
+      expect(isNewTrackingLocation(1000)).toBe(false);
+      expect(isNewTrackingLocation(2000)).toBe(true);
+      expect(handleTrackingLocation(second)).toBe('accepted');
+      expect(store.get(locationAtom)?.coords.latitude).toBeCloseTo(35.00008, 8);
+      expect(handleTrackingLocation(second, 'task')).toBe(
+        'rejectedAsDuplicate'
+      );
+      expect(store.get(accuracyHistoryAtom)).toEqual([10, 20]);
+    });
+  }
+);
+
+test.each([
+  'null',
+  '{}',
+  '{"decision":{},"lastMotionTimeMs":100}',
+  '{"lastMotionTimeMs":100}',
+])('malformed IMU motion reply %s retries once before publishing', (broken) => {
+  const expo = require('expo') as typeof import('expo');
+  let failures = 1;
+  class Session extends CliSession {
+    send(event: string) {
+      const reply = super.send(event);
+      if (JSON.parse(event).kind === 'motion' && failures > 0) {
+        failures--;
+        return broken;
+      }
+      return reply;
+    }
+  }
+  jest
+    .mocked(expo.requireNativeModule)
+    .mockReturnValue({ ImuSession: Session });
+  const { createStore } = require('jotai') as typeof import('jotai');
+  const { rideGuidanceAtom } =
+    require('~/lib/rideGuidance/engine') as typeof import('~/lib/rideGuidance/engine');
+  const { rideTrial } =
+    require('~/lib/imuRust') as typeof import('~/lib/imuRust');
+  const store = createStore();
+  const engine = store.get(rideGuidanceAtom);
+  engine.switchTo('rust');
+  const diagnostic = jest.fn();
+  const trial = rideTrial(diagnostic, store);
+  const sample = {
+    timeMs: 100,
+    acceleration: { x: 0, y: 0, z: 0 },
+    accelerationIncludingGravity: { x: 0, y: 0, z: 9.81 },
+    rotationDegPerSecond: 0,
+  };
+  expect(trial.step(sample)).toBeNull();
+  expect(engine.status).toMatchObject({ mode: 'rust', failures: 1 });
+  expect(operations).toEqual(['motion', 'motion']);
+  expect(trial.lastMotionTimeMs).toBe(100);
+  failures = 2;
+  expect(trial.step({ ...sample, timeMs: 200 })).toBeNull();
+  expect(trial.lastMotionTimeMs).toBe(200);
+  expect(engine.mode).toBe('typescript');
+  expect(diagnostic).toHaveBeenCalledTimes(1);
+});
+
+test('GPS outage holds the fix and never caches a failed geometry lookup', () => {
+  jest.isolateModules(() => {
+    const expo = require('expo') as typeof import('expo');
+    jest.mocked(expo.requireNativeModule).mockReturnValue({});
+    const { gpsGeometry } =
+      require('~/lib/gpsRust') as typeof import('~/lib/gpsRust');
+    const { handleTrackingLocation, isNewTrackingLocation } =
+      require('~/utils/handleTrackingLocation') as typeof import('~/utils/handleTrackingLocation');
+    const current = createStation(1, { latitude: 36, longitude: 139 });
+    const next = createStation(2, { latitude: 35, longitude: 139 });
+    const route = [current, next];
+    const location = fix(1000, 35);
+    const missing = { arrivedThreshold: null, approachingThreshold: null };
+    expect(isNewTrackingLocation(1000)).toBe(false);
+    expect(handleTrackingLocation(location)).toBe('error');
+    expect(gpsGeometry.nearest(route, location)).toBeUndefined();
+    expect(gpsGeometry.threshold(current, next)).toEqual(missing);
+    expect(gpsGeometry.effective(200, 400, 10, 10)).toEqual(missing);
+    jest
+      .mocked(expo.requireNativeModule)
+      .mockReturnValue({ ImuSession: CliSession });
+    expect(isNewTrackingLocation(1000)).toBe(true);
+    expect(handleTrackingLocation(location)).toBe('accepted');
+    expect(gpsGeometry.nearest(route, location)).toBe(next);
+    expect(gpsGeometry.threshold(current, next).arrivedThreshold).toBe(200);
+    expect(gpsGeometry.effective(200, 400, 10, 10).arrivedThreshold).toBe(80);
+  });
 });

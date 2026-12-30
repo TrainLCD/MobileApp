@@ -341,12 +341,22 @@ export const setLocation = (
 function finishNativeLocation(
   location: Location.LocationObject
 ): LocationProcessingOutcome {
+  const hold = etaBoundHoldStartedAtMs;
+  const bypass = etaBoundBypassedContext;
+  let result: ReturnType<typeof gpsEngine.finish>;
+  try {
+    result = gpsEngine.finish(
+      location,
+      Platform.OS === 'ios',
+      isImplausibleByEta(location)
+    );
+  } catch (error) {
+    etaBoundHoldStartedAtMs = hold;
+    etaBoundBypassedContext = bypass;
+    throw error;
+  }
+  const { outcome, point, history, skipSmoothing } = result;
   store.set(locationAccuracyOutlierAtom, false);
-  const { outcome, point, history, skipSmoothing } = gpsEngine.finish(
-    location,
-    Platform.OS === 'ios',
-    isImplausibleByEta(location)
-  );
   const lineType = store.get(stationState).station?.line?.lineType ?? null;
   const previous = store.get(smoothingDecisionAtom);
   if (

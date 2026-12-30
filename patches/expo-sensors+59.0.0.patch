@@ -188,7 +188,7 @@ index dc9e5ba69..6af33830b 100644
    val accelerationIncludingGravity: ThreeAxisSensorEvent?,
    val rotation: RotationSensorEvent?,
 diff --git a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt
-index 60d59e0..e8bab47 100644
+index 60d59e0..6aca596 100644
 --- a/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt
 +++ b/node_modules/expo-sensors/android/src/main/java/expo/modules/sensors/modules/DeviceMotionModule.kt
 @@ -1,15 +1,21 @@
@@ -362,7 +362,7 @@ index 60d59e0..e8bab47 100644
    )
 
    @JS(name = "Gravity")
-@@ -125,28 +230,58 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+@@ -125,28 +230,61 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
      return Promise.resolve(result)
    }
 
@@ -394,7 +394,10 @@ index 60d59e0..e8bab47 100644
 +        JSONObject().put("acceleration", event.acceleration?.json())
 +          .put("accelerationIncludingGravity", event.accelerationIncludingGravity?.json())
 +          .put("rawGravity", event.rawGravity?.json())
-+          .put("rotation", event.rotation?.json()).put("rotationRate", event.rotationRate?.json())
++          .put("rotation", event.rotation?.takeIf {
++            it.alpha.isFinite() && it.beta.isFinite() && it.gamma.isFinite()
++          }?.json())
++          .put("rotationRate", event.rotationRate?.json())
 +      } catch (_: org.json.JSONException) { JSONObject() }
 +      RideMotionFeed.receive?.invoke(id, data.toString(), false)
 +    }
@@ -433,7 +436,7 @@ index 60d59e0..e8bab47 100644
      acceleration = null
      accelerometer = null
      rotation = null
-@@ -154,25 +289,20 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+@@ -154,25 +292,20 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
      gravityVector = null
    }
 
@@ -469,7 +472,7 @@ index 60d59e0..e8bab47 100644
    }
 
    @Synchronized
-@@ -186,7 +316,7 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+@@ -186,7 +319,7 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
          if (event == lastEvent) {
            continue
          }
@@ -478,7 +481,7 @@ index 60d59e0..e8bab47 100644
          lastEvent = event
          delay(updateInterval)
        }
-@@ -201,18 +331,36 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+@@ -201,18 +334,36 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
    }
 
    override fun onSensorChanged(sensorEvent: SensorEvent) {
@@ -520,7 +523,7 @@ index 60d59e0..e8bab47 100644
    }
 
    override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) = Unit
-@@ -220,8 +368,12 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+@@ -220,8 +371,12 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
    override fun onFlushCompleted(sensor: Sensor) = Unit
 
    private fun createEvent(): DeviceMotionEvent {
@@ -535,7 +538,7 @@ index 60d59e0..e8bab47 100644
      val accelerationIncludingGravity = if (accelerometer != null && gravity != null) {
        ThreeAxisSensorEvent(
          x = accelerometer.x - 2 * gravity.x,
-@@ -234,10 +386,16 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
+@@ -234,10 +389,16 @@ class DeviceMotionModule : Module(), SensorEventListener2, LifecycleEventListene
      }
 
      return DeviceMotionEvent(
