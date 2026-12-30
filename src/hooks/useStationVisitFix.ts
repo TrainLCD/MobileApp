@@ -3,6 +3,7 @@ import { type ExtractAtomValue, useAtomValue, useStore } from 'jotai';
 import { useEffect } from 'react';
 import { type Station, TransportType } from '~/@types/graphql';
 import { LOCATION_TIME_INTERVAL } from '~/constants/location';
+import { ARRIVED_MIN_THRESHOLD } from '~/constants/threshold';
 import {
   observation,
   point,
@@ -14,6 +15,7 @@ import { gpsRecoveryStationAtom } from '~/store/atoms/imuArrival';
 import { locationAtom } from '~/store/atoms/location';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import {
+  activeImuDepartureAtom,
   confirmedGpsRecoveryAtom,
   selectedDirectionAtom,
   stationsAtom,
@@ -23,6 +25,7 @@ import {
   positionVisitAtom,
 } from '~/store/atoms/stationVisitFix';
 import { getEffectiveArrivalThreshold } from '~/utils/accuracyBonus';
+import { fixConfirmsEarlyStop } from '~/utils/imuStopRecovery';
 import getIsPass from '~/utils/isPass';
 import { memoizeLastCalls } from '~/utils/memoizeLastCalls';
 import {
@@ -146,6 +149,7 @@ export const useStationVisitFix = (record = false) => {
   const stations = useAtomValue(stationsAtom);
   const direction = useAtomValue(selectedDirectionAtom);
   const simulation = useAtomValue(autoModeEnabledAtom);
+  const departure = useAtomValue(activeImuDepartureAtom);
   const recovery = useAtomValue(gpsRecoveryStationAtom);
   const recovered = useAtomValue(confirmedGpsRecoveryAtom);
   const nearest = useNearestStation();
@@ -196,6 +200,25 @@ export const useStationVisitFix = (record = false) => {
         ? observation(fix)
         : null;
     if (sample) {
+      const departureAt =
+        departure?.unresolvedRestart?.observedAtMs ??
+        departure?.etaDeparture?.observedAtMs;
+      const engine = store.get(rideGuidanceAtom);
+      const identifiesAfterDeparture = (
+        position: NonNullable<typeof fix>,
+        station: Station,
+        at: number
+      ) =>
+        !departure ||
+        (position.coords?.accuracy != null &&
+          position.coords.accuracy < ARRIVED_MIN_THRESHOLD &&
+          fixConfirmsEarlyStop(
+            position,
+            { ...departure, target: station },
+            departureAt ?? visit.timestamp,
+            at,
+            engine
+          ));
       const input: VisitFix = {
         op: 'visitFix',
         now,
@@ -226,17 +249,36 @@ export const useStationVisitFix = (record = false) => {
           previous?.visit === visit &&
           previous.candidate &&
           nearest &&
-          sameStop(previous.candidate, nearest)
+          sameStop(previous.candidate, nearest) &&
+          // A delayed departure can arrive with the second fix. The first
+          // already passed freshness at receipt, but not necessarily geometry.
+          identifiesAfterDeparture(
+            previous.fix,
+            nearest,
+            previous.fix.timestamp
+          )
         ),
         previousTime: previous?.fix.timestamp ?? null,
         confirmed: previous?.fix === fix && !previous.held,
       };
-      const outcome = store
-        .get(rideGuidanceAtom)
-        .query(input, () => evaluateVisit(input));
+      const outcome = engine.query(input, () => evaluateVisit(input));
       held = outcome === 'held' || outcome === 'candidate';
-      if (outcome === 'candidate' || outcome === 'corrected')
-        candidate = nearest;
+      if (nearest && (outcome === 'candidate' || outcome === 'corrected')) {
+        if (identifiesAfterDeparture(fix, nearest, now)) candidate = nearest;
+        else held = true;
+      } else if (
+        departure &&
+        outcome === 'held' &&
+        previous?.fix === fix &&
+        previous.held &&
+        input.behind &&
+        input.previousCandidate &&
+        now - fix.timestamp > LOCATION_TIME_INTERVAL
+      ) {
+        // A delayed departure can re-render the first fix after it expires.
+        // Keep the revalidated candidate without counting the same fix twice.
+        candidate = previous.candidate;
+      }
     }
   }
   const usable = held ? (previous?.usable ?? null) : fix;
@@ -249,7 +291,8 @@ export const useStationVisitFix = (record = false) => {
       fix &&
       (previous?.fix !== fix ||
         previous.visit !== visit ||
-        previous.held !== held)
+        previous.held !== held ||
+        (departure && previous.candidate !== candidate))
     ) {
       store.set(lastStationVisitFixAtom, {
         fix,
@@ -263,6 +306,7 @@ export const useStationVisitFix = (record = false) => {
     record,
     store,
     previous,
+    departure,
     fix,
     visit,
     candidate,

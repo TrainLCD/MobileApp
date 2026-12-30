@@ -128,17 +128,21 @@ pub(super) struct Observation {
     recovery_stop_candidate: bool,
 }
 
+#[derive(Serialize, Deserialize)]
 struct PlatformRest {
     departure: f64,
     since: f64,
     pressure_since: f64,
     last: f64,
 }
+#[derive(Serialize, Deserialize)]
 struct HandlingScore {
     time: f64,
     pressure_time: f64,
     range: f64,
+    // Older engine checkpoints only carry the settled flag.
     short_range_settled: bool,
+    short_range: Option<f64>,
     eta_seconds: f64,
     rotating: bool,
     quiet: bool,
@@ -147,6 +151,7 @@ struct HandlingScore {
     rest: f64,
 }
 
+#[derive(Serialize, Deserialize)]
 struct HandlingStop {
     departure: f64,
     field_time: f64,
@@ -154,7 +159,21 @@ struct HandlingStop {
 }
 
 impl HandlingStop {
-    fn corroborated(&self) -> bool {
+    // If a wave still occupies the 15 s window, each new reading must
+    // remove more of that range than the entire recent variation.
+    fn receding_wave(&self) -> bool {
+        self.scores[0].short_range_settled
+            && self.scores.iter().enumerate().all(|(i, v)| {
+                v.short_range.is_some_and(|r| {
+                    r < DEPARTURE_WAVE
+                        && (i == 0
+                            || v.pressure_time == self.scores[i - 1].pressure_time
+                            || v.range + r < self.scores[i - 1].range)
+                })
+            })
+    }
+
+    fn corroborated(&self, frames: &[Frame], prior_force: Option<[f64; 2]>) -> bool {
         let scores = &self.scores;
         let n = scores.len();
         if n < 2 {
@@ -162,12 +181,13 @@ impl HandlingStop {
         }
         let last = &scores[n - 1];
         let previous = &scores[n - 2];
+        let mean_rest = scores.iter().map(|v| v.rest).sum::<f64>() / n as f64;
         if !last.rotating
             || !previous.rotating
             || last.time - scores[0].time < BRAKE_WINDOW
             || last.pressure_time <= scores[0].pressure_time
             || last.horizontal >= SUSTAINED
-            || scores.iter().map(|v| v.rest).sum::<f64>() / (n as f64) < 0.5
+            || mean_rest < 0.5
         {
             return false;
         }
@@ -176,17 +196,17 @@ impl HandlingStop {
         if last.pressure_time - scores[0].pressure_time >= BRAKE_WINDOW
             && scores
                 .iter()
-                .all(|v| v.rotating && v.horizontal < SUSTAINED && v.short_range_settled)
+                .all(|v| v.rotating && v.horizontal < SUSTAINED)
         {
-            if last.stop >= 0.5
-                && previous.stop >= 0.5
-                && (scores[0].pressure_time - self.departure) / 1000. >= last.eta_seconds
-            {
+            let after_eta = (scores[0].pressure_time - self.departure) / 1000. >= last.eta_seconds;
+            let short_settled = scores.iter().all(|v| v.short_range_settled);
+            if short_settled && after_eta && last.stop >= 0.5 && previous.stop >= 0.5 {
                 return true;
             }
             // Before ETA both models must agree throughout a decline
             // across the departure threshold.
-            if scores[0].range >= DEPARTURE_WAVE
+            if short_settled
+                && scores[0].range >= DEPARTURE_WAVE
                 && last.range < DEPARTURE_WAVE
                 && scores
                     .iter()
@@ -194,6 +214,23 @@ impl HandlingStop {
                 && scores
                     .windows(2)
                     .all(|w| w[0].pressure_time == w[1].pressure_time || w[1].range < w[0].range)
+            {
+                return true;
+            }
+            // Rotation can mask the stop score throughout a gradual release.
+            if after_eta
+                && let Some(direction) = prior_force
+                && mean_rest >= 0.7
+                && scores
+                    .iter()
+                    .all(|v| v.rest >= 0.5 && v.horizontal < DEPARTURE_ACCEL)
+                && ((short_settled && scores.iter().all(|v| v.range < DEPARTURE_WAVE))
+                    || self.receding_wave())
+                && projected_release(
+                    frames,
+                    last.time / 1000.,
+                    ProjectedRelease::GradualBrake(direction),
+                )
             {
                 return true;
             }
@@ -270,6 +307,7 @@ impl Tunnel {
             range,
             eta_seconds,
             short_range_settled: pressure.delivered.is_some_and(|r| r <= SETTLED_RANGE),
+            short_range: pressure.delivered,
             rotating: context.rotating,
             quiet: field <= FIELD_CUTOFF,
             horizontal,
@@ -279,11 +317,15 @@ impl Tunnel {
         while scores.len() > 1 && t - scores[1].time >= BRAKE_WINDOW {
             scores.remove(0);
         }
-        candidate.corroborated() && settled(s.frames, t / 1000.)
+        // Require all 12 s of the gradual release to follow that field.
+        let prior = context
+            .prior_force
+            .filter(|_| t - candidate.field_time >= BRAKE_MEMORY / 2.);
+        candidate.corroborated(s.frames, prior) && settled(s.frames, t / 1000.)
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 struct Tunnel {
     handling: Option<HandlingStop>,
     peak: f64,
@@ -443,9 +485,14 @@ impl Tunnel {
                 let overdue = leg
                     .eta_seconds
                     .is_some_and(|eta| (t - departure) / 1000. >= eta);
+                let rebound = if s.quiet {
+                    ProjectedRelease::QuietRebound
+                } else {
+                    ProjectedRelease::TurningRebound
+                };
                 confirmed = ((!s.quiet && pressure.below_wave())
                     || (overdue && pressure.delivered.is_some_and(|r| r <= SETTLED_RANGE)))
-                    && projected_rebound(s.frames, now, s.quiet);
+                    && projected_release(s.frames, now, rebound);
                 if confirmed && stop >= STOP_PROBABILITY {
                     evidence = Some(TunnelStop::ScoredRebound);
                 }
@@ -470,8 +517,10 @@ struct TunnelContext {
     hold: bool,
     run_start: f64,
     complete_motion: bool,
+    prior_force: Option<[f64; 2]>,
 }
 
+#[derive(Serialize, Deserialize)]
 struct FieldScore {
     time: f64,
     veto: Option<bool>,
@@ -480,7 +529,7 @@ struct FieldScore {
     vibrating: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 struct Field {
     samples: Vec<(f64, f64)>,
     scores: Vec<FieldScore>,
@@ -529,13 +578,15 @@ impl Field {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub(super) struct Trial {
     frames: Vec<Frame>,
+    #[serde(default, deserialize_with = "optional_mid_leg")]
     mid_leg: mid_leg::MidLeg,
     held_shake: Option<(f64, f64)>,
     field: Field,
     handling_start: Option<f64>,
+    earlier_force: Option<EarlierForce>,
     previous: Option<Sample>,
     next_score: f64,
     baseline: Confirmed,
@@ -546,6 +597,12 @@ pub(super) struct Trial {
     series: Option<u64>,
     tunnel: Tunnel,
 }
+fn optional_mid_leg<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<mid_leg::MidLeg, D::Error> {
+    Ok(Option::<mid_leg::MidLeg>::deserialize(input)?.unwrap_or_default())
+}
+
 impl Trial {
     pub fn new() -> Self {
         Self {
@@ -567,6 +624,7 @@ impl Trial {
         }
     }
     pub fn stop(&mut self, t: f64) {
+        self.earlier_force = None;
         self.guarded.stop(t);
         for other in [&mut self.committed, &mut self.assisted]
             .into_iter()
@@ -638,12 +696,14 @@ impl Trial {
             self.mid_leg
                 .note_partial(time, self.handling_start.is_some());
             self.handling_start = None;
+            self.earlier_force = None;
             self.held_shake = None;
             self.tunnel.handling = None;
         }
     }
     fn clear_window(&mut self) {
         self.handling_start = None;
+        self.earlier_force = None;
         self.frames.clear();
         self.held_shake = None;
         self.field.scores.clear();
@@ -679,8 +739,25 @@ impl Trial {
         let start = *self.handling_start.get_or_insert(t);
         self.frames.push(frame);
         self.previous = Some(sample);
-        self.frames
-            .drain(..self.frames.partition_point(|f| f.seconds < now - 24.));
+        let departure = leg.and_then(|l| l.departure_ms).filter(|_| {
+            magnetic
+                && pressure.as_ref().is_some_and(|p| p.series.is_some())
+                && self.running()
+                && t - start >= BRAKE_MEMORY
+        });
+        if self.earlier_force.as_ref().map(|p| p.departure) != departure {
+            self.earlier_force = None;
+        }
+        let run_start = self.live().start();
+        let expired = self.frames.partition_point(|f| f.seconds < now - 24.);
+        for f in self.frames.drain(..expired) {
+            if let Some(d) = departure
+                && f.seconds >= start / 1000.
+            {
+                self.earlier_force =
+                    EarlierForce::observe(self.earlier_force.take(), &f, d, run_start);
+            }
+        }
         let due = now >= self.next_score;
         let mut p = None;
         let mut stable = true;
@@ -720,7 +797,6 @@ impl Trial {
         let baseline = self.baseline.phase;
         let reference = self.magnetic.phase;
         let previous = self.live().phase;
-        let run_start = self.live().start();
         let resumed = self.assisted.is_some() && pressure.is_none();
         if resumed {
             self.assisted = None
@@ -883,6 +959,11 @@ impl Trial {
                         hold: magnetic && self.field.hold(&step, self.tunnel.handling.as_ref()),
                         run_start: self.live().start(),
                         complete_motion: t - start >= BRAKE_MEMORY,
+                        prior_force: self
+                            .earlier_force
+                            .as_ref()
+                            .filter(|p| !p.braking && self.frames[0].seconds - p.last <= 0.25)
+                            .and_then(|p| p.drive),
                     };
                     let (stopped, evidence) = self.tunnel.stop(&step, e, &pressure, &context);
                     tunnel_stop = evidence;

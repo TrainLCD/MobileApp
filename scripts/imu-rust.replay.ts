@@ -18,7 +18,12 @@ import {
   type MotionSample,
 } from '../src/lib/imuShadow';
 import type { Recording } from '../src/lib/imuShadowRecording';
+import { readMotionSample } from '../src/lib/imuShadowSensor';
 import { ImuStopTrial } from '../src/lib/imuStopTrial';
+import {
+  type GradualBrakeOptions,
+  gradualBrakeSample,
+} from '../src/utils/test/handlingStop';
 import { profileScenario } from './imu-profile-scenario';
 
 const binary = resolve(
@@ -1020,6 +1025,380 @@ test.each([
   }
 );
 
+// The last >20 µT vote falls at 43 s (exactly 12 s before release)
+// with the stronger field through tick 417, and at 43.5 s through 421.
+type GradualBrakeCase = GradualBrakeOptions & {
+  name: string;
+  expected: boolean;
+  wave?: Parameters<typeof gradualBrakeSample>[1];
+  etaSeconds?: number;
+  moving?: boolean;
+  gap?: boolean;
+  held?: boolean;
+};
+// The terminal force has the sign of the initial, unresolved launch.
+// A mistake in the launch direction turns easing traction into a brake.
+const disturbedLaunch = {
+  launchTurn: 'continue',
+  inMotion: true,
+  phase: 'traction',
+  disturbance: 'lateral',
+  extraTurn: [35, 60],
+  afterTurn: { tick: 120, force: 0.55 },
+} as const;
+test.each<GradualBrakeCase>([
+  { name: 'settled pressure', wave: 'settled', expected: true },
+  { name: 'shrinking wave', expected: true },
+  { name: 'late field', fieldUntil: 421, expected: false },
+  { name: 'before ETA', etaSeconds: 50.301, expected: false },
+  { name: 'plateau', wave: 'plateau', expected: false },
+  { name: 'reversed tail', forces: [0.4, 0.23, -0.05], expected: false },
+  { name: 'acceleration departure', moving: false, expected: true },
+  { name: 'traction', phase: 'traction', expected: false },
+  {
+    name: 'traction after acceleration departure',
+    phase: 'traction',
+    moving: false,
+    expected: false,
+  },
+  {
+    name: 'reacceleration after braking',
+    phase: 'traction',
+    intermediate: 'brake',
+    expected: false,
+  },
+  {
+    name: 'reacceleration after braking with acceleration departure',
+    phase: 'traction',
+    intermediate: 'brake',
+    moving: false,
+    expected: false,
+  },
+  {
+    name: 'reacceleration after prolonged braking',
+    phase: 'traction',
+    intermediate: 'longBrake',
+    expected: false,
+  },
+  {
+    name: 'braking after resuming traction',
+    intermediate: 'resume',
+    expected: true,
+  },
+  {
+    name: 'intermediate brake after a weak departure',
+    phase: 'traction',
+    intermediate: 'brake',
+    launch: 0.35,
+    moving: false,
+    expected: false,
+  },
+  {
+    name: 'intermediate brake with no departure force',
+    phase: 'traction',
+    intermediate: 'longBrake',
+    launch: 0,
+    expected: false,
+  },
+  {
+    name: 'coasting after turning during departure',
+    launchTurn: 'coast',
+    phase: 'traction',
+    intermediate: 'brake',
+    expected: false,
+  },
+  {
+    name: 'continued drive after turning during departure',
+    launchTurn: 'continue',
+    expected: true,
+  },
+  {
+    name: 'coasting across the first block before braking',
+    launchTurn: 'coast',
+    phase: 'traction',
+    afterTurn: { tick: 45, force: 0.55 },
+    expected: false,
+  },
+  {
+    name: 'coasting before braking after an acceleration departure',
+    launchTurn: 'coast',
+    phase: 'traction',
+    moving: false,
+    afterTurn: { tick: 55, force: 0.55 },
+    expected: false,
+  },
+  {
+    name: 'an immediate reversal of the tentative direction',
+    launchTurn: 'coast',
+    phase: 'traction',
+    afterTurn: { tick: 39, force: 0.55 },
+    expected: false,
+  },
+  {
+    name: 'a brief dip while still accelerating',
+    launchTurn: 'coast',
+    afterTurn: { tick: 39, force: -0.55 },
+    expected: true,
+  },
+  {
+    name: 'unresolved direction after half a second of coasting',
+    launchTurn: 'coast',
+    afterTurn: { tick: 40, force: -0.55 },
+    expected: false,
+  },
+  {
+    name: 'vibration during coasting before a brake',
+    launchTurn: 'coast',
+    phase: 'traction',
+    afterTurn: { tick: 65, force: 0.55, vibration: 0.18 },
+    expected: false,
+  },
+  {
+    name: 'vibration alone between two bursts of acceleration',
+    launchTurn: 'coast',
+    afterTurn: { tick: 80, force: -0.55, vibration: 0.18 },
+    expected: false,
+  },
+  {
+    name: 'alternating vibration while turning from 4 to 8 seconds',
+    launchTurn: 'coast',
+    phase: 'traction',
+    extraTurn: [40, 80],
+    afterTurn: { tick: 80, force: 0.55, vibration: 0.18 },
+    expected: false,
+  },
+  {
+    name: 'slower vibration while turning after an acceleration departure',
+    moving: false,
+    launchTurn: 'coast',
+    phase: 'traction',
+    extraTurn: [35, 80],
+    afterTurn: { tick: 80, force: 0.55, vibration: 0.18, halfPeriod: 3 },
+    expected: false,
+  },
+  {
+    name: 'uninterrupted acceleration through a longer turn',
+    launchTurn: 'continue',
+    extraTurn: [35, 80],
+    afterTurn: { tick: 80, force: -0.55 },
+    expected: true,
+  },
+  {
+    name: 'reacceleration after a brake immediately following a longer turn',
+    launchTurn: 'continue',
+    phase: 'traction',
+    extraTurn: [35, 80],
+    afterTurn: { tick: 80, force: 0.55 },
+    expected: false,
+  },
+  {
+    name: 'a reversal within the last second of a turn',
+    launchTurn: 'continue',
+    phase: 'traction',
+    extraTurn: [35, 80],
+    afterTurn: { tick: 72, force: 0.55 },
+    expected: false,
+  },
+  {
+    ...disturbedLaunch,
+    name: 'two noisy opposite means followed by a brake during a turn',
+    inMotion: false,
+    extraTurn: [35, 80],
+    disturbance: 'reversal',
+    afterTurn: { tick: 80, force: 0.55 },
+    expected: false,
+  },
+  {
+    ...disturbedLaunch,
+    name: 'opposing vibration throughout the turn before a brake',
+    extraTurn: [35, 80],
+    disturbance: 'noisy',
+    afterTurn: { tick: 80, force: 0.55 },
+    expected: false,
+  },
+  {
+    ...disturbedLaunch,
+    name: 'sustained drive after a turn with lateral motion',
+    expected: true,
+  },
+  {
+    ...disturbedLaunch,
+    name: 'a launch from rest followed by a turn with lateral motion',
+    inMotion: false,
+    expected: false,
+  },
+  {
+    ...disturbedLaunch,
+    name: 'a turn with only longitudinal vibration',
+    disturbance: 'longitudinal',
+    expected: false,
+  },
+  {
+    ...disturbedLaunch,
+    name: 'lateral vibration without a turn',
+    extraTurn: [35, 40],
+    expected: false,
+  },
+  {
+    ...disturbedLaunch,
+    name: 'only one preceding block after handling',
+    afterTurn: { tick: 80, force: 0.55 },
+    expected: false,
+  },
+  {
+    ...disturbedLaunch,
+    name: 'a weaker opposite force after handling',
+    afterTurn: { tick: 120, force: 0.31 },
+    expected: false,
+  },
+  { name: 'gap at model boundary', gap: true, expected: false },
+  { name: 'force before a held stop', held: true, expected: false },
+])(
+  'gradual release with $name',
+  ({
+    expected,
+    wave = 'shrinking',
+    etaSeconds = 50.3,
+    moving = true,
+    gap,
+    held,
+    ...options
+  }) => {
+    const run = replay();
+    const trial = run.trial();
+    const pressure = new BarometerWindow();
+    if (moving) trial.startFromMovingFix(0);
+    trial.guidanceLeg = { ...leg, etaSeconds, getDepartureSensorMs: () => 0 };
+    const stops: number[] = [];
+    for (let i = 0; i <= 550; i++) {
+      const row = gradualBrakeSample(i, wave, {
+        fieldUntil: 417,
+        ...options,
+      });
+      trial.addField(i * 100, row.field);
+      if (row.pressure) pressure.add(row.pressure.timeMs, row.pressure.hpa);
+      if (gap && (i === 308 || i === 309)) continue;
+      if (held && i === 40) trial.syncStopped(i * 100);
+      if (held && i >= 100 && i < 113 && row.motion.acceleration) {
+        row.motion.acceleration.x = -0.6;
+        row.motion.accelerationIncludingGravity.x = -0.6;
+      }
+      const motion = readMotionSample(row.motion);
+      if (!motion) throw new Error('Incomplete synthetic motion');
+      const obs = trial.step(motion, true, undefined, pressure, row.motion);
+      if (obs?.assistedPhase === 'stop' && (!held || i > 130)) {
+        expect(obs.pressureReleaseConfirmed).toBe(true);
+        expect(obs.stopProbability).toBeLessThan(0.5);
+        expect(obs.guardedRestart).toBe('running');
+        stops.push(obs.timeMs);
+      }
+    }
+    run.verify();
+    expect(stops).toEqual(expected ? [55000] : []);
+  }
+);
+
+test.each([
+  'complete',
+  'earlier_force',
+  'short_range',
+  'legacy',
+  'earlier brake',
+  'coast across blocks',
+  'disturbed launch',
+])(
+  'checkpoints preserve the earlier force and fail closed on missing data (%s)',
+  (scenario) => {
+    let trial = new ImuStopTrial();
+    trial.startFromMovingFix(0);
+    const pressure = new BarometerWindow();
+    const guidance = {
+      ...leg,
+      etaSeconds: 50.3,
+      getDepartureSensorMs: () => 0,
+    };
+    trial.guidanceLeg = guidance;
+    const stops: number[] = [];
+    for (let i = 0; i <= 550; i++) {
+      const row = gradualBrakeSample(i, 'shrinking', {
+        ...(scenario === 'disturbed launch' && disturbedLaunch),
+        intermediate: scenario === 'earlier brake' ? 'brake' : undefined,
+        ...(scenario === 'coast across blocks' && {
+          launchTurn: 'coast',
+          afterTurn: { tick: 45, force: -0.55 },
+        }),
+      });
+      if (row.pressure) pressure.add(row.pressure.timeMs, row.pressure.hpa);
+      trial.addField(i * 100, row.field);
+      const motion = readMotionSample(row.motion);
+      if (!motion) throw new Error('Incomplete synthetic motion');
+      if (
+        trial.step(motion, true, undefined, pressure)?.pressureReleaseConfirmed
+      )
+        stops.push(i * 100);
+      // Within the first block, during the coast and one vote before release.
+      if (
+        i !== 260 &&
+        i !== 545 &&
+        !(scenario === 'disturbed launch' && [303, 330, 370].includes(i)) &&
+        !(i === 282 && scenario === 'coast across blocks')
+      )
+        continue;
+      const state = JSON.parse(
+        JSON.stringify(
+          { trial: ImuStopTrial.checkpoint(trial) },
+          (key, value) =>
+            i === 545 &&
+            (key === scenario ||
+              (scenario === 'legacy' &&
+                (key === 'earlier_force' || key === 'short_range')))
+              ? undefined
+              : value
+        )
+      );
+      const roundTrip = spawnSync(binary, [], {
+        input: [
+          JSON.stringify({ kind: 'restoreImu', state }),
+          JSON.stringify({ kind: 'live', input: { op: 'checkpoint' } }),
+        ].join('\n'),
+        encoding: 'utf8',
+      });
+      if (roundTrip.status !== 0) throw new Error(roundTrip.stderr);
+      const saved = JSON.parse(roundTrip.stdout.split('\n')[1]).trial;
+      expect(saved.earlier_force).toEqual(state.trial.earlier_force ?? null);
+      if (i === 282) {
+        expect(saved.earlier_force.lastActive).toBeCloseTo(3.4);
+        expect(saved.earlier_force.net.count).toBe(2);
+        expect(saved.earlier_force.tentative[0]).toBeLessThan(0);
+        expect(saved.earlier_force.drive).toBeNull();
+      }
+      if (scenario === 'earlier brake' && i === 545) {
+        expect(saved.earlier_force.braking).toBe(true);
+        expect(saved.earlier_force.drive[0]).toBeLessThan(0);
+      }
+      if (scenario === 'disturbed launch' && i >= 303 && i <= 370) {
+        expect(saved.earlier_force.tentative[0]).toBeLessThan(0);
+        expect(saved.earlier_force.drive).toBeNull();
+        if (i === 303) {
+          expect(saved.earlier_force.lateral).toBeGreaterThan(0);
+          expect(saved.earlier_force.turn).toBeGreaterThan(15);
+        } else {
+          expect(saved.earlier_force.support.confirmed).toBe(i === 370);
+        }
+      }
+      const restored = ImuStopTrial.checkpoint(
+        ImuStopTrial.restore(state.trial)
+      );
+      expect(saved.tunnel.handling).toEqual(restored.tunnel.handling);
+      trial = ImuStopTrial.restore(saved);
+      trial.guidanceLeg = guidance;
+    }
+    expect(stops).toEqual(
+      scenario === 'complete' || scenario === 'disturbed launch' ? [55000] : []
+    );
+  }
+);
+
 test('a turn cannot release a pressure-only stop early during continued vibration', () => {
   const run = replay();
   const trial = run.trial();
@@ -1366,3 +1745,112 @@ test.each([
     expect(stops).toEqual(stop ? [40000] : []);
   }
 );
+
+test.each([
+  0.25,
+  Number.NaN,
+  Number.POSITIVE_INFINITY,
+  Number.NEGATIVE_INFINITY,
+])('trial checkpoints keep only complete finite attitudes (%s)', (angle) => {
+  const trial = new ImuStopTrial();
+  for (let i = 0; i <= 20; i++) trial.step(sample(i * 100, 1));
+  const rotation = { alpha: 0, beta: angle, gamma: -1, timestamp: 2.1 };
+  trial.step({ ...sample(2100), rotation });
+  const state = ImuStopTrial.checkpoint(trial);
+  const brake = state.guarded.base.brake;
+  if (!brake) throw new Error('Expected a calibrated departure');
+  // Both kinds of brake evidence can outlive their source frames.
+  brake.scored = {
+    start: 2000,
+    end: 2100,
+    last: 2100,
+    peak: 0.8,
+    aligned: true,
+    attitude: rotation,
+    turn: 0,
+    rebound: null,
+    settled: null,
+    direction: null,
+  };
+  brake.vetoed = { time: 2100, attitude: rotation, handled: false };
+  const saved = ImuStopTrial.checkpoint(ImuStopTrial.restore(state));
+  const expected = Number.isFinite(angle) ? rotation : undefined;
+  expect(saved.previous?.rotation).toEqual(expected);
+  expect(saved.frames.at(-1)?.attitude).toEqual(expected);
+  expect(saved.guarded.base.brake?.scored?.attitude).toEqual(expected);
+  expect(saved.guarded.base.brake?.vetoed?.attitude).toEqual(expected);
+  const restored = spawnSync(binary, [], {
+    input: JSON.stringify({ kind: 'restoreImu', state: { trial: saved } }),
+    encoding: 'utf8',
+  });
+  if (restored.status !== 0) throw new Error(restored.stderr);
+  expect(JSON.parse(restored.stdout)).toBeNull();
+});
+
+test('checkpoints carry calibration, braking and restart across both engines', () => {
+  const { motion } = profileScenario();
+  const trial = new ImuStopTrial();
+  const pressure = new BarometerWindow();
+  const times = [6, 15, 300, 388, 494, 1000, 1120, 1205];
+  const inputs: string[] = [];
+  const states = new Map<number, number>();
+  const expected: ReturnType<typeof trial.step>[] = [];
+  const compare: CompareImu = (event) => inputs.push(JSON.stringify(event));
+  const reference = compareTrial(trial, compare);
+  reference.guidanceLeg = {
+    ...leg,
+    getDepartureSensorMs: () => 100,
+    getMidLegStartMs: () => 0,
+  };
+  for (const [i, { sample }] of motion.entries()) {
+    if (i % 10 === 0) pressure.add(sample.timeMs, 1010 + i / 1000);
+    reference.addField(sample.timeMs, 42);
+    expected.push(reference.step(sample, true, undefined, pressure));
+    if (times.includes(i)) {
+      states.set(inputs.length, i);
+      inputs.push(
+        JSON.stringify({ kind: 'live', input: { op: 'checkpoint' } })
+      );
+    }
+  }
+  const output = spawnSync(binary, [], {
+    input: inputs.join('\n'),
+    encoding: 'utf8',
+    maxBuffer: 8 * 1024 * 1024,
+  });
+  if (output.status !== 0) throw new Error(output.stderr);
+  const rows = output.stdout.trimEnd().split('\n');
+  for (const [index, i] of states) {
+    const state = JSON.parse(rows[index]);
+    const copy = ImuStopTrial.restore(state.trial);
+    copy.guidanceLeg = reference.guidanceLeg;
+    expect(copy.lastMotionTimeMs).toBe(i * 100);
+    const next = ImuStopTrial.checkpoint(copy);
+    const resumed = spawnSync(binary, [], {
+      input: [
+        JSON.stringify({ kind: 'restoreImu', state: { trial: next } }),
+        JSON.stringify({ kind: 'live', input: { op: 'checkpoint' } }),
+      ].join('\n'),
+      encoding: 'utf8',
+    });
+    if (resumed.status !== 0) throw new Error(resumed.stderr);
+    expect(JSON.parse(resumed.stdout.split('\n')[1])).toEqual(state);
+    const window = new BarometerWindow();
+    for (let j = 0; j <= i; j += 10) window.add(j * 100, 1010 + j / 1000);
+    const series = {
+      ...window,
+      seriesId: state.trial.series,
+      observeClock: (t: number) => window.observeClock(t),
+      evidence: (t: number) => window.evidence(t),
+      recentRangeHpa: (t: number) => window.recentRangeHpa(t),
+      lastDeliveredRangeHpa: (t: number) => window.lastDeliveredRangeHpa(t),
+    };
+    for (let j = i + 1; j < Math.min(i + 151, motion.length); j++) {
+      const { sample } = motion[j];
+      if (j % 10 === 0) window.add(sample.timeMs, 1010 + j / 1000);
+      copy.addField(sample.timeMs, 42);
+      const actual = copy.step(sample, true, undefined, series);
+      expect(imuDifference(expected[j], actual)).toBeNull();
+    }
+  }
+});

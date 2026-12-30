@@ -1,7 +1,8 @@
+import { requireOptionalNativeModule } from 'expo';
 import type { createStore } from 'jotai';
 import type { TrialPressure } from './barometerWindow';
 import { imuComparisonResult } from './imuMetrics';
-import type { ImuEvent } from './imuParity';
+import type { ImuEvent, ImuState } from './imuParity';
 import type { StopTrialLeg } from './imuStopTrial';
 import {
   buildGuidanceMode,
@@ -17,9 +18,6 @@ export type Report = (
   field?: string
 ) => boolean;
 
-// Keep inputs only for the lifetime of this trial or leg. A rolling 24 s
-// window alone loses the confirmed departure and integrated distance. Never
-// replay into the ride store, a diagnostic callback or the measurement window.
 export function liveCommand<R>(session: NativeSession, input: object): R {
   try {
     const output = session.send(JSON.stringify({ kind: 'live', input }));
@@ -30,6 +28,10 @@ export function liveCommand<R>(session: NativeSession, input: object): R {
   throw new RideBridgeError('Native IMU command failed');
 }
 
+// Bound the JS replay tail even if the sensor clock stops. At 10 Hz with
+// motion and field events this amortizes one snapshot over about 13 s.
+const REPLAY_BATCH = 256;
+export const checkpointReaders = new WeakMap<object, () => ImuState>();
 export const nativeTargets = new WeakMap<object, NativeSession>();
 export const liveTargets = new WeakMap<
   object,
@@ -39,7 +41,8 @@ export const streamed = new WeakSet<NativeSession>();
 
 export function followGuidance<T extends object>(
   store: Store | undefined,
-  create: (mode: Mode, report: Report) => T,
+  owner: 'trial' | 'estimator',
+  create: (mode: Mode, report: Report, state?: ImuState) => T,
   replayInput: (target: T, input: ImuEvent) => void
 ) {
   const engine = store?.get(rideGuidanceAtom);
@@ -49,18 +52,68 @@ export function followGuidance<T extends object>(
   let restoring = false;
   let retryingPacket = false;
   let native: NativeSession | undefined;
-  // The journal stays in Rust throughout normal guidance, even on a leg
-  // change. Only recovery or a publisher handoff needs it on the JS side.
+  // Keep a detached checkpoint. Restoring TS may mutate the frame arrays
+  // again, so each retry must receive its own copy.
+  let checkpoint: string | undefined;
+  function save(state: ImuState) {
+    const valid =
+      state &&
+      typeof state === 'object' &&
+      (owner === 'trial'
+        ? 'trial' in state &&
+          Array.isArray(state.trial?.frames) &&
+          Array.isArray(state.trial.field?.samples) &&
+          Array.isArray(state.trial.field?.scores) &&
+          state.trial.guarded?.base?.detector &&
+          state.trial.baseline?.detector &&
+          state.trial.magnetic?.detector &&
+          state.trial.tunnel
+        : 'estimator' in state &&
+          state.estimator?.leg &&
+          Number.isFinite(state.estimator.x) &&
+          Number.isFinite(state.estimator.imu_x) &&
+          state.estimator.phase);
+    if (!valid) throw new RideBridgeError('Missing IMU state');
+    checkpoint = JSON.stringify(state);
+    history.length = 0;
+  }
+  function compact(target: T) {
+    try {
+      if (
+        !requireOptionalNativeModule<{ imuCheckpoint?: boolean }>('TrainLCDImu')
+          ?.imuCheckpoint
+      )
+        return;
+      const session = nativeTargets.get(target);
+      const state = session
+        ? liveCommand<ImuState>(session, { op: 'checkpoint' })
+        : checkpointReaders.get(target)?.();
+      if (state) save(state);
+    } catch {
+      // A failed read must never repeat a published decision. Keep the
+      // previous state and tail until the next successful snapshot.
+    }
+  }
+  // Older binaries still return an ordered journal. A new live session
+  // contains the prefix too, including the inputs before the subscription.
   function transfer() {
     if (!native) return;
-    const journal = liveCommand<[number, ImuEvent[]]>(native, {
+    const journal = liveCommand<[number, ImuEvent[]] | ImuState>(native, {
       op: 'take',
     });
-    if (!Array.isArray(journal) || !Array.isArray(journal[1]))
+    if (!Array.isArray(journal)) {
+      save(journal);
+      native = undefined;
+      return;
+    }
+    if (!Array.isArray(journal[1]))
       throw new RideBridgeError('Missing native IMU history');
     const [, records] = journal;
     native = undefined;
-    if (records[0]?.kind === 'resetTrial') history.length = 0;
+    if (records[0]?.kind === 'resetTrial') {
+      checkpoint = undefined;
+      history.length = 0;
+    }
     history.push((target) => {
       for (const input of records) replayInput(target, input);
     });
@@ -79,10 +132,30 @@ export function followGuidance<T extends object>(
   function restore(next: Mode) {
     restoring = true;
     try {
-      transfer();
+      try {
+        transfer();
+      } catch (error) {
+        // A lost take response (destructive on older binaries) leaves
+        // no reliable state from which to continue the leg. Also handle
+        // manual switches, where the engine has already left Rust.
+        native = undefined;
+        checkpoint = undefined;
+        history.length = 0;
+        if (owner === 'estimator') {
+          history.push((target) =>
+            replayInput(target, { kind: 'invalidate', reason: 'sample-gap' })
+          );
+        }
+        if (next === 'rust') throw error;
+        imuComparisonResult(store, null, 'error');
+      }
       mode = next;
       retryingPacket = false;
-      const target = create(next, report);
+      const target = create(
+        next,
+        report,
+        checkpoint ? JSON.parse(checkpoint) : undefined
+      );
       for (const replay of history) replay(target);
       return target;
     } finally {
@@ -90,9 +163,8 @@ export function followGuidance<T extends object>(
     }
   }
   let target: T;
-  // The native stream owns its journal until the producer has been stopped.
-  // Only replay JS-owned inputs here. A failed live control may already be in
-  // that journal, so never blindly reapply it to a running stream.
+  // A failed live control may have been applied before the response was
+  // lost. Only retry JS-owned inputs from the last acknowledged state.
   function recover<R>(error: unknown, apply: (target: T) => R): R {
     if (
       !engine ||
@@ -130,7 +202,10 @@ export function followGuidance<T extends object>(
     } catch (error) {
       result = recover(error, apply);
     }
-    if (!native && engine && replay) history.push(replay);
+    if (!native && engine && replay) {
+      history.push(replay);
+      if (history.length % REPLAY_BATCH === 0) compact(target);
+    }
     return result;
   }
   const acquire = () =>
@@ -145,25 +220,8 @@ export function followGuidance<T extends object>(
       rebuild(raw = false) {
         // Only the stopped stream may request a handoff. The next sensor
         // input must run on the restored Rust target before reconnecting.
-        try {
-          target = restore('rust');
-          retryingPacket = !raw;
-        } catch (error) {
-          if (native) {
-            // take is destructive. If its reply was lost, the remaining
-            // prefix cannot reconstruct this trial or integrate this leg.
-            // Retire the unreadable handle before the TS handoff.
-            native = undefined;
-            history.length = 0;
-            history.push((target) =>
-              replayInput(target, {
-                kind: 'invalidate',
-                reason: 'sample-gap',
-              })
-            );
-          }
-          throw error;
-        }
+        target = restore('rust');
+        retryingPacket = !raw;
       },
     }),
   });
