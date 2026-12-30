@@ -105,6 +105,7 @@ import {
 import {
   type ComparisonStop,
   ImuStopRecovery,
+  type MotionRun,
   matchesRecoveryRun,
 } from '~/utils/imuStopRecovery';
 import { getTimetableService } from '~/utils/isPass';
@@ -722,11 +723,13 @@ export const DevImuArrival = () => {
         distance,
         earlyFix,
         recover,
+        motionRun,
         comparison,
       }: {
         distance?: boolean;
         earlyFix?: LocationObject;
         recover?: boolean;
+        motionRun?: MotionRun;
         comparison?: ComparisonStop;
       } = {}
     ) => {
@@ -742,6 +745,7 @@ export const DevImuArrival = () => {
             )
           : undefined;
       if (comparison && !recovery) return false;
+      const run = recovery?.run ?? motionRun;
       const visit = store.get(telemetryEnabledAtom)
         ? rideTrace(store).context
         : undefined;
@@ -750,13 +754,16 @@ export const DevImuArrival = () => {
         context,
         recovery?.elapsed ?? elapsed,
         earlyFix,
-        recovery?.run
+        run
       );
       const applied = decision.holdReason === null;
       if (applied) {
         ride.recovery = new ImuStopRecovery(
           !!decision.recovered,
-          comparison != null
+          comparison != null,
+          decision.recovered
+            ? run?.kind === 'motion-run'
+            : ride.recovery.afterMotionRecovery
         );
         if (comparison) {
           ride.phase = 'stop';
@@ -868,15 +875,17 @@ export const DevImuArrival = () => {
         ride.awaitingMovingSpeed = false;
         ride.backgroundedWhileRunning = false;
       }
+      let motionRun: MotionRun | undefined;
       if (ride.phase === 'running') {
         if (ride.recovery.waitForMotion(phase, observation?.guardedRestart))
           return;
-        ride.recovery.observeStop(
+        const departure = store.get(activeImuDepartureAtom);
+        motionRun = ride.recovery.observeStop(
           phase,
           observation,
           timeMs,
-          phase === 'stop' &&
-            store.get(activeImuDepartureAtom)?.ambiguousStopAt != null
+          departure,
+          ride.firstDeparture
         );
         if (phase === 'running' && observation?.recoveryStopCandidate) {
           applyComparison(timeMs);
@@ -997,6 +1006,12 @@ export const DevImuArrival = () => {
           if (!ride.pendingStopArrival && !confirmedMidLegStop)
             record('before-arrival-window', timeMs);
         }
+        if (
+          ride.pendingStopArrival &&
+          (!fix || Date.now() - fix.timestamp > LOCATION_TIME_INTERVAL) &&
+          ride.recovery.waitForStopConfirmation(observation, timeMs)
+        )
+          return;
         const earlyFix =
           !ride.pendingStopArrival &&
           ride.firstDeparture &&
@@ -1016,6 +1031,7 @@ export const DevImuArrival = () => {
           applyArrival(timeMs, {
             earlyFix,
             recover: ride.pendingStopArrival,
+            motionRun,
           })
         ) {
           acceptStop(timeMs);

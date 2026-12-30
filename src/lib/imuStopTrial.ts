@@ -15,16 +15,9 @@ import {
   type MotionSample,
   type Vector,
 } from './imuShadow';
+import { FIELD_CUTOFF, featureWindowsSeconds } from './imuStopFeatures';
 
 export const STOP_MODEL_ID = forest.sourceSha256;
-const FIELD_CUTOFF = 1.4281582368892662;
-const featureWindowsSeconds = [
-  [2, 0],
-  [5, 2],
-  [8, 5],
-  [15, 8],
-  [24, 15],
-] as const;
 const floors = [0.04, 0.04, 1, 0.04, 0.04, 0.04, 1, 0.04, 0.04];
 type Frame = {
   attitude?: MotionSample['rotation'];
@@ -4154,7 +4147,7 @@ export class ImuStopTrial {
         barometer: candidatePressure ?? baroEvidence,
       }),
       // This signal cannot change the live phase by itself. Guidance can
-      // check it against an independently located *previous* stop and run.
+      // check the adjacent dwell and run against the selected timetable.
       ...(guardedRestart === 'running' &&
         guardedPhase === 'stop' &&
         effectivePhase === 'running' &&
