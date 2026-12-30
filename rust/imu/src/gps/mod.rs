@@ -50,15 +50,19 @@ pub(super) enum Input {
         accuracy: Option<f64>,
         target_speed: Option<f64>,
     },
+    Restore {
+        state: String,
+    },
     ResetClock,
     ResetFilter,
 }
 
-#[derive(Default)]
+#[derive(Default, Deserialize, Serialize)]
 pub(super) struct Pipeline {
     last_timestamp: f64,
     filter: Filter,
     accepted: Option<Point>,
+    #[serde(skip)]
     route: Vec<Station>,
 }
 
@@ -87,7 +91,19 @@ impl Pipeline {
         Ok(())
     }
 
-    pub(super) fn send(&mut self, input: Input) -> Result<String, String> {
+    // Acknowledgement and checkpoint travel in the same reply. Keep the
+    // ordered route out of this bounded snapshot; the app already owns it.
+    pub(super) fn request(&mut self, input: Input, checkpoint: bool) -> Result<String, String> {
+        let reply = self.send(input)?;
+        if checkpoint {
+            let state = json(&self)?;
+            Ok(format!("[{reply},{}]", json(state)?))
+        } else {
+            Ok(reply)
+        }
+    }
+
+    fn send(&mut self, input: Input) -> Result<String, String> {
         // Only eligible deliveries may advance the app's stateful ETA hold.
         match input {
             Input::Begin {
@@ -110,6 +126,11 @@ impl Pipeline {
             Input::Fix(fix) => {
                 let delivery = self.begin(fix.timestamp, fix.now_ms).map(|_| fix);
                 return self.result(delivery);
+            }
+            Input::Restore { state } => {
+                let mut restored: Self = serde_json::from_str(&state).map_err(|e| e.to_string())?;
+                restored.route = std::mem::take(&mut self.route);
+                *self = restored;
             }
             Input::ResetClock => {
                 self.last_timestamp = 0.;
@@ -194,6 +215,40 @@ mod tests {
         a.send(r#"{"kind":"gps","op":"resetFilter"}"#).unwrap();
         assert_eq!(a.send(NEAREST).unwrap(), "null");
         assert_eq!(a.send(FIELD).unwrap(), "false");
+    }
+
+    #[test]
+    fn recovery_keeps_underground_and_speed_history_separate_from_route() {
+        use serde_json::{Value, json};
+        for ios in [true, false] {
+            let mut expected = Session::default();
+            let mut actual = Session::default();
+            for i in 1..=80 {
+                let mut input: Value = serde_json::from_str(FIX).unwrap();
+                input["ios"] = json!(ios);
+                input["timestamp"] = json!(i * 1000);
+                input["nowMs"] = json!(i * 1000);
+                input["accuracy"] = json!(if i == 6 { 1500 } else { 12 });
+                input["point"]["latitude"] = json!(35. + (i / 24) as f64 + i as f64 * 0.0001);
+                input["etaRejected"] = json!(i == 7);
+                let uninterrupted = expected.send(&input.to_string()).unwrap();
+                actual.send(ROUTE).unwrap();
+                input["checkpoint"] = json!(true);
+                let reply = actual.send(&input.to_string()).unwrap();
+                let (answer, state): (Value, String) = serde_json::from_str(&reply).unwrap();
+                assert_eq!(
+                    answer,
+                    serde_json::from_str::<Value>(&uninterrupted).unwrap()
+                );
+                let saved: Value = serde_json::from_str(&state).unwrap();
+                assert!(saved.get("route").is_none());
+                assert!(saved["filter"]["history"].as_array().unwrap().len() <= 12);
+                actual = Session::default();
+                actual
+                    .send(&json!({"kind":"gps","op":"restore","state":state}).to_string())
+                    .unwrap();
+            }
+        }
     }
 
     #[test]

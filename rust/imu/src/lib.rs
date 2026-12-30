@@ -158,7 +158,12 @@ enum Event {
     Live {
         input: live::Input,
     },
-    Gps(gps::Input),
+    Gps {
+        #[serde(flatten)]
+        input: gps::Input,
+        #[serde(default)]
+        checkpoint: bool,
+    },
     DeviceMotion {
         data: sensor::Measurement,
         received_at_ms: Option<f64>,
@@ -248,7 +253,7 @@ impl Session {
         // and applying it: both happen under this session's single send lock.
         self.live.record_control(&event);
         match event {
-            Gps(input) => return self.gps.send(input),
+            Gps { input, checkpoint } => return self.gps.request(input, checkpoint),
             Live { input } => return self.live_input(input, received),
             DeviceMotion {
                 data,

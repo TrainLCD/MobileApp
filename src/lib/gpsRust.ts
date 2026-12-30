@@ -2,14 +2,15 @@ import type { LocationObject } from 'expo-location';
 import type { Station } from '~/@types/graphql';
 import type { LocationProcessingOutcome } from '~/utils/locationDeliveryDiagnostics';
 import { memoizeLastCalls } from '~/utils/memoizeLastCalls';
-import { openRideSession } from './rideSession';
+import { openRideSession, RideBridgeError } from './rideSession';
 
 type Point = { latitude: number; longitude: number };
 type Stop = { id: number | null; point: Point | null };
 type Preferred = { station: Stop; routeIndex: number | null };
 type Radii = { arrivedThreshold: number; approachingThreshold: number };
 type Clock = { timestamp: number | null; nowMs: number };
-export type GpsEvent = { kind: 'gps' } & (
+export type GpsEvent = { kind: 'gps'; checkpoint?: boolean } & (
+  | { op: 'restore'; state: string }
   | { op: 'resetClock' | 'resetFilter' }
   | ({ op: 'probe' } & Clock)
   | ({
@@ -82,9 +83,68 @@ export const gpsComparison = (): ReturnType<
 > => null;
 
 let session: ReturnType<typeof openRideSession> | undefined;
+let checkpoint: string | undefined;
+let cachedRoute: Extract<GpsEvent, { op: 'route' }> | undefined;
+let legacy = false;
+
+function openGps() {
+  const next = openRideSession();
+  if (
+    checkpoint &&
+    next({ kind: 'gps', op: 'restore', state: checkpoint }) !== null
+  )
+    throw new RideBridgeError('Invalid GPS restore');
+  if (cachedRoute && next(cachedRoute) !== null)
+    throw new RideBridgeError('Invalid GPS route');
+  return next;
+}
+
+function request<T>(event: GpsEvent): T {
+  session ??= openGps();
+  if (event.op === 'route') {
+    const reply = session<T>(event);
+    if (reply !== null) throw new RideBridgeError('Invalid GPS route');
+    cachedRoute = event;
+    return reply;
+  }
+  if (
+    legacy ||
+    event.op === 'probe' ||
+    event.op === 'nearest' ||
+    event.op === 'threshold' ||
+    event.op === 'effective'
+  )
+    return session<T>(event);
+  const reply = session<T | [T, string]>({ ...event, checkpoint: true });
+  if (!Array.isArray(reply)) {
+    // Older native binaries ignore the checkpoint request. Keep the original
+    // session rather than silently resetting its filter on the next error.
+    if (checkpoint !== undefined)
+      throw new RideBridgeError('Missing GPS state');
+    legacy = true;
+    return reply;
+  }
+  if (reply.length !== 2 || typeof reply[1] !== 'string' || !reply[1])
+    throw new RideBridgeError('Invalid GPS state');
+  checkpoint = reply[1];
+  return reply[0];
+}
+
 function send<T = void>(event: GpsEvent): T {
-  session ??= openRideSession();
-  return session<T>(event);
+  try {
+    return request<T>(event);
+  } catch (error) {
+    if (legacy || !(error instanceof RideBridgeError)) throw error;
+    // A lost reply may have advanced the native delivery clock. Retry only
+    // the bridge event, never the ETA hold, location publication or notices.
+    session = undefined;
+    try {
+      return request<T>(event);
+    } catch (retryError) {
+      session = undefined;
+      throw retryError;
+    }
+  }
 }
 let route: Station[] | undefined;
 let indices = new Map<Station, number>();

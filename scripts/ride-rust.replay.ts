@@ -1701,3 +1701,84 @@ test.each([
     stream?.remove();
   }
 );
+
+test.each(['begin', 'finish', 'nearest', 'route', 'resetClock', 'resetFilter'])(
+  'a lost GPS %s reply preserves the clock, filter and route exactly once',
+  (fault) => {
+    jest.isolateModules(() => {
+      const expo = require('expo') as typeof import('expo');
+      let lose = false;
+      class Gps extends CliSession {
+        send(event: string) {
+          const reply = super.send(event);
+          if (lose && JSON.parse(event).op === fault) {
+            lose = false;
+            return undefined;
+          }
+          return reply;
+        }
+      }
+      jest
+        .mocked(expo.requireNativeModule)
+        .mockReturnValue({ ImuSession: Gps });
+      const { gpsEngine, gpsGeometry } =
+        require('~/lib/gpsRust') as typeof import('~/lib/gpsRust');
+      const first = fix(1000, 35);
+      const route = [createStation(9, { latitude: 35, longitude: 139 })];
+      gpsEngine.begin(first, 1000, null);
+      gpsEngine.finish(first, true, false);
+      expect(gpsGeometry.nearest(route, first)).toBe(route[0]);
+      lose = true;
+      if (fault === 'resetClock') gpsEngine.resetClock();
+      if (fault === 'resetFilter') gpsEngine.resetFilter();
+      expect(gpsEngine.probe(1000, 2000)).toBe(fault === 'resetClock');
+      const second = fix(2000, 35.0001);
+      expect(gpsEngine.begin(second, 2000, 1500)).toBe('accepted');
+      const output = gpsEngine.finish(second, true, false);
+      expect(output.point?.latitude).toBeCloseTo(
+        fault === 'resetFilter' ? 35.0001 : 35.00008,
+        9
+      );
+      expect(output.history).toHaveLength(fault === 'resetFilter' ? 1 : 2);
+      if (fault === 'route')
+        expect(gpsGeometry.nearest([], second)).toBeUndefined();
+      expect(gpsGeometry.nearest(route, second)).toBe(route[0]);
+      expect(gpsEngine.begin(second, 2000, null)).toBe('rejectedAsDuplicate');
+      expect(operations.filter((op) => op === 'restore')).toHaveLength(1);
+      expect(lose).toBe(false);
+    });
+  }
+);
+
+test('GPS discards a failed replacement and can recover on the next delivery', () => {
+  jest.isolateModules(() => {
+    const expo = require('expo') as typeof import('expo');
+    let failures = 0;
+    class Gps extends CliSession {
+      send(event: string) {
+        const reply = super.send(event);
+        if (failures > 0) {
+          failures--;
+          return undefined;
+        }
+        return reply;
+      }
+    }
+    jest.mocked(expo.requireNativeModule).mockReturnValue({ ImuSession: Gps });
+    const { gpsEngine } =
+      require('~/lib/gpsRust') as typeof import('~/lib/gpsRust');
+    gpsEngine.begin(fix(1000, 35), 1000, null);
+    failures = 2;
+    expect(() => gpsEngine.begin(fix(2000, 35), 2000, null)).toThrow('gps');
+    expect(gpsEngine.probe(1000, 2000)).toBe(false);
+    expect(gpsEngine.begin(fix(2000, 35), 2000, null)).toBe('accepted');
+    expect(operations).toEqual([
+      'begin',
+      'begin',
+      'restore',
+      'restore',
+      'probe',
+      'begin',
+    ]);
+  });
+});
