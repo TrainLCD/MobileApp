@@ -122,6 +122,20 @@ function outgoingPlatformId(store: Store, id: number | null | undefined) {
   if (ahead && sameStop(stations[index], ahead)) return ahead.id;
 }
 
+function recoveryCounts() {
+  return {
+    gpsRecoverySuccesses: 0,
+    gpsRecoveryFailures: 0,
+    gpsRecoveryTotalMs: 0,
+    guidanceRecoverySuccesses: 0,
+    guidanceRecoveryFailures: 0,
+    guidanceRecoveryTotalMs: 0,
+    imuRecoverySuccesses: 0,
+    imuRecoveryFailures: 0,
+    imuRecoveryTotalMs: 0,
+  };
+}
+
 export function measureRide(store: Store) {
   const engine = store.get(rideGuidanceAtom);
   const runId = nextId();
@@ -131,6 +145,7 @@ export function measureRide(store: Store) {
   let mode = engine.mode;
   let start = sample(engine.energyMeter, mode);
   let finishImu = startImuWindow(store);
+  let recovery = recoveryCounts();
   let durations: number[] = [];
   const rustDurations: number[] = [];
   const typescriptDurations: number[] = [];
@@ -167,6 +182,7 @@ export function measureRide(store: Store) {
       final,
       ...interval(start, end),
       ...imu,
+      ...recovery,
       ...processingTimes(durations, queries, notices),
       ...(mode === 'compare' && comparisonTimes()),
     };
@@ -188,9 +204,15 @@ export function measureRide(store: Store) {
     durations = [];
     rustDurations.length = typescriptDurations.length = 0;
     queries = notices = 0;
+    recovery = recoveryCounts();
   }
 
   engine.metrics = {
+    recovery(source, success, ms) {
+      if (success) recovery[`${source}RecoverySuccesses`]++;
+      else recovery[`${source}RecoveryFailures`]++;
+      recovery[`${source}RecoveryTotalMs`] += ms;
+    },
     switched: (change) => close(false, change),
     compared(rustMs, typescriptMs) {
       rustDurations.push(rustMs);

@@ -1,7 +1,9 @@
 import type { LocationObject } from 'expo-location';
 import type { Station } from '~/@types/graphql';
+import { store } from '~/store';
 import type { LocationProcessingOutcome } from '~/utils/locationDeliveryDiagnostics';
 import { memoizeLastCalls } from '~/utils/memoizeLastCalls';
+import { rideGuidanceAtom } from './rideGuidance/engine';
 import { openRideSession, RideBridgeError } from './rideSession';
 
 type Point = { latitude: number; longitude: number };
@@ -139,7 +141,9 @@ function send<T = void>(event: GpsEvent): T {
     // the bridge event, never the ETA hold, location publication or notices.
     session = undefined;
     try {
-      return request<T>(event);
+      return store
+        .get(rideGuidanceAtom)
+        .measureRecovery('gps', () => request<T>(event));
     } catch (retryError) {
       session = undefined;
       throw retryError;

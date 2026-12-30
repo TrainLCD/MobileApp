@@ -174,7 +174,7 @@ export function startNativeRide(
       options.resume
     ) {
       try {
-        switchToRawMotion();
+        engine.measureRecovery('imu', switchToRawMotion);
       } catch {
         fail();
         return;
@@ -376,11 +376,13 @@ export function startNativeRide(
         ) {
           remove();
           try {
-            if (repeated) switchToRawMotion();
-            else {
-              owner.rebuild();
-              awaitingUpdate.add(trial);
-            }
+            engine.measureRecovery('imu', () => {
+              if (repeated) switchToRawMotion();
+              else {
+                owner.rebuild();
+                awaitingUpdate.add(trial);
+              }
+            });
             imuComparisonResult(store, null, 'error');
             engine.recordImuRecovery();
           } catch {

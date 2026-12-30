@@ -75,6 +75,19 @@ const configured = configuredMode || 'rust';
 export const buildGuidanceMode: Mode =
   configured === 'rust' || configured === 'compare' ? configured : 'typescript';
 
+export type RecoverySource = 'gps' | 'guidance' | 'imu';
+
+function validDecision(output: Decision) {
+  return (
+    !!output?.state?.notified &&
+    Number.isSafeInteger(output.state.epoch) &&
+    typeof output.state.arrived === 'boolean' &&
+    typeof output.acceptFix === 'boolean' &&
+    Array.isArray(output.notices) &&
+    typeof output.reason === 'string'
+  );
+}
+
 export type ModeChange = {
   fromMode: Mode;
   toMode: Mode;
@@ -202,6 +215,7 @@ export class RideGuidance {
   // Independent of the optional in-memory recording. Never retain inputs here.
   energyMeter?: EnergyMeter;
   metrics?: {
+    recovery(source: RecoverySource, success: boolean, ms: number): void;
     switched(change: ModeChange): void;
     compared(rustMs: number, typescriptMs: number): void;
     measured(elapsed: number, notices: number | null): void;
@@ -354,18 +368,38 @@ export class RideGuidance {
     return this.native;
   }
 
+  // Complete the measurement before rollback closes the failing window.
+  measureRecovery<T>(source: RecoverySource, retry: () => T): T {
+    const metrics = this.metrics;
+    if (!metrics) return retry();
+    const start = performance.now();
+    let success = false;
+    try {
+      const result = retry();
+      success = true;
+      return result;
+    } finally {
+      metrics.recovery(source, success, Math.max(0, performance.now() - start));
+    }
+  }
+
   // The first call may have committed in Rust and lost its reply. Only the
   // last published checkpoint is authoritative. Never retry on that object,
   // or re-enter send() and change the pending OS notifications twice.
   private invoke<T>(
-    event: Exclude<GuidanceEvent, { kind: 'restoreGuidance' }>
+    event: Exclude<GuidanceEvent, { kind: 'restoreGuidance' }>,
+    valid: (answer: T) => boolean
   ): T {
     try {
       return this.session()<T>(event);
     } catch (error) {
       if (this.selected !== 'rust') throw error;
       this.native = undefined;
-      const result = this.session()<T>(event);
+      const result = this.measureRecovery('guidance', () => {
+        const reply = this.session()<T>(event);
+        if (!valid(reply)) throw new Error('Invalid retry response');
+        return reply;
+      });
       this.failures++;
       return result;
     }
@@ -395,10 +429,13 @@ export class RideGuidance {
     let answer: Answers[Q['op']];
     let rustMs: number | undefined;
     try {
-      answer = this.invoke<Answers[Q['op']]>({
-        kind: 'rideQuery',
-        query: input,
-      });
+      answer = this.invoke<Answers[Q['op']]>(
+        {
+          kind: 'rideQuery',
+          query: input,
+        },
+        (reply) => validAnswer(input, reply)
+      );
       if (start !== undefined && this.selected === 'compare')
         rustMs = performance.now() - start;
       if (!validAnswer(input, answer)) throw new Error('Invalid query result');
@@ -487,24 +524,19 @@ export class RideGuidance {
       let rust: Decision | undefined;
       let rustMs: number | undefined;
       try {
-        const output = this.invoke<Decision>({
-          kind: 'guidance',
-          action,
-          at,
-          epoch,
-          previous,
-        });
+        const output = this.invoke<Decision>(
+          {
+            kind: 'guidance',
+            action,
+            at,
+            epoch,
+            previous,
+          },
+          validDecision
+        );
         if (start !== undefined && this.selected === 'compare')
           rustMs = performance.now() - start;
-        if (
-          !output?.state?.notified ||
-          !Number.isSafeInteger(output.state.epoch) ||
-          typeof output.state.arrived !== 'boolean' ||
-          typeof output.acceptFix !== 'boolean' ||
-          !Array.isArray(output.notices) ||
-          typeof output.reason !== 'string'
-        )
-          throw new Error('Invalid ride decision');
+        if (!validDecision(output)) throw new Error('Invalid ride decision');
         rust = output;
       } catch {
         // An invalid decision or exhausted recovery budget requires rollback.

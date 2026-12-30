@@ -1781,6 +1781,13 @@ test.each(['begin', 'finish', 'nearest', 'route', 'resetClock', 'resetFilter'])(
         .mockReturnValue({ ImuSession: Gps });
       const { gpsEngine, gpsGeometry } =
         require('~/lib/gpsRust') as typeof import('~/lib/gpsRust');
+      const { store } = require('~/store') as typeof import('~/store');
+      const { rideGuidanceAtom } =
+        require('~/lib/rideGuidance/engine') as typeof import('~/lib/rideGuidance/engine');
+      const recovery = jest.spyOn(
+        store.get(rideGuidanceAtom),
+        'measureRecovery'
+      );
       const first = fix(1000, 35);
       const route = [createStation(9, { latitude: 35, longitude: 139 })];
       gpsEngine.begin(first, 1000, null);
@@ -1804,6 +1811,8 @@ test.each(['begin', 'finish', 'nearest', 'route', 'resetClock', 'resetFilter'])(
       expect(gpsEngine.begin(second, 2000, null)).toBe('rejectedAsDuplicate');
       expect(operations.filter((op) => op === 'restore')).toHaveLength(1);
       expect(lose).toBe(false);
+      expect(recovery).toHaveBeenCalledTimes(1);
+      expect(recovery).toHaveBeenCalledWith('gps', expect.any(Function));
     });
   }
 );

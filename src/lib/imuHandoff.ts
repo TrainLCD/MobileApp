@@ -103,8 +103,10 @@ export function followGuidance<T extends object>(
     imuComparisonResult(store, null, 'error');
     if (!native && !retryingPacket) {
       try {
-        target = restore('rust');
-        const result = apply(target);
+        const result = engine.measureRecovery('imu', () => {
+          target = restore('rust');
+          return apply(target);
+        });
         engine.recordImuRecovery();
         return result;
       } catch (retryError) {
