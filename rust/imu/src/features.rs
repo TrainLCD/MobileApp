@@ -870,6 +870,7 @@ pub(super) enum ProjectedRelease {
     QuietRebound,
     TurningRebound,
     GradualBrake([f64; 2]),
+    AfterTurn([f64; 2]),
 }
 
 // See hasProjectedRelease. Use a common horizontal plane even when the
@@ -923,6 +924,31 @@ pub(super) fn projected_release(frames: &[Frame], now: f64, pattern: ProjectedRe
     for (out, pair) in forces.iter_mut().zip(bins.windows(2)) {
         let count = (pair[0].count + pair[1].count) as f64;
         *out = (pair[0].sum + pair[1].sum) * (1. / count);
+    }
+    if let ProjectedRelease::AfterTurn([x, y]) = pattern {
+        // Three consecutive eight-second intervals: braking, handling, rest.
+        let prior = Vector { x, y, z: 0. };
+        let (brake, fading) = (forces[10], forces[8]);
+        let (a, b) = (brake.norm(), fading.norm());
+        let min_brake = DEPARTURE_ACCEL * DEPARTURE_SECONDS / (2. * WIDTH);
+        return b >= DEPARTURE_ACCEL / 2.
+            && b < a * 0.85
+            && brake.dot(fading) >= COHERENCE * a * b
+            && prior.dot(brake) <= -min_brake
+            && prior.dot(fading) <= -min_brake
+            && bins[4..8]
+                .iter()
+                .all(|bin| prior.dot(bin.sum) < bin.count as f64 * DEPARTURE_ACCEL)
+            && bins[4..8]
+                .iter()
+                .any(|bin| bin.rotation > bin.count as f64 * MAX_ROTATION)
+            && forces[4..7]
+                .iter()
+                .all(|force| force.norm() < DEPARTURE_ACCEL)
+            && bins[..4].iter().all(|bin| {
+                bin.rotation <= bin.count as f64 * MAX_ROTATION
+                    && bin.energy < bin.count as f64 * DEPARTURE_ACCEL.powi(2)
+            });
     }
     if matches!(pattern, ProjectedRelease::QuietRebound) {
         if turning {
