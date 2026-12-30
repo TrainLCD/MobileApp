@@ -1197,6 +1197,7 @@ test.each([
   'corruptDistanceTime',
   'corruptMissing',
   'corruptEstimate',
+  'corruptDepartureEstimate',
   'corruptPair',
   'corruptPartial',
   'corruptField',
@@ -1320,6 +1321,53 @@ test.each([
     expect(stream).toBeDefined();
     const [id, t, d] = startRide.mock.calls[0];
     const [, emit] = (addListener as jest.Mock).mock.calls[0];
+    if (failure === 'corruptDepartureEstimate') {
+      // Use the departure fixture from imuStopTrial.test.ts. The restored
+      // classifier is already running and will not announce this edge again.
+      let result: unknown;
+      for (let i = 0; i <= 50; i++) {
+        const timestamp = i / 10;
+        const x = i < 40 ? 0 : 0.5;
+        result = liveCommand(t, {
+          op: 'motion',
+          distance: false,
+          data: {
+            acceleration: { timestamp, x, y: 0, z: 0 },
+            accelerationIncludingGravity: { timestamp, x, y: 0, z: 9.81 },
+            rotationRate: { timestamp, alpha: 0, beta: 0, gamma: 0 },
+          },
+        });
+      }
+      const departure = {
+        guardedRestart: 'running',
+        accelerationStartMs: 3900,
+      };
+      expect(result).toMatchObject({ timeMs: 5000, decision: departure });
+      const packet = {
+        id,
+        trial: JSON.stringify(result),
+        distance: JSON.stringify({
+          timeMs: 5000,
+          estimate: { arrivalCandidate: true },
+        }),
+      };
+      emit(packet);
+      emit(packet);
+      expect(clock).not.toHaveBeenCalled();
+      expect(accept).toHaveBeenCalledTimes(1);
+      expect(accept).toHaveBeenCalledWith({
+        timeMs: 5000,
+        decision: expect.objectContaining(departure),
+        gap: false,
+        reset: false,
+        estimate: undefined,
+      });
+      expect(engine.status).toMatchObject({ mode: 'typescript', failures: 1 });
+      expect(trial.lastMotionTimeMs).toBe(5000);
+      expect(retry).not.toHaveBeenCalled();
+      expect(finish().imuBridgeErrors).toBe(1);
+      return;
+    }
     if (failure.startsWith('corrupt')) {
       const estimate = distance.snapshot();
       const update = {

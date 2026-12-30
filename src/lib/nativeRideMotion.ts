@@ -463,11 +463,17 @@ export function startNativeRide(
               throw new Error('Invalid distance clock');
             // An old estimator can still have queued results after a leg change.
             if (!belongsToDistance(traveled.timeMs)) traveled = null;
-            else if (
-              (result !== null && result.timeMs !== traveled.timeMs) ||
-              !validEstimate(traveled.estimate)
-            )
-              throw new Error('Invalid native distance');
+            else if (result !== null && result.timeMs !== traveled.timeMs)
+              throw new Error('Mismatched native clocks');
+            else if (!validEstimate(traveled.estimate)) {
+              // Restoring this trial will not emit its transition again.
+              // Keep the validated edge and let accept advance the clock.
+              if (!result?.decision && !result?.gap && !result?.invalid)
+                throw new Error('Invalid native distance');
+              partial = true;
+              traveled = null;
+              fail();
+            }
           }
         } catch {
           fail();
