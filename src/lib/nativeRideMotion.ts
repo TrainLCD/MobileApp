@@ -76,6 +76,7 @@ type Options = {
   diagnostic: (entry: StopScoreDiagnostic) => void;
   accept: (update: NativeUpdate) => void;
   clock: (time: number) => void;
+  resume?: () => void;
   retry: (
     data: Parameters<typeof readMotionSample>[0],
     completed?: TrialUpdate | null
@@ -90,6 +91,11 @@ export type RideSubscription = {
 };
 let sequence = 0;
 let currentId = '';
+// Don't loop if the replacement stream fails before delivering any update.
+const awaitingUpdate = new WeakSet<RideTrial>();
+// On recurring stream errors keep Rust as the publisher but use the raw
+// Expo subscription (as in recording). A new trial can use the stream again.
+const rawTrials = new WeakSet<RideTrial>();
 
 // A native listener is separate from Expo's raw recording/waveform listeners.
 // A queued event from an earlier leg must not update its successor.
@@ -100,7 +106,11 @@ export function startNativeRide(
   let options = { ...initial };
   const { store, trial } = options;
   const engine = store.get(rideGuidanceAtom);
-  if (engine.mode !== 'rust' || !liveTargets.has(trial)) {
+  if (
+    engine.mode !== 'rust' ||
+    !liveTargets.has(trial) ||
+    rawTrials.has(trial)
+  ) {
     previous?.prepare?.(null);
     return;
   }
@@ -110,6 +120,8 @@ export function startNativeRide(
   const id = String(++sequence);
   const dispose: (() => void)[] = [];
   let closed = false;
+  let connected = false;
+  let stopped = false;
   let partial = false;
   let paused = false;
   let stop: (() => void) | undefined;
@@ -134,6 +146,43 @@ export function startNativeRide(
       engine.rollbackImu('bridge_error');
     }
     remove();
+  }
+  function switchToRawMotion() {
+    remove();
+    if (!stopped) throw new Error('Producer still active');
+    // Both objects must leave streamed mode. Otherwise JS inputs would be
+    // journaled by a detached producer and could be replayed twice.
+    for (const target of [trial, options.distance]) {
+      if (!target) continue;
+      const owner = liveTargets.get(target);
+      if (!owner) throw new Error('Missing IMU owner');
+      owner.rebuild(true);
+    }
+    rawTrials.add(trial);
+    awaitingUpdate.delete(trial);
+  }
+  function controlFailed() {
+    if (closed) return;
+    // Context and pressure are snapshots. The raw path reads them directly
+    // on each sample, so an ambiguous acknowledgement needs no reapplication.
+    if (
+      connected &&
+      !closed &&
+      currentId === id &&
+      engine.mode === 'rust' &&
+      options.current() &&
+      options.resume
+    ) {
+      try {
+        engine.measureRecovery('imu', switchToRawMotion);
+      } catch {
+        fail();
+        return;
+      }
+      imuComparisonResult(store, null, 'error');
+      engine.recordImuRecovery();
+      options.resume();
+    } else fail();
   }
   try {
     const bridge = requireNativeModule<Bridge>('TrainLCDImu');
@@ -197,7 +246,7 @@ export function startNativeRide(
           wakeAfterMs: options.wakeAfterMs(),
         });
       } catch {
-        fail();
+        controlFailed();
       }
     };
     let releasePressure: (() => void) | undefined;
@@ -214,7 +263,7 @@ export function startNativeRide(
             samples: window?.readings() ?? [],
           });
         } catch {
-          fail();
+          controlFailed();
         }
       };
       releasePressure = window?.follow({
@@ -223,7 +272,7 @@ export function startNativeRide(
           try {
             return clock();
           } catch {
-            fail();
+            controlFailed();
             return null;
           }
         },
@@ -295,26 +344,65 @@ export function startNativeRide(
         // The completed trial belongs to the visit, but a failed distance
         // sample belongs only to the estimator that received it.
         partial = packet.trial != null;
-        fail();
-        if (packet.field) {
-          const field = JSON.parse(packet.field);
-          withReceipt(store, receipt, () =>
-            trial.addField(field.timeMs, field.magnitude)
-          );
+        let data: Parameters<typeof readMotionSample>[0] | undefined;
+        let field: { timeMs: number; magnitude: number } | undefined;
+        try {
+          data = packet.retry ? JSON.parse(packet.retry) : undefined;
+          field = packet.field ? JSON.parse(packet.field) : undefined;
+          result = partial ? JSON.parse(packet.trial) : null;
+        } catch {
+          fail();
           return;
         }
-        if (!packet.retry) return;
-        const data: Parameters<typeof readMotionSample>[0] = JSON.parse(
-          packet.retry
-        );
-        result = partial ? JSON.parse(packet.trial) : null;
+        const time = getMotionSampleTimeMs(data?.acceleration?.timestamp);
+        const retry = !partial || belongsToDistance(time);
+        const failed = partial ? options.distance : trial;
+        const owner = failed && liveTargets.get(failed);
+        // Both platforms stop producing before sending this packet. Drain
+        // timings and detach the old listener before taking the journal.
+        // Never transfer a late distance failure to the next leg.
+        const repeated = awaitingUpdate.has(trial);
+        const pendingTime = time ?? field?.timeMs;
+        const fresh =
+          pendingTime != null &&
+          Number.isFinite(pendingTime) &&
+          (options.previousMs == null || pendingTime > options.previousMs);
         if (
-          !partial ||
-          belongsToDistance(getMotionSampleTimeMs(data.acceleration?.timestamp))
+          owner &&
+          options.resume &&
+          retry &&
+          (data || field) &&
+          (!repeated || fresh)
         ) {
-          withReceipt(store, receipt, () =>
-            options.retry(data, partial ? result : undefined)
-          );
+          remove();
+          try {
+            engine.measureRecovery('imu', () => {
+              if (repeated) switchToRawMotion();
+              else {
+                owner.rebuild();
+                awaitingUpdate.add(trial);
+              }
+            });
+            imuComparisonResult(store, null, 'error');
+            engine.recordImuRecovery();
+          } catch {
+            fail();
+          }
+        } else fail();
+        if (field) {
+          const { timeMs, magnitude } = field;
+          withReceipt(store, receipt, () => trial.addField(timeMs, magnitude));
+        }
+        if (retry) {
+          // A failed iOS field update also carries the unprocessed motion.
+          // A completed trial is never classified twice on a distance error.
+          if (data) {
+            const sample = data;
+            withReceipt(store, receipt, () =>
+              options.retry(sample, partial ? result : undefined)
+            );
+          }
+          if (engine.mode === 'rust' && options.current()) options.resume?.();
           return;
         }
         // Deliver a queued phase change below without feeding the new estimator.
@@ -334,6 +422,7 @@ export function startNativeRide(
         (options.previousMs != null && sensorMs <= options.previousMs)
       )
         return;
+      awaitingUpdate.delete(trial);
       const decision = result?.decision ?? null;
       if (result) {
         if (result.invalid) options.leg.onInvalidMotion?.();
@@ -395,6 +484,7 @@ export function startNativeRide(
         currentId = '';
         bridge.stopRide(id);
         android?.setRideStream('', false);
+        stopped = true;
       }
       if (!paused) advanceClock();
     };
@@ -435,6 +525,9 @@ export function startNativeRide(
       const changedDistance = options.distance !== next.distance;
       const changedMagnetic = options.magnetic !== next.magnetic;
       // Keep the delivered clock distinct from the most recent native sample.
+      // While rebinding, the caller does not own the next subscription yet.
+      // Never call its resume callback synchronously from context().
+      connected = false;
       options = { ...next, previousMs: options.previousMs ?? next.previousMs };
       try {
         // Freeze the producer before reading the final clock of the previous
@@ -456,6 +549,7 @@ export function startNativeRide(
       } catch {
         fail();
       }
+      connected = !closed;
       return !closed;
     };
     try {
@@ -468,6 +562,7 @@ export function startNativeRide(
     }
     currentId = id;
     context();
+    connected = !closed;
     return closed ? undefined : { remove, context, prepare, refresh };
   } catch {
     fail();

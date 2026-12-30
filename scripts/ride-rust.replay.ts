@@ -897,8 +897,11 @@ describe('ride guidance checkpoints', () => {
       expect(arrival.notices).toEqual([
         { kind: 'arrival', station: stop, at: 11251 },
       ]);
-      expect(warn).toHaveBeenCalledTimes(1);
-      expect(ride.status).toMatchObject({ mode: 'typescript', failures: 1 });
+      expect(warn).toHaveBeenCalledTimes(mode === 'rust' ? 0 : 1);
+      expect(ride.status).toMatchObject({
+        mode: mode === 'rust' ? 'rust' : 'typescript',
+        failures: 1,
+      });
       expect(ride.send(clock, 11252).notices).toEqual([]);
       ride.switchTo('rust');
       expect(ride.send(clock, 11253).notices).toEqual([]);
@@ -907,7 +910,7 @@ describe('ride guidance checkpoints', () => {
   );
 
   it.each(['rust', 'compare'] as const)(
-    'never resubmits an update whose native reply is missing in %s mode',
+    'never retries on the same session after a missing reply in %s mode',
     (mode) => {
       const ride = new RideGuidance();
       ride.switchTo(mode);
@@ -922,17 +925,48 @@ describe('ride guidance checkpoints', () => {
           return undefined;
         });
       const arrival = ride.send(clock, 11251);
-      expect(operations).toEqual(['update', 'update', 'update']);
+      expect(operations).toEqual([
+        'update',
+        'update',
+        'update',
+        ...(mode === 'rust' ? ['restoreGuidance', 'update'] : []),
+      ]);
       expect(arrival.notices).toEqual([
         { kind: 'arrival', station: stop, at: 11251 },
       ]);
-      expect(warn).toHaveBeenCalledTimes(1);
-      expect(ride.status).toMatchObject({ mode: 'typescript', failures: 1 });
+      expect(warn).toHaveBeenCalledTimes(mode === 'rust' ? 0 : 1);
+      expect(ride.status).toMatchObject({
+        mode: mode === 'rust' ? 'rust' : 'typescript',
+        failures: 1,
+      });
       ride.switchTo('rust');
       expect(ride.send(clock, 11252).notices).toEqual([]);
       expect(ride.status).toMatchObject({ mode: 'rust', failures: 1 });
     }
   );
+
+  it('rolls back once if restoring the checkpoint also fails', () => {
+    const ride = new RideGuidance('rust');
+    ride.send(route, 1000);
+    ride.send(sample, 2000);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const send = jest
+      .spyOn(CliSession.prototype, 'send')
+      .mockImplementationOnce(() => {
+        throw new Error('lost');
+      })
+      .mockImplementationOnce(() => {
+        throw new Error('unavailable');
+      });
+    expect(ride.send(clock, 11251).notices).toEqual([
+      { kind: 'arrival', station: stop, at: 11251 },
+    ]);
+    expect(ride.send(clock, 11252).notices).toEqual([]);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(send.mock.calls[1][0])[0]).toBe('restoreGuidance');
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(ride.status).toMatchObject({ mode: 'typescript', failures: 1 });
+  });
 
   it.each(['rust', 'compare'] as const)(
     'retires an invalid platform answer before indexing the route in %s mode',
@@ -1011,8 +1045,81 @@ describe('ride guidance checkpoints', () => {
   });
 });
 
-test.each([false, true])(
-  'native ride filters quiet events and retains both histories on handoff (failure=%s)',
+test('Rust restores trial and distance after a lost reply without replaying metrics or diagnostics', () => {
+  const expo = require('expo') as typeof import('expo');
+  jest
+    .mocked(expo.requireNativeModule)
+    .mockReturnValue({ ImuSession: CliSession });
+  const { createStore } = require('jotai') as typeof import('jotai');
+  const { rideGuidanceAtom } =
+    require('~/lib/rideGuidance/engine') as typeof import('~/lib/rideGuidance/engine');
+  const { rideEstimator, rideTrial } =
+    require('~/lib/imuRust') as typeof import('~/lib/imuRust');
+  const { startImuWindow } =
+    require('~/lib/imuMetrics') as typeof import('~/lib/imuMetrics');
+  const store = createStore();
+  const engine = store.get(rideGuidanceAtom);
+  engine.switchTo('rust');
+  const finish = startImuWindow(store);
+  const leg = {
+    fromId: 1,
+    toId: 2,
+    distanceM: 300,
+    etaSeconds: 40,
+    missingPairs: [],
+  };
+  const diagnostic = jest.fn();
+  const expectedDiagnostic = jest.fn();
+  const trial = rideTrial(diagnostic, store);
+  const distance = rideEstimator(leg, undefined, store);
+  const expectedTrial = rideTrial(expectedDiagnostic, store);
+  const expectedDistance = rideEstimator(leg, undefined, store);
+  const original = CliSession.prototype.send;
+  const loseReply = () =>
+    jest.spyOn(CliSession.prototype, 'send').mockImplementationOnce(function (
+      this: CliSession,
+      event
+    ) {
+      original.call(this, event);
+      return undefined;
+    });
+  for (let i = 0; i < 16; i++) {
+    const x = i ? 1 : 0;
+    const input = {
+      timeMs: i * 100,
+      acceleration: { x, y: 0, z: 0 },
+      accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+      rotationDegPerSecond: 0,
+    };
+    if (i === 13) loseReply();
+    expect(trial.step(input)).toEqual(expectedTrial.step(input));
+    if (i === 14) loseReply();
+    expect(distance.step(input)).toEqual(expectedDistance.step(input));
+  }
+  expect(distance.snapshot().distanceM).toBeGreaterThan(0);
+  expect(diagnostic.mock.calls).toEqual(expectedDiagnostic.mock.calls);
+  expect(engine.status).toMatchObject({ mode: 'rust', failures: 2 });
+  expect(finish()).toMatchObject({
+    imuTrials: 32,
+    imuEstimates: 32,
+    imuBridgeErrors: 2,
+  });
+  engine.switchTo('typescript');
+  expect(distance.snapshot()).toEqual(expectedDistance.snapshot());
+  expect(trial.lastMotionTimeMs).toBe(1500);
+});
+
+test.each([
+  'manual',
+  'unavailable',
+  'trial',
+  'distance',
+  'field',
+  'lostJournal',
+  'repeated',
+  'context',
+] as const)(
+  'native ride filters quiet events and retains both histories on handoff (%s)',
   (failure) => {
     const expo = require('expo') as typeof import('expo');
     const startRide = jest.fn();
@@ -1054,6 +1161,7 @@ test.each([false, true])(
       missingPairs: [],
     };
     const expected = new ImuShadowEstimator(leg);
+    const uninterrupted = rideEstimator(leg);
     const distance = rideEstimator(leg, undefined, store);
     const trial = rideTrial(undefined, store);
     const { trackWindow, motionReceipt } =
@@ -1064,9 +1172,25 @@ test.each([false, true])(
         performance.now() - (motionReceipt(store) ?? Number.POSITIVE_INFINITY)
     );
     const clock = jest.fn();
-    const retry = jest.fn();
-    const stream = startNativeRide({
+    const recover = failure !== 'unavailable' && failure !== 'manual';
+    const sample = {
+      timeMs: 1500,
+      acceleration: { x: 1, y: 0, z: 0 },
+      accelerationIncludingGravity: { x: 1, y: 0, z: 9.81 },
+      rotationDegPerSecond: 0,
+    };
+    const retry = jest.fn((_data: unknown, completed?: unknown) => {
+      if (!recover) return;
+      if (completed === undefined) trial.step(sample);
+      distance.step(sample);
+    });
+    let stream: ReturnType<typeof startNativeRide>;
+    const resume = jest.fn(() => {
+      stream = startNativeRide({ ...options, previousMs: 1500 }, stream);
+    });
+    const options = {
       owner: {},
+      resume: recover ? resume : undefined,
       retry,
       store,
       trial,
@@ -1082,7 +1206,8 @@ test.each([false, true])(
       clock,
       keepGap: () => false,
       wakeAfterMs: () => null,
-    });
+    };
+    stream = startNativeRide(options);
     expect(stream).toBeDefined();
     const [id, t, d] = startRide.mock.calls[0];
     const [, emit] = (addListener as jest.Mock).mock.calls[0];
@@ -1091,12 +1216,14 @@ test.each([false, true])(
       const timestamp = i / 10;
       const acceleration = { x: i ? 1 : 0, y: 0, z: 0, timestamp };
       const accelerationIncludingGravity = { ...acceleration, z: 9.81 };
-      expected.step({
+      const frame = {
         timeMs: i * 100,
         acceleration,
         accelerationIncludingGravity,
         rotationDegPerSecond: 0,
-      });
+      };
+      expected.step(frame);
+      uninterrupted.step(frame);
       const data = {
         acceleration,
         accelerationIncludingGravity,
@@ -1117,7 +1244,135 @@ test.each([false, true])(
     expect(accept.mock.calls.length).toBeLessThan(15);
     expect(step).not.toHaveBeenCalled();
     expect(distance.snapshot().distanceM).toBeGreaterThan(0);
-    if (failure) {
+    if (failure === 'context') {
+      const original = t.send.bind(t);
+      jest.spyOn(t, 'send').mockImplementation((event) => {
+        const reply = original(event);
+        return JSON.parse(event as string).input?.op === 'context'
+          ? null
+          : reply;
+      });
+      stream?.context?.();
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(stream).toBeUndefined();
+      expect(engine.mode).toBe('rust');
+      expect(distance.snapshot()).toEqual(uninterrupted.snapshot());
+      expect(trial.lastMotionTimeMs).toBe(1400);
+      trial.step(sample);
+      expect(distance.step(sample)).toEqual(uninterrupted.step(sample));
+      expect(finish()).toMatchObject({
+        imuBridgeErrors: 1,
+        imuTrials: 16,
+        imuEstimates: 16,
+      });
+      return;
+    }
+    if (recover) {
+      const data = {
+        acceleration: { ...sample.acceleration, timestamp: 1.5 },
+        accelerationIncludingGravity: {
+          ...sample.accelerationIncludingGravity,
+          timestamp: 1.5,
+        },
+        rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp: 1.5 },
+      };
+      const partial = failure === 'distance' || failure === 'lostJournal';
+      if (failure === 'lostJournal') {
+        const original = d.send.bind(d);
+        jest.spyOn(d, 'send').mockImplementation((event) => {
+          const reply = original(event);
+          return JSON.parse(event as string).input?.op === 'take'
+            ? null
+            : reply;
+        });
+      }
+      const completed = partial
+        ? liveCommand(t, { op: 'motion', distance: false, data })
+        : undefined;
+      const packet = {
+        id,
+        failed: true,
+        retry: JSON.stringify(data),
+        trial: JSON.stringify(completed),
+        field:
+          failure === 'field'
+            ? JSON.stringify({ timeMs: 1500, magnitude: 42 })
+            : undefined,
+      };
+      emit(packet);
+      emit(packet);
+      if (failure === 'lostJournal') {
+        expect(engine.mode).toBe('typescript');
+        expect(resume).not.toHaveBeenCalled();
+        expect(distance.snapshot()).toMatchObject({
+          phase: 'invalid',
+          reason: 'sample-gap',
+        });
+        expect(retry).toHaveBeenCalledTimes(1);
+        expect(step).not.toHaveBeenCalled();
+        expect(finish().imuBridgeErrors).toBe(1);
+        return;
+      }
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(retry).toHaveBeenCalledWith(data, completed);
+      expect(step).toHaveBeenCalledTimes(partial ? 0 : 1);
+      expect(engine.status).toMatchObject({ mode: 'rust', failures: 1 });
+      const [nextId, nextTrial, nextDistance] = startRide.mock.calls[1];
+      expect(nextId).not.toBe(id);
+      expect(nextTrial === t).toBe(partial);
+      expect(nextDistance === d).toBe(!partial);
+      expect(trial.lastMotionTimeMs).toBe(1500);
+      uninterrupted.step(sample);
+      expect(distance.snapshot()).toEqual(uninterrupted.snapshot());
+      if (failure === 'field') expect(trial.addField(1500, 42)).toBe(false);
+      if (failure === 'repeated') {
+        const repeatedSample = { ...sample, timeMs: 1600 };
+        retry.mockImplementationOnce(() => {
+          trial.step(repeatedSample);
+          distance.step(repeatedSample);
+        });
+        data.acceleration.timestamp = 1.6;
+        data.accelerationIncludingGravity.timestamp = 1.6;
+        data.rotationRate.timestamp = 1.6;
+        const second = (addListener as jest.Mock).mock.calls[1][1];
+        second({ id: nextId, failed: true, retry: JSON.stringify(data) });
+        expect(stream).toBeUndefined();
+        expect(startRide).toHaveBeenCalledTimes(2);
+        expect(retry).toHaveBeenCalledTimes(2);
+        expect(engine.status).toMatchObject({ mode: 'rust', failures: 2 });
+        expect(trial.lastMotionTimeMs).toBe(1600);
+        expect(distance.snapshot()).toEqual(uninterrupted.step(repeatedSample));
+        const next = { ...sample, timeMs: 1700 };
+        trial.step(next);
+        expect(distance.step(next)).toEqual(uninterrupted.step(next));
+        expect(finish()).toMatchObject({
+          imuBridgeErrors: 2,
+          imuTrials: 18,
+          imuEstimates: 18,
+        });
+        engine.switchTo('typescript');
+        expect(trial.lastMotionTimeMs).toBe(1700);
+        expect(distance.snapshot().distanceM).toBeCloseTo(
+          uninterrupted.snapshot().distanceM,
+          6
+        );
+        return;
+      }
+      expect(finish()).toMatchObject({
+        imuTrials: 16,
+        imuEstimates: 16,
+        imuBridgeErrors: 1,
+      });
+      // A replacement which immediately fails must not start an endless loop.
+      const retryListener = (addListener as jest.Mock).mock.calls[1][1];
+      retryListener({ id: nextId, failed: true, retry: JSON.stringify(data) });
+      expect(engine.mode).toBe('typescript');
+      expect(startRide).toHaveBeenCalledTimes(2);
+      stream?.remove();
+      return;
+    }
+    if (failure === 'unavailable') {
       const data = { acceleration: { x: 1, y: 0, z: 0, timestamp: 1.5 } };
       emit({ id, failed: true, retry: JSON.stringify(data) });
       expect(retry).toHaveBeenCalledWith(data, undefined);
@@ -1131,7 +1386,7 @@ test.each([false, true])(
     expect(finish()).toMatchObject({
       imuTrials: 15,
       imuEstimates: 15,
-      imuBridgeErrors: Number(failure),
+      imuBridgeErrors: Number(failure === 'unavailable'),
     });
   }
 );
@@ -1504,3 +1759,93 @@ test.each([
     stream?.remove();
   }
 );
+
+test.each(['begin', 'finish', 'nearest', 'route', 'resetClock', 'resetFilter'])(
+  'a lost GPS %s reply preserves the clock, filter and route exactly once',
+  (fault) => {
+    jest.isolateModules(() => {
+      const expo = require('expo') as typeof import('expo');
+      let lose = false;
+      class Gps extends CliSession {
+        send(event: string) {
+          const reply = super.send(event);
+          if (lose && JSON.parse(event).op === fault) {
+            lose = false;
+            return undefined;
+          }
+          return reply;
+        }
+      }
+      jest
+        .mocked(expo.requireNativeModule)
+        .mockReturnValue({ ImuSession: Gps });
+      const { gpsEngine, gpsGeometry } =
+        require('~/lib/gpsRust') as typeof import('~/lib/gpsRust');
+      const { store } = require('~/store') as typeof import('~/store');
+      const { rideGuidanceAtom } =
+        require('~/lib/rideGuidance/engine') as typeof import('~/lib/rideGuidance/engine');
+      const recovery = jest.spyOn(
+        store.get(rideGuidanceAtom),
+        'measureRecovery'
+      );
+      const first = fix(1000, 35);
+      const route = [createStation(9, { latitude: 35, longitude: 139 })];
+      gpsEngine.begin(first, 1000, null);
+      gpsEngine.finish(first, true, false);
+      expect(gpsGeometry.nearest(route, first)).toBe(route[0]);
+      lose = true;
+      if (fault === 'resetClock') gpsEngine.resetClock();
+      if (fault === 'resetFilter') gpsEngine.resetFilter();
+      expect(gpsEngine.probe(1000, 2000)).toBe(fault === 'resetClock');
+      const second = fix(2000, 35.0001);
+      expect(gpsEngine.begin(second, 2000, 1500)).toBe('accepted');
+      const output = gpsEngine.finish(second, true, false);
+      expect(output.point?.latitude).toBeCloseTo(
+        fault === 'resetFilter' ? 35.0001 : 35.00008,
+        9
+      );
+      expect(output.history).toHaveLength(fault === 'resetFilter' ? 1 : 2);
+      if (fault === 'route')
+        expect(gpsGeometry.nearest([], second)).toBeUndefined();
+      expect(gpsGeometry.nearest(route, second)).toBe(route[0]);
+      expect(gpsEngine.begin(second, 2000, null)).toBe('rejectedAsDuplicate');
+      expect(operations.filter((op) => op === 'restore')).toHaveLength(1);
+      expect(lose).toBe(false);
+      expect(recovery).toHaveBeenCalledTimes(1);
+      expect(recovery).toHaveBeenCalledWith('gps', expect.any(Function));
+    });
+  }
+);
+
+test('GPS discards a failed replacement and can recover on the next delivery', () => {
+  jest.isolateModules(() => {
+    const expo = require('expo') as typeof import('expo');
+    let failures = 0;
+    class Gps extends CliSession {
+      send(event: string) {
+        const reply = super.send(event);
+        if (failures > 0) {
+          failures--;
+          return undefined;
+        }
+        return reply;
+      }
+    }
+    jest.mocked(expo.requireNativeModule).mockReturnValue({ ImuSession: Gps });
+    const { gpsEngine } =
+      require('~/lib/gpsRust') as typeof import('~/lib/gpsRust');
+    gpsEngine.begin(fix(1000, 35), 1000, null);
+    failures = 2;
+    expect(() => gpsEngine.begin(fix(2000, 35), 2000, null)).toThrow('gps');
+    expect(gpsEngine.probe(1000, 2000)).toBe(false);
+    expect(gpsEngine.begin(fix(2000, 35), 2000, null)).toBe('accepted');
+    expect(operations).toEqual([
+      'begin',
+      'begin',
+      'restore',
+      'restore',
+      'probe',
+      'begin',
+    ]);
+  });
+});

@@ -7,7 +7,7 @@ pub(crate) const BAD_M: f64 = 200.;
 const MAX_SPEED: f64 = 100.;
 const COARSE_ALPHA: f64 = 0.3;
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Fix {
     pub timestamp: Option<f64>,
@@ -71,7 +71,7 @@ pub(super) enum Outcome {
     RejectedBySpeed,
 }
 
-#[derive(Default)]
+#[derive(Default, Deserialize, Serialize)]
 pub(super) struct Filter {
     pub history: Vec<f64>,
     pub skip_smoothing: bool,
@@ -142,7 +142,7 @@ impl Filter {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Deserialize, Serialize)]
 struct Reference {
     // Speed uses raw-to-raw displacement, EMA uses the previous output.
     previous: Option<(Fix, Point)>,

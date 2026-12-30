@@ -1139,7 +1139,11 @@ export const DevImuArrival = () => {
     ) => {
       const midLeg = !store.get(arrivedAtom) && ride.timeMs == null;
       if (midLeg && !canObserveMidLeg()) {
-        return false;
+        // Recovery and mode changes can rebind before the first sample.
+        // Leave start() eligible for the next valid departure anchor.
+        started = false;
+        stopNativeSensors();
+        return;
       }
       // Mid-leg observations cannot reconstruct distance traveled before subscribing.
       if (midLeg) ride.distanceInterrupted = true;
@@ -1345,6 +1349,14 @@ export const DevImuArrival = () => {
               ? null
               : Math.max(0, cached.at - monotonicNow());
           },
+          resume: () => {
+            if (
+              !disposed &&
+              session.current === ride &&
+              nativeSensor.current.motionSub === stream
+            )
+              bindLeg(sensor);
+          },
           retry: (data, completed) => {
             if (completed === undefined) {
               handleMotion(data);
@@ -1396,7 +1408,6 @@ export const DevImuArrival = () => {
               : 'new',
       });
       lastSubscribedStations.current = stations;
-      return true;
     };
     const start = async () => {
       if (started) return;
@@ -1409,10 +1420,7 @@ export const DevImuArrival = () => {
       }
       started = true;
       if (nativeSensor.current.motionSub && nativeSensor.current.motionModule) {
-        if (!bindLeg(nativeSensor.current.motionModule)) {
-          started = false;
-          stopNativeSensors();
-        }
+        bindLeg(nativeSensor.current.motionModule);
         return;
       }
       try {
@@ -1461,10 +1469,7 @@ export const DevImuArrival = () => {
             return;
           }
         }
-        if (!bindLeg(sensor)) {
-          started = false;
-          return;
-        }
+        bindLeg(sensor);
       } catch {
         started = false;
         if (!disposed)

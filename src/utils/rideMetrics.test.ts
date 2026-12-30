@@ -132,6 +132,95 @@ test('same-time switches, route changes and empty windows retain separate counte
   expect(JSON.stringify(sent())).not.toContain('latitude');
 });
 
+test('a recovered Rust query stays in the original window and counts once', () => {
+  const { store, engine, query } = setup();
+  const finish = measureRide(store);
+  mockSend
+    .mockImplementationOnce(() => {
+      throw new Error('lost reply');
+    })
+    .mockImplementationOnce(() => {
+      jest.advanceTimersByTime(7);
+      return -1;
+    });
+  expect(query()).toBe(-1);
+  finish();
+  expect(engine.status).toMatchObject({ mode: 'rust', failures: 1 });
+  expect(sent()).toMatchObject([
+    {
+      kind: 'summary',
+      mode: 'rust',
+      events: 1,
+      queries: 1,
+      final: true,
+      guidanceRecoverySuccesses: 1,
+      guidanceRecoveryFailures: 0,
+      guidanceRecoveryTotalMs: 7,
+    },
+  ]);
+});
+
+test('a malformed recovery reply counts as a failure before the switch', () => {
+  jest.spyOn(console, 'warn').mockImplementation(() => {});
+  const { store, query } = setup();
+  const finish = measureRide(store);
+  mockSend
+    .mockImplementationOnce(() => {
+      throw new Error('lost reply');
+    })
+    .mockImplementationOnce(() => {
+      jest.advanceTimersByTime(4);
+      return 99;
+    });
+  expect(query()).toBe(-1);
+  finish();
+  expect(sent()).toMatchObject([
+    {
+      mode: 'rust',
+      guidanceRecoverySuccesses: 0,
+      guidanceRecoveryFailures: 1,
+      guidanceRecoveryTotalMs: 4,
+    },
+    { kind: 'switch', reason: 'bridge_error' },
+    {
+      mode: 'typescript',
+      guidanceRecoveryFailures: 0,
+      guidanceRecoveryTotalMs: 0,
+    },
+  ]);
+  expect(sent()[1]).not.toHaveProperty('guidanceRecoveryFailures');
+});
+
+test('GPS recovery is independent of the station publisher and consent windows', () => {
+  const { store, engine, consent } = setup();
+  engine.switchTo('typescript');
+  const withdraw = measureRide(store);
+  engine.measureRecovery('gps', () => jest.advanceTimersByTime(20));
+  consent(false);
+  withdraw();
+  consent(true);
+  const finish = measureRide(store);
+  expect(() =>
+    engine.measureRecovery('gps', () => {
+      jest.advanceTimersByTime(3);
+      throw new Error('lost reply');
+    })
+  ).toThrow();
+  engine.measureRecovery('gps', () => jest.advanceTimersByTime(5));
+  finish();
+  expect(sent()).toMatchObject([
+    {
+      mode: 'typescript',
+      gpsRecoverySuccesses: 1,
+      gpsRecoveryFailures: 1,
+      gpsRecoveryTotalMs: 8,
+      imuRecoverySuccesses: 0,
+      imuRecoveryFailures: 0,
+      imuRecoveryTotalMs: 0,
+    },
+  ]);
+});
+
 test('times matched queries and decisions separately from validation and comparison', () => {
   const { store, engine } = setup();
   engine.switchTo('compare');
@@ -238,6 +327,10 @@ test.each(['bridge_error', 'mismatch'])(
       return 0;
     });
     const finish = measureRide(store);
+    if (reason === 'bridge_error')
+      mockSend.mockImplementationOnce(() => {
+        throw new Error('secret');
+      });
     // 0 is a valid but incorrect answer only for a non-empty list.
     if (reason === 'mismatch') {
       const point = { latitude: 1, longitude: 2 };
@@ -612,7 +705,7 @@ test('a Rust IMU bridge failure closes the old window and counts the retry only 
   const send = jest
     .fn()
     .mockReturnValueOnce({ decision: null, lastMotionTimeMs: 100 })
-    .mockImplementationOnce(() => {
+    .mockImplementation(() => {
       throw new bridge.RideBridgeError();
     });
   jest
@@ -637,10 +730,18 @@ test('a Rust IMU bridge failure closes the old window and counts the retry only 
     undefined,
     store
   ).step(sample);
-  expect(send).toHaveBeenCalledTimes(2);
+  // The failed replacement cannot replay the first confirmed input.
+  expect(send).toHaveBeenCalledTimes(3);
   finish();
   expect(sent()).toMatchObject([
-    { kind: 'summary', mode: 'rust', imuTrials: 1, imuBridgeErrors: 1 },
+    {
+      kind: 'summary',
+      mode: 'rust',
+      imuTrials: 1,
+      imuBridgeErrors: 1,
+      imuRecoveryFailures: 1,
+      imuRecoverySuccesses: 0,
+    },
     {
       kind: 'switch',
       op: 'imu',

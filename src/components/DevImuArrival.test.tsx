@@ -18,6 +18,7 @@ import {
   type StopTrialObservation,
   type StopTrialPhase,
 } from '~/lib/imuStopTrial';
+import * as nativeRideMotion from '~/lib/nativeRideMotion';
 import * as trackDistances from '~/lib/trackDistances';
 import * as appStore from '~/store';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
@@ -144,6 +145,56 @@ beforeEach(() => {
     .mockImplementation((event, listener) =>
       DeviceEventEmitter.addListener(event, listener)
     );
+});
+
+it('can start after a rejected mid-leg sensor recovery before the first sample', async () => {
+  const store = createStore();
+  const stops = [1, 2].map((id) =>
+    createStation(id, {
+      line: { lineType: LineType.Subway, transportType: TransportType.Rail },
+    })
+  );
+  mockNextByOrigin = new Map([[1, stops[1]]]);
+  mockHasRoute = false;
+  const previous = AppState.currentState;
+  AppState.currentState = 'active';
+  store.set(imuShadowEnabledAtom, true);
+  store.set(stationsAtom, stops);
+  store.set(stationAtom, stops[0]);
+  store.set(selectedBoundAtom, stops[1]);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  store.set(arrivedAtom, false);
+  const remove = jest.fn();
+  const start = jest
+    .spyOn(nativeRideMotion, 'startNativeRide')
+    .mockReturnValue({ remove });
+  const view = render(
+    <Provider store={store}>
+      <EnabledImuArrival />
+    </Provider>
+  );
+  try {
+    await act(async () => {});
+    expect(start).toHaveBeenCalledTimes(1);
+    const { resume } = start.mock.calls[0][0];
+    act(() => {
+      store.set(etaAnchorAtom, {
+        stationId: 1,
+        kind: 'DEPARTED',
+        observedAtMs: Date.now(),
+      });
+      resume?.();
+    });
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      store.set(etaAnchorAtom, null);
+    });
+    expect(start).toHaveBeenCalledTimes(2);
+  } finally {
+    AppState.currentState = previous;
+    view.unmount();
+  }
 });
 
 it.each([false, true])(
