@@ -3,6 +3,7 @@ import { type ExtractAtomValue, useAtomValue, useStore } from 'jotai';
 import { useEffect } from 'react';
 import { type Station, TransportType } from '~/@types/graphql';
 import { LOCATION_TIME_INTERVAL } from '~/constants/location';
+import { ARRIVED_MIN_THRESHOLD } from '~/constants/threshold';
 import {
   observation,
   point,
@@ -14,6 +15,7 @@ import { gpsRecoveryStationAtom } from '~/store/atoms/imuArrival';
 import { locationAtom } from '~/store/atoms/location';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import {
+  activeImuDepartureAtom,
   confirmedGpsRecoveryAtom,
   selectedDirectionAtom,
   stationsAtom,
@@ -23,6 +25,7 @@ import {
   positionVisitAtom,
 } from '~/store/atoms/stationVisitFix';
 import { getEffectiveArrivalThreshold } from '~/utils/accuracyBonus';
+import { fixConfirmsEarlyStop } from '~/utils/imuStopRecovery';
 import getIsPass from '~/utils/isPass';
 import { memoizeLastCalls } from '~/utils/memoizeLastCalls';
 import {
@@ -146,6 +149,7 @@ export const useStationVisitFix = (record = false) => {
   const stations = useAtomValue(stationsAtom);
   const direction = useAtomValue(selectedDirectionAtom);
   const simulation = useAtomValue(autoModeEnabledAtom);
+  const departure = useAtomValue(activeImuDepartureAtom);
   const recovery = useAtomValue(gpsRecoveryStationAtom);
   const recovered = useAtomValue(confirmedGpsRecoveryAtom);
   const nearest = useNearestStation();
@@ -196,6 +200,9 @@ export const useStationVisitFix = (record = false) => {
         ? observation(fix)
         : null;
     if (sample) {
+      const departureAt =
+        departure?.unresolvedRestart?.observedAtMs ??
+        departure?.etaDeparture?.observedAtMs;
       const input: VisitFix = {
         op: 'visitFix',
         now,
@@ -225,18 +232,33 @@ export const useStationVisitFix = (record = false) => {
         previousCandidate: !!(
           previous?.visit === visit &&
           previous.candidate &&
+          (departureAt == null || previous.fix.timestamp > departureAt) &&
           nearest &&
           sameStop(previous.candidate, nearest)
         ),
         previousTime: previous?.fix.timestamp ?? null,
         confirmed: previous?.fix === fix && !previous.held,
       };
-      const outcome = store
-        .get(rideGuidanceAtom)
-        .query(input, () => evaluateVisit(input));
+      const engine = store.get(rideGuidanceAtom);
+      const outcome = engine.query(input, () => evaluateVisit(input));
       held = outcome === 'held' || outcome === 'candidate';
-      if (outcome === 'candidate' || outcome === 'corrected')
-        candidate = nearest;
+      if (nearest && (outcome === 'candidate' || outcome === 'corrected')) {
+        // Underground fixes can jump back together after an IMU departure.
+        // Skip the full platform scan if the error circle alone is too large.
+        const identified =
+          !departure ||
+          (sample.accuracy != null &&
+            sample.accuracy < ARRIVED_MIN_THRESHOLD &&
+            fixConfirmsEarlyStop(
+              fix,
+              { ...departure, target: nearest },
+              departureAt ?? visit.timestamp,
+              now,
+              engine
+            ));
+        if (identified) candidate = nearest;
+        else held = true;
+      }
     }
   }
   const usable = held ? (previous?.usable ?? null) : fix;
@@ -249,7 +271,8 @@ export const useStationVisitFix = (record = false) => {
       fix &&
       (previous?.fix !== fix ||
         previous.visit !== visit ||
-        previous.held !== held)
+        previous.held !== held ||
+        (departure && previous.candidate !== candidate))
     ) {
       store.set(lastStationVisitFixAtom, {
         fix,
@@ -263,6 +286,7 @@ export const useStationVisitFix = (record = false) => {
     record,
     store,
     previous,
+    departure,
     fix,
     visit,
     candidate,

@@ -46,6 +46,7 @@ function setup(
     })
   );
   const stations = loop && direction === 'INBOUND' ? [b, a, c] : [a, b, c];
+  if (!loop && direction === 'OUTBOUND') stations.reverse();
   store.set(stationsAtom, stations);
   store.set(selectedLineAtom, a.line ?? null);
   store.set(stationAtom, a);
@@ -277,6 +278,91 @@ it.each(['imu', 'gps'] as const)(
     header('CURRENT', b);
   }
 );
+
+function departAfterGpsArrival({ pendingCorrection = false, eta = true } = {}) {
+  const ride = setup('gps', false, 'OUTBOUND');
+  const { store, stations, direction, c, fix, tick, header } = ride;
+  tick(10000);
+  fix(0.04, 0, Date.now(), 100);
+  tick(20000);
+  if (pendingCorrection) {
+    fix(0.02, 0, Date.now(), 100);
+    tick(11000);
+  }
+  act(() => {
+    expect(
+      store.set(showImuDepartureAtom, {
+        stations,
+        direction,
+        bound: c,
+        leg: {
+          fromId: 2,
+          toId: 3,
+          distanceM: null,
+          etaSeconds: 90,
+          missingPairs: [],
+        },
+        etaDeparture: eta
+          ? { observedAtMs: Date.now(), clockMs: 0 }
+          : undefined,
+      })
+    ).toBe(true);
+  });
+  header('NEXT', c);
+  return ride;
+}
+
+it.each([true, false])(
+  'GPS到着後にIMUで発車したら前駅付近の測位が続いても次駅を案内する（ETAあり %s）',
+  (eta) => {
+    const { store, b, c, fix, tick, header } = departAfterGpsArrival({ eta });
+    const visit = store.get(currentStationVisitAtom);
+    for (const latitude of [0.0204, 0.0201, 0.02, 0.0201]) {
+      tick(10000);
+      fix(latitude, 0, Date.now(), 100);
+      header('NEXT', c);
+      expect(store.get(stationAtom)).toBe(b);
+      expect(store.get(currentStationVisitAtom)).toBe(visit);
+    }
+    tick(50000);
+    fix(0.06, 0, Date.now(), 100);
+    header('CURRENT', c);
+  }
+);
+
+it('IMU発車後も前駅を特定できる測位が2件続けば訂正する', () => {
+  const { a, c, fix, tick, header } = departAfterGpsArrival();
+  for (const accuracy of [75, 74]) {
+    tick(10000);
+    fix(0.02, 0, Date.now(), accuracy);
+    header('NEXT', c);
+  }
+  tick(10000);
+  fix(0.02, 0, Date.now(), 74);
+  header('CURRENT', a);
+});
+
+it('発車前の訂正候補を発車後の1件目に数えない', () => {
+  const { a, c, fix, tick, header } = departAfterGpsArrival({
+    pendingCorrection: true,
+  });
+  tick(10000);
+  fix(0.02, 0);
+  header('NEXT', c);
+  tick(10000);
+  fix(0.02, 0);
+  header('CURRENT', a);
+});
+
+it('IMU発車後に後方の測位を保留していても現在駅を手動で修正できる', () => {
+  const { store, a, c, fix, tick, header, result } = departAfterGpsArrival();
+  tick(10000);
+  fix(0.02, 0, Date.now(), 100);
+  header('NEXT', c);
+  act(() => result.current.selectStation(a));
+  expect(store.get(stationAtom)).toBe(a);
+  expect(store.get(stationForHeaderAtom)).toBe(a);
+});
 
 it('ignores fixes acquired before IMU arrival after the next departure releases the IMU hold', () => {
   const { store, stations, direction, b, c, fix, tick, header, arrival } =
