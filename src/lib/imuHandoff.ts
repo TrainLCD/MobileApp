@@ -33,7 +33,7 @@ export function liveCommand<R>(session: NativeSession, input: object): R {
 export const nativeTargets = new WeakMap<object, NativeSession>();
 export const liveTargets = new WeakMap<
   object,
-  { (): NativeSession | undefined; rebuild(): void }
+  { (): NativeSession | undefined; rebuild(raw?: boolean): void }
 >();
 export const streamed = new WeakSet<NativeSession>();
 
@@ -140,12 +140,12 @@ export function followGuidance<T extends object>(
     });
   return Object.assign(run, {
     native: Object.assign(acquire, {
-      rebuild() {
+      rebuild(raw = false) {
         // Only the stopped stream may request a handoff. The next sensor
         // input must run on the restored Rust target before reconnecting.
         try {
           target = restore('rust');
-          retryingPacket = true;
+          retryingPacket = !raw;
         } catch (error) {
           if (native) {
             // take is destructive. If its reply was lost, the remaining

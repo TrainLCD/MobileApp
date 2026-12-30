@@ -1116,6 +1116,8 @@ test.each([
   'distance',
   'field',
   'lostJournal',
+  'repeated',
+  'context',
 ] as const)(
   'native ride filters quiet events and retains both histories on handoff (%s)',
   (failure) => {
@@ -1242,6 +1244,29 @@ test.each([
     expect(accept.mock.calls.length).toBeLessThan(15);
     expect(step).not.toHaveBeenCalled();
     expect(distance.snapshot().distanceM).toBeGreaterThan(0);
+    if (failure === 'context') {
+      const original = t.send.bind(t);
+      jest.spyOn(t, 'send').mockImplementation((event) => {
+        const reply = original(event);
+        return JSON.parse(event as string).input?.op === 'context'
+          ? null
+          : reply;
+      });
+      stream?.context?.();
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(stream).toBeUndefined();
+      expect(engine.mode).toBe('rust');
+      expect(distance.snapshot()).toEqual(uninterrupted.snapshot());
+      expect(trial.lastMotionTimeMs).toBe(1400);
+      trial.step(sample);
+      expect(distance.step(sample)).toEqual(uninterrupted.step(sample));
+      expect(finish()).toMatchObject({
+        imuBridgeErrors: 1,
+        imuTrials: 16,
+        imuEstimates: 16,
+      });
+      return;
+    }
     if (recover) {
       const data = {
         acceleration: { ...sample.acceleration, timestamp: 1.5 },
@@ -1301,6 +1326,39 @@ test.each([
       uninterrupted.step(sample);
       expect(distance.snapshot()).toEqual(uninterrupted.snapshot());
       if (failure === 'field') expect(trial.addField(1500, 42)).toBe(false);
+      if (failure === 'repeated') {
+        const repeatedSample = { ...sample, timeMs: 1600 };
+        retry.mockImplementationOnce(() => {
+          trial.step(repeatedSample);
+          distance.step(repeatedSample);
+        });
+        data.acceleration.timestamp = 1.6;
+        data.accelerationIncludingGravity.timestamp = 1.6;
+        data.rotationRate.timestamp = 1.6;
+        const second = (addListener as jest.Mock).mock.calls[1][1];
+        second({ id: nextId, failed: true, retry: JSON.stringify(data) });
+        expect(stream).toBeUndefined();
+        expect(startRide).toHaveBeenCalledTimes(2);
+        expect(retry).toHaveBeenCalledTimes(2);
+        expect(engine.status).toMatchObject({ mode: 'rust', failures: 2 });
+        expect(trial.lastMotionTimeMs).toBe(1600);
+        expect(distance.snapshot()).toEqual(uninterrupted.step(repeatedSample));
+        const next = { ...sample, timeMs: 1700 };
+        trial.step(next);
+        expect(distance.step(next)).toEqual(uninterrupted.step(next));
+        expect(finish()).toMatchObject({
+          imuBridgeErrors: 2,
+          imuTrials: 18,
+          imuEstimates: 18,
+        });
+        engine.switchTo('typescript');
+        expect(trial.lastMotionTimeMs).toBe(1700);
+        expect(distance.snapshot().distanceM).toBeCloseTo(
+          uninterrupted.snapshot().distanceM,
+          6
+        );
+        return;
+      }
       expect(finish()).toMatchObject({
         imuTrials: 16,
         imuEstimates: 16,
