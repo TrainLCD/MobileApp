@@ -129,6 +129,12 @@ export function imuDifference(
   return null;
 }
 
+// Rust accepts an absent attitude, but requires all three angles when present.
+export function rotationInput(r: MotionSample['rotation']) {
+  if (r && ![r.alpha, r.beta, r.gamma].every(Number.isFinite)) return undefined;
+  return r;
+}
+
 // JSON represents non-finite values as null. Preserve invalid-motion semantics
 // without sending null coordinates to a typed native vector.
 export function motionInput(sample: MotionSample): MotionSample {
@@ -142,10 +148,8 @@ export function motionInput(sample: MotionSample): MotionSample {
       rotationDegPerSecond: null,
     };
   }
-  const r = sample.rotation;
-  if (r && ![r.alpha, r.beta, r.gamma].every(Number.isFinite))
-    return { ...sample, rotation: undefined };
-  return sample;
+  const rotation = rotationInput(sample.rotation);
+  return rotation === sample.rotation ? sample : { ...sample, rotation };
 }
 
 export const segment = ({ distanceM, etaSeconds }: Segment) => ({

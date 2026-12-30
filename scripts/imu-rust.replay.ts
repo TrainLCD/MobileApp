@@ -1367,6 +1367,47 @@ test.each([
   }
 );
 
+test.each([
+  0.25,
+  Number.NaN,
+  Number.POSITIVE_INFINITY,
+  Number.NEGATIVE_INFINITY,
+])('trial checkpoints keep only complete finite attitudes (%s)', (angle) => {
+  const trial = new ImuStopTrial();
+  for (let i = 0; i <= 20; i++) trial.step(sample(i * 100, 1));
+  const rotation = { alpha: 0, beta: angle, gamma: -1, timestamp: 2.1 };
+  trial.step({ ...sample(2100), rotation });
+  const state = ImuStopTrial.checkpoint(trial);
+  const brake = state.guarded.base.brake;
+  if (!brake) throw new Error('Expected a calibrated departure');
+  // Both kinds of brake evidence can outlive their source frames.
+  brake.scored = {
+    start: 2000,
+    end: 2100,
+    last: 2100,
+    peak: 0.8,
+    aligned: true,
+    attitude: rotation,
+    turn: 0,
+    rebound: null,
+    settled: null,
+    direction: null,
+  };
+  brake.vetoed = { time: 2100, attitude: rotation, handled: false };
+  const saved = ImuStopTrial.checkpoint(ImuStopTrial.restore(state));
+  const expected = Number.isFinite(angle) ? rotation : undefined;
+  expect(saved.previous?.rotation).toEqual(expected);
+  expect(saved.frames.at(-1)?.attitude).toEqual(expected);
+  expect(saved.guarded.base.brake?.scored?.attitude).toEqual(expected);
+  expect(saved.guarded.base.brake?.vetoed?.attitude).toEqual(expected);
+  const restored = spawnSync(binary, [], {
+    input: JSON.stringify({ kind: 'restoreImu', state: { trial: saved } }),
+    encoding: 'utf8',
+  });
+  if (restored.status !== 0) throw new Error(restored.stderr);
+  expect(JSON.parse(restored.stdout)).toBeNull();
+});
+
 test('checkpoints carry calibration, braking and restart across both engines', () => {
   const { motion } = profileScenario();
   const trial = new ImuStopTrial();

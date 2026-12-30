@@ -1945,6 +1945,16 @@ test('the JS owner replays only inputs after its last checkpoint across all thre
       engine.switchTo('typescript');
     }
     const { sample } = motion[i];
+    // Field and motion count separately. This is the last sample in the
+    // second trial checkpoint, before switching to Rust.
+    if (i === 255) {
+      sample.rotation = {
+        alpha: Number.NaN,
+        beta: 0,
+        gamma: 0,
+        timestamp: sample.timeMs / 1000,
+      };
+    }
     if (i % 10 === 0) pressure.add(sample.timeMs, 1010 + i / 1000);
     expect(trial.addField(sample.timeMs, 42)).toBe(
       reference.addField(sample.timeMs, 42)

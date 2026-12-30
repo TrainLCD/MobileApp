@@ -1,5 +1,6 @@
 import forest from '../../assets/imu/stop-forest.json';
 import type { BarometerEvidence, TrialPressure } from './barometerWindow';
+import { motionInput, rotationInput } from './imuParity';
 import {
   DEPARTURE_ACCEL,
   DEPARTURE_SECONDS,
@@ -334,7 +335,7 @@ class BrakeReleaseEvidence {
         last: s.scoredBrake.lastScoreMs,
         peak: s.scoredBrake.peakProbability,
         aligned: s.scoredBrake.axisAligned,
-        attitude: s.scoredBrake.attitude,
+        attitude: rotationInput(s.scoredBrake.attitude),
         turn: s.scoredBrake.turnRadians,
         rebound: s.scoredBrake.reboundMs,
         settled: s.scoredBrake.settledSinceMs,
@@ -343,7 +344,7 @@ class BrakeReleaseEvidence {
       },
       vetoed: s.vetoedBrake && {
         time: s.vetoedBrake.timeMs,
-        attitude: s.vetoedBrake.attitude,
+        attitude: rotationInput(s.vetoedBrake.attitude),
         handled: s.vetoedBrake.handlingObserved,
       },
       after_veto: s.releaseAfterVeto && {
@@ -2599,6 +2600,7 @@ export class ImuStopTrial {
     return {
       frames: s.frames.map((frame) => ({
         ...frame,
+        attitude: rotationInput(frame.attitude),
         horizontal: xyz(frame.horizontal),
       })),
       mid_leg: MidLeg.checkpoint(s.midLeg),
@@ -2614,7 +2616,7 @@ export class ImuStopTrial {
         })),
       },
       handling_start: s.handlingFieldStartMs,
-      previous: s.previous,
+      previous: s.previous && motionInput(s.previous),
       next_score: observed(s.nextScoreSeconds) ?? 0,
       baseline: ConfirmedStop.checkpoint(s.baseline),
       magnetic: ConfirmedStop.checkpoint(s.magnetic),
