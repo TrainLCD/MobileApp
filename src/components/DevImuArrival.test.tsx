@@ -1820,6 +1820,42 @@ describe('Canary ETA for a single rail leg', () => {
       }
     );
 
+    it.each([false, true])(
+      'does not let an expired target fix bypass noise confirmation at restart (confirmed: %s)',
+      (confirmed) => {
+        const { store, stepBy, c, d, fix } = begin();
+        stepBy(100, 'running', 'stop');
+        stepBy(30, 'running', 'running');
+        stepBy(100, 'stop', 'stop');
+        expect(store.get(stationAtom)).toBe(c);
+        stepBy(30, 'running', 'running');
+        stepBy(100);
+        fix(50, d, 0, -10_001);
+        stepBy(0, 'stop', 'stop', { magneticSd: 8 });
+        expect(store.get(stationAtom)).toBe(c);
+        if (confirmed) stepBy(8, 'stop', 'stop', { magneticSd: 8 });
+        stepBy(1, 'running', 'running');
+        expect(store.get(stationAtom)).toBe(confirmed ? d : c);
+        if (!confirmed) expect(store.get(imuEtaTargetAtom)).toBe(d);
+      }
+    );
+
+    it.each([false, true])(
+      'recognizes a held motion-first dwell on live confirmation (pressure only: %s)',
+      (weak) => {
+        const { store, stepBy, a, d } = begin(false, (_, rows) => {
+          rows[3].cumulativeMinutes = 400 / 60;
+          rows[3].departureCumulativeMinutes = 430 / 60;
+        });
+        stepBy(229, 'running', 'stop');
+        stepBy(1, 'stop', 'stop', weak ? pressureOnly : rebound);
+        expect(store.get(ambiguousImuStopAtom)).toBe(true);
+        stepBy(31, 'running', 'running', { accelerationStartMs: 261000 });
+        stepBy(139, 'stop', 'stop');
+        expect(store.get(stationAtom)).toBe(weak ? a : d);
+      }
+    );
+
     it.each(['expired', 'discarded', 'during dwell', 'after restart'])(
       'checks for accepted positions during the motion history (%s)',
       (sample) => {

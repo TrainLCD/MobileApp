@@ -251,6 +251,7 @@ export const DevImuArrival = () => {
       telemetryStop: ImuTelemetryStop;
     };
     pendingStopArrival: boolean;
+    awaitingStopConfirmation?: boolean;
     heldAtTarget: boolean;
     stopElapsedSeconds?: number;
     recovery: ImuStopRecovery;
@@ -902,6 +903,7 @@ export const DevImuArrival = () => {
         if (
           previousPhase === 'stop' &&
           ride.pendingStopArrival &&
+          !ride.awaitingStopConfirmation &&
           ride.heldAtTarget &&
           ride.correction === store.get(manualStationCorrectionAtom) &&
           applyArrival(timeMs)
@@ -1002,12 +1004,13 @@ export const DevImuArrival = () => {
           if (!ride.pendingStopArrival && !confirmedMidLegStop)
             record('before-arrival-window', timeMs);
         }
-        if (
+        // The departure retry must not accept an unconfirmed dwell just
+        // because a stale accuracy circle covered the target at the stop.
+        ride.awaitingStopConfirmation =
           ride.pendingStopArrival &&
           (!fix || Date.now() - fix.timestamp > LOCATION_TIME_INTERVAL) &&
-          ride.recovery.waitForStopConfirmation(observation, timeMs)
-        )
-          return;
+          ride.recovery.waitForStopConfirmation(observation, timeMs);
+        if (ride.awaitingStopConfirmation) return;
         const earlyFix =
           !ride.pendingStopArrival &&
           ride.firstDeparture &&

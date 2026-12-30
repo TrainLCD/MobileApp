@@ -128,7 +128,7 @@ export class ImuStopRecovery {
     pressureOnly: boolean;
     motionCandidate?: Departure;
     motionRun?: MotionRun;
-    simultaneousStop: boolean;
+    motionConfirmed: boolean;
     attempt?: {
       fixTimestamp?: number;
       elapsed: number;
@@ -272,10 +272,7 @@ export class ImuStopRecovery {
           departure.ambiguousStopAt == null
             ? departure
             : undefined,
-        simultaneousStop:
-          phase === 'stop' &&
-          this.motionStopped &&
-          observation?.tunnelStop !== 'pressureOnly',
+        motionConfirmed: false,
         pressureOnly:
           (phase !== 'stop' || departure?.ambiguousStopAt == null) &&
           observation?.guardedRestart === 'running' &&
@@ -286,6 +283,8 @@ export class ImuStopRecovery {
       // Freeze eligibility at the live edge, even if motion arrived first.
       // forArrival consumes this candidate only after confirmation.
       this.stop.motionCandidate = undefined;
+      this.stop.motionConfirmed =
+        this.motionStopped && observation?.tunnelStop !== 'pressureOnly';
       const prior = this.motionRun;
       this.motionRun = undefined;
       if (
@@ -295,7 +294,7 @@ export class ImuStopRecovery {
         prior.departure.etaDeparture === first &&
         this.lastFixMs < prior.stopObservedAt - LOCATION_TIME_INTERVAL &&
         (prior.departure.ambiguousStopAt == null ||
-          (this.motionStopped && observation.tunnelStop !== 'pressureOnly')) &&
+          this.stop.motionConfirmed) &&
         (this.motionStopped ||
           observation.pressureReleaseConfirmed ||
           observation.brakeReleaseConfirmed)
@@ -424,7 +423,7 @@ export class ImuStopRecovery {
       return;
     const restartSeconds = (restartMs - first.sensorMs) / 1000;
     if (
-      stop.simultaneousStop &&
+      stop.motionConfirmed &&
       !departure.unresolvedRestart &&
       motion === 'running' &&
       restartMs < sensorMs &&
