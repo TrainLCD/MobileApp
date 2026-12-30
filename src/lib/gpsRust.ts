@@ -98,11 +98,13 @@ let pending: { timestamp: number; before: string | undefined } | undefined;
 
 function openGps() {
   const next = openRideSession();
-  if (
-    checkpoint &&
-    next({ kind: 'gps', op: 'restore', state: checkpoint }) !== null
-  )
-    throw new RideBridgeError('Invalid GPS restore');
+  if (checkpoint) {
+    // Re-encode only on recovery. JS accepts 0.0 as an integer, while
+    // serde requires an integer token for the rejection counter.
+    const state = JSON.stringify(JSON.parse(checkpoint));
+    if (next({ kind: 'gps', op: 'restore', state }) !== null)
+      throw new RideBridgeError('Invalid GPS restore');
+  }
   if (cachedRoute && next(cachedRoute) !== null)
     throw new RideBridgeError('Invalid GPS route');
   return next;
@@ -133,8 +135,6 @@ function request<T>(event: GpsEvent): T {
     legacy = true;
     return reply;
   }
-  if (reply.length !== 2 || typeof reply[1] !== 'string' || !reply[1])
-    throw new RideBridgeError('Invalid GPS state');
   checkpoint = reply[1];
   return reply[0];
 }

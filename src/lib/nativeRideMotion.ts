@@ -16,7 +16,11 @@ import type {
 } from './imuStopTrial';
 import { rideGuidanceAtom } from './rideGuidance/engine';
 import { received, withReceipt } from './rideGuidance/timing';
-import type { NativeSession } from './rideSession';
+import {
+  type NativeSession,
+  validEstimate,
+  validMotionDecision,
+} from './rideSession';
 
 type Store = ReturnType<typeof createStore>;
 type Packet = {
@@ -52,6 +56,26 @@ type TrialUpdate = {
   calibrating: boolean;
   aboveThresholdMs: number | null;
 };
+const validTime = (time: number) => Number.isFinite(time) && time >= 0;
+
+function readTrial(raw: string): TrialUpdate | null {
+  if (typeof raw !== 'string') throw new Error('Missing native trial');
+  const result: TrialUpdate | null = JSON.parse(raw);
+  if (result === null) return null;
+  if (
+    !validTime(result.timeMs) ||
+    !validMotionDecision(result.decision, result.timeMs) ||
+    typeof result.invalid !== 'boolean' ||
+    typeof result.gap !== 'boolean' ||
+    typeof result.reset !== 'boolean' ||
+    typeof result.calibrating !== 'boolean' ||
+    (result.aboveThresholdMs !== null &&
+      !Number.isFinite(result.aboveThresholdMs))
+  )
+    throw new Error('Invalid native trial');
+  return result;
+}
+
 export type NativeUpdate = {
   timeMs: number;
   decision: StopTrialObservation | null;
@@ -243,7 +267,12 @@ export function startNativeRide(
         moving: false,
       });
     if (estimator) configureDistance(estimator);
-    const clock = () => command<number | null>({ op: 'clock' });
+    const clock = () => {
+      const last = command<number | null>({ op: 'clock' });
+      if (last !== null && !validTime(last))
+        throw new Error('Invalid IMU clock');
+      return last;
+    };
     const context = () => {
       if (closed || paused || !options.current()) return;
       try {
@@ -358,12 +387,20 @@ export function startNativeRide(
         try {
           data = packet.retry ? JSON.parse(packet.retry) : undefined;
           field = packet.field ? JSON.parse(packet.field) : undefined;
-          result = partial ? JSON.parse(packet.trial) : null;
+          result = partial ? readTrial(packet.trial) : null;
         } catch {
           fail();
           return;
         }
         const time = getMotionSampleTimeMs(data?.acceleration?.timestamp);
+        if (
+          (result !== null && result.timeMs !== time) ||
+          (field != null &&
+            (!validTime(field.timeMs) || !Number.isFinite(field.magnitude)))
+        ) {
+          fail();
+          return;
+        }
         const retry = !partial || belongsToDistance(time);
         const failed = partial ? options.distance : trial;
         const owner = failed && liveTargets.get(failed);
@@ -417,13 +454,25 @@ export function startNativeRide(
         // Deliver a queued phase change below without feeding the new estimator.
       } else {
         try {
-          result = JSON.parse(packet.trial);
+          result = readTrial(packet.trial);
+          if (typeof packet.distance !== 'string')
+            throw new Error('Missing native distance');
           traveled = JSON.parse(packet.distance);
+          if (traveled !== null) {
+            if (!validTime(traveled.timeMs))
+              throw new Error('Invalid distance clock');
+            // An old estimator can still have queued results after a leg change.
+            if (!belongsToDistance(traveled.timeMs)) traveled = null;
+            else if (
+              (result !== null && result.timeMs !== traveled.timeMs) ||
+              !validEstimate(traveled.estimate)
+            )
+              throw new Error('Invalid native distance');
+          }
         } catch {
           fail();
           return;
         }
-        if (traveled && !belongsToDistance(traveled.timeMs)) traveled = null;
       }
       const sensorMs = result?.timeMs ?? traveled?.timeMs;
       if (
