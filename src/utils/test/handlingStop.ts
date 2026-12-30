@@ -112,7 +112,37 @@ export function gradualBrakeSample(
   return { motion, field, pressure };
 }
 
+// On a short run the pressure can stay flat throughout. Brake for eight
+// seconds, turn the phone, then let the vibration subside. The magnetic
+// field is quiet only briefly after the turn.
+export function postTurnSample(i: number, traction = false) {
+  const timestamp = i / 10;
+  const turning = i > 440 && i <= 520;
+  const yaw = (Math.min(80, Math.max(0, i - 440)) * Math.PI) / 30;
+  const vibration = Math.sin(i * 1.1);
+  let force = 0.3 * vibration;
+  if (i < 10) force = 0;
+  else if (i <= 70) force = -0.65;
+  else if (i > 520) force = (i <= 560 ? 0.12 : 0.04) * vibration;
+  else if (turning) force = 1.4 * vibration;
+  else if (i > 360) force = (i <= 400 ? 0.43 : 0.25) * (traction ? -1 : 1);
+  const x = force * Math.cos(yaw);
+  const y = -force * Math.sin(yaw);
+  const vertical = turning ? 1.8 : i <= 440 ? 0.32 : i <= 560 ? 0.12 : 0.04;
+  const z = vertical * Math.sin(i * 2.4);
+  const motion = {
+    acceleration: { x, y, z, timestamp },
+    accelerationIncludingGravity: { x, y, z: z + 9.81, timestamp },
+    rotationRate: { alpha: turning ? 60 : 0, beta: 0, gamma: 0, timestamp },
+    rotation: { alpha: yaw, beta: 0, gamma: 0, timestamp },
+  } as DeviceMotionMeasurement;
+  const field = 50 + (i % 2) * (i <= 520 ? 60 : i <= 550 ? 0 : 12);
+  return { motion, field };
+}
+
 export const handlingStopCases = [
+  ['rest after turning', true],
+  ['traction before turning', false],
   ['gradual release', true],
   ['gradual release with pressure drift', false],
   ['gradual release of traction', false],
@@ -135,6 +165,18 @@ export function feedHandlingStop(
   field: (timeMs: number, magnitude: number) => void,
   pressure: (timeMs: number, hpa: number) => void
 ) {
+  if (
+    scenario === 'rest after turning' ||
+    scenario === 'traction before turning'
+  ) {
+    for (let i = 0; i <= 600; i++) {
+      const row = postTurnSample(i, scenario === 'traction before turning');
+      field(i * 100, row.field);
+      if (i % 10 === 0) pressure(i * 100, 1020);
+      motion(row.motion);
+    }
+    return;
+  }
   if (scenario.startsWith('gradual release')) {
     const wave =
       scenario === 'gradual release with pressure drift'
