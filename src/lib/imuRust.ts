@@ -3,6 +3,7 @@ import * as comparison from './imuComparisonHarness';
 import {
   captureLeg,
   capturePressure,
+  checkpointReaders,
   followGuidance,
   liveTargets,
   nativeTargets,
@@ -12,6 +13,7 @@ import { timeEstimator, timeTrial } from './imuMetrics';
 import {
   guidance,
   type ImuEvent,
+  type ImuState,
   motionInput,
   pressureReader,
   type RideEstimator,
@@ -29,7 +31,7 @@ import type {
   StopTrialObservation,
   StopTrialPhase,
 } from './imuStopTrial';
-import { openRideSession } from './rideSession';
+import { openRideSession, RideBridgeError } from './rideSession';
 
 type Store = ReturnType<typeof createStore>;
 
@@ -40,12 +42,21 @@ export function rideEstimator(
 ): RideEstimator {
   const run = followGuidance<RideEstimator>(
     store,
-    (mode, report) =>
-      mode === 'rust'
-        ? rustEstimator(leg, receivedAtMs)
-        : mode === 'compare'
-          ? comparison.rideEstimator(leg, receivedAtMs, report)
-          : new ImuShadowEstimator(leg, receivedAtMs),
+    'estimator',
+    (mode, report, state) => {
+      if (mode === 'rust') return rustEstimator(leg, receivedAtMs, state);
+      const estimator = new ImuShadowEstimator(leg, receivedAtMs);
+      if (state && 'estimator' in state)
+        ImuShadowEstimator.restore(estimator, state.estimator);
+      const target =
+        mode === 'compare'
+          ? comparison.rideEstimator(estimator, receivedAtMs, report, state)
+          : estimator;
+      checkpointReaders.set(target, () => ({
+        estimator: ImuShadowEstimator.checkpoint(estimator),
+      }));
+      return target;
+    },
     (target, input) => {
       if (input.kind === 'estimate')
         target.step(input.sample, input.receivedAtMs);
@@ -127,12 +138,21 @@ export function rideTrial(
 ): RideTrial {
   const run = followGuidance<RideTrial>(
     store,
-    (mode, report) => {
-      if (mode === 'rust') return rustTrial();
+    'trial',
+    (mode, report, state) => {
+      if (mode === 'rust') return rustTrial(state);
       const { ImuStopTrial } =
         require('./imuStopTrial') as typeof import('./imuStopTrial');
-      const trial = new ImuStopTrial();
-      return mode === 'compare' ? comparison.rideTrial(trial, report) : trial;
+      const trial =
+        state && 'trial' in state
+          ? ImuStopTrial.restore(state.trial)
+          : new ImuStopTrial();
+      const target =
+        mode === 'compare' ? comparison.rideTrial(trial, report, state) : trial;
+      checkpointReaders.set(target, () => ({
+        trial: ImuStopTrial.checkpoint(trial),
+      }));
+      return target;
     },
     replayTrial
   );
@@ -177,9 +197,22 @@ export function rideTrial(
   return owner;
 }
 
-function rustEstimator(leg: Leg, receivedAtMs?: number): RideEstimator {
+function restoreImu(
+  send: ReturnType<typeof openRideSession>,
+  state?: ImuState
+) {
+  if (state && send<null>({ kind: 'restoreImu', state }) !== null)
+    throw new RideBridgeError('Invalid IMU restore response');
+}
+
+function rustEstimator(
+  leg: Leg,
+  receivedAtMs?: number,
+  state?: ImuState
+): RideEstimator {
   const send = openRideSession();
   send({ kind: 'leg', leg: segment(leg), receivedAtMs });
+  restoreImu(send, state);
   const target: RideEstimator = {
     leg,
     snapshot: () => send<Estimate>({ kind: 'snapshot' }),
@@ -199,8 +232,9 @@ function rustEstimator(leg: Leg, receivedAtMs?: number): RideEstimator {
   return target;
 }
 
-function rustTrial(): RideTrial {
+function rustTrial(state?: ImuState): RideTrial {
   const send = openRideSession();
+  restoreImu(send, state);
   const pressure = pressureReader(true);
   const status = () =>
     send<{
@@ -209,9 +243,13 @@ function rustTrial(): RideTrial {
       aboveThresholdMs: number | null;
       restartLookbackMs: number;
     }>({ kind: 'trialStatus' });
-  let calibrating = false;
-  let last: number | null = null;
-  let phase: StopTrialPhase = 'waiting';
+  const trial = state && 'trial' in state ? state.trial : undefined;
+  const detector = (trial?.assisted ?? trial?.committed ?? trial?.guarded)?.base
+    .detector;
+  let calibrating =
+    detector?.phase === 'waiting' && detector.calibration_seconds > 0;
+  let last: number | null = trial?.previous?.timeMs ?? null;
+  let phase: StopTrialPhase = trial?.guarded.phase ?? 'waiting';
   const target: RideTrial = {
     get lastMotionTimeMs() {
       return streamed.has(send.session) ? status().lastMotionTimeMs : last;

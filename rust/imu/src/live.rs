@@ -7,6 +7,8 @@ use std::time::Instant;
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub(super) enum Input {
     Configure {
+        #[serde(default)]
+        checkpoint: bool,
         leg: Option<Leg>,
         magnetic: bool,
         previous_ms: Option<f64>,
@@ -42,6 +44,7 @@ pub(super) enum Input {
     },
     Clock,
     Cursor,
+    Checkpoint,
     Take,
     Metrics {
         enabled: bool,
@@ -76,6 +79,7 @@ pub(super) struct Feed {
     pressure: Option<(Option<u64>, Vec<Reading>)>,
     offset: usize,
     history: Vec<Record>,
+    checkpoint: bool,
     metrics: Option<Metrics>,
     summary: Option<Counts>,
     interrupted: bool,
@@ -169,6 +173,16 @@ enum Record {
 }
 
 impl Feed {
+    // Older JS bundles replay records. The new owner takes a snapshot of
+    // the actual detector on demand and retains no second copy of inputs.
+    fn record(&mut self, record: Record) {
+        if self.checkpoint {
+            self.offset += 1;
+        } else {
+            self.history.push(record);
+        }
+    }
+
     // Only sessions handed to the live sensor owner journal JS operations.
     // Prior inputs are already retained by the JS owner. Reads are not inputs.
     pub(super) fn record_control(&mut self, event: &Event) {
@@ -206,7 +220,7 @@ impl Feed {
             },
             _ => return,
         };
-        self.history.push(record);
+        self.record(record);
     }
 
     fn evidence(&self, time: f64) -> Option<trial::Pressure> {
@@ -251,6 +265,7 @@ impl Session {
         let feed = &mut self.live;
         match input {
             Configure {
+                checkpoint,
                 leg,
                 magnetic,
                 previous_ms,
@@ -261,6 +276,7 @@ impl Session {
             } => {
                 feed.leg = leg;
                 feed.configured = true;
+                feed.checkpoint = checkpoint;
                 feed.magnetic = magnetic;
                 feed.last = match (feed.last, previous_ms) {
                     (Some(a), Some(b)) => Some(a.max(b)),
@@ -294,17 +310,30 @@ impl Session {
             }
             Field { time_ms, magnitude } => {
                 if self.trial.field(time_ms, magnitude) {
-                    feed.history.push(Record::Field { time_ms, magnitude });
+                    feed.record(Record::Field { time_ms, magnitude });
                 }
             }
             Clock => return Ok(serde_json::json!(feed.last).to_string()),
             Cursor => return Ok((feed.offset + feed.history.len()).to_string()),
-            Take => {
+            Take if !feed.checkpoint => {
                 let data = serde_json::to_string(&(feed.offset, &feed.history))
                     .map_err(|e| e.to_string())?;
                 feed.history = Vec::new();
                 feed.offset = 0;
                 return Ok(data);
+            }
+            Checkpoint | Take => {
+                #[derive(Serialize)]
+                #[serde(rename_all = "camelCase")]
+                enum State<'a> {
+                    Trial(&'a Trial),
+                    Estimator(&'a Estimator),
+                }
+                let state = match &self.estimator {
+                    Some(estimator) => State::Estimator(estimator),
+                    None => State::Trial(&self.trial),
+                };
+                return serde_json::to_string(&state).map_err(|e| e.to_string());
             }
             Metrics { enabled } => {
                 let old =
@@ -328,7 +357,7 @@ impl Session {
                             .is_some_and(|last| time_ms.is_none_or(|t| t > last))
                     {
                         self.trial.incomplete_motion(time_ms);
-                        feed.history.push(Record::IncompleteMotion { time_ms });
+                        feed.record(Record::IncompleteMotion { time_ms });
                     }
                     return Ok("null".into());
                 };
@@ -361,7 +390,7 @@ impl Session {
                     let phase = state.phase;
                     state.step(&sample, None);
                     let estimate = state.snapshot();
-                    feed.history.push(Record::Estimate {
+                    feed.record(Record::Estimate {
                         sample,
                         received_at_ms: None,
                     });
@@ -378,7 +407,7 @@ impl Session {
                         self.trial = Trial::new();
                         feed.offset += feed.history.len();
                         feed.history.clear();
-                        feed.history.push(Record::ResetTrial);
+                        feed.record(Record::ResetTrial);
                         if let Some(leg) = &mut feed.leg {
                             leg.departure_ms = None
                         }
@@ -395,13 +424,13 @@ impl Session {
                     }
                     if std::mem::take(&mut feed.moving) {
                         self.trial.moving(t);
-                        feed.history.push(Record::Moving { time_ms: t });
+                        feed.record(Record::Moving { time_ms: t });
                     }
                     let pressure = feed.evidence(t);
                     let calibrating = self.trial.calibrating();
                     let before = self.trial.last();
                     let decision = self.trial.step(sample, feed.magnetic, feed.leg, pressure);
-                    feed.history.push(Record::Motion {
+                    feed.record(Record::Motion {
                         sample,
                         leg: feed.leg,
                         magnetic: feed.magnetic,
@@ -446,6 +475,65 @@ mod tests {
             "rotationRate":{"timestamp":t,"alpha":0,"beta":0,"gamma":0}
         }})
     }
+    #[test]
+    fn live_checkpoints_keep_detector_windows_without_retaining_inputs() {
+        let mut trial = Session::default();
+        let mut distance = Session::default();
+        let leg = r#"{"kind":"leg","leg":{"distanceM":300,"etaSeconds":40}}"#;
+        distance.send(leg).unwrap();
+        for session in [&mut trial, &mut distance] {
+            send(
+                session,
+                json!({"op":"configure","checkpoint":true,"magnetic":true,"keepGap":true,"moving":false}),
+            );
+        }
+        for i in 0..1500 {
+            let mut frame = motion(i as f64 / 10.);
+            if (1..=50).contains(&i) {
+                for axis in ["acceleration", "accelerationIncludingGravity"] {
+                    frame["data"][axis]["x"] = json!(1.);
+                }
+            }
+            send(
+                &mut trial,
+                json!({"op":"field","timeMs":i*100,"magnitude":42}),
+            );
+            send(&mut trial, frame.clone());
+            frame["distance"] = json!(true);
+            send(&mut distance, frame);
+        }
+        assert_eq!(trial.live.history.capacity(), 0);
+        assert_eq!(distance.live.history.capacity(), 0);
+        let state = send(&mut trial, json!({"op":"take"}));
+        assert_eq!(state["trial"]["frames"].as_array().unwrap().len(), 241);
+        assert_eq!(
+            state["trial"]["field"]["samples"].as_array().unwrap().len(),
+            31
+        );
+        let mut restored = Session::default();
+        let restore = json!({"kind":"restoreImu","state":state}).to_string();
+        assert!(distance.send(&restore).is_err());
+        restored.send(&restore).unwrap();
+        assert_eq!(send(&mut restored, json!({"op":"checkpoint"})), state);
+        let state = send(&mut distance, json!({"op":"take"}));
+        assert!(state["estimator"]["x"].as_f64().unwrap() > 0.);
+        let mut leg_copy = Session::default();
+        leg_copy.send(leg).unwrap();
+        leg_copy
+            .send(&json!({"kind":"restoreImu","state":state}).to_string())
+            .unwrap();
+        send(
+            &mut restored,
+            json!({"op":"configure","checkpoint":true,"previousMs":149900,"magnetic":true,"keepGap":true,"moving":false}),
+        );
+        for i in 1500..1520 {
+            let frame = motion(i as f64 / 10.);
+            assert_eq!(send(&mut trial, frame.clone()), send(&mut restored, frame));
+            let observe = json!({"kind":"observe","periodic":true,"nowMs":i*100}).to_string();
+            assert_eq!(distance.send(&observe), leg_copy.send(&observe));
+        }
+    }
+
     #[test]
     fn mid_leg_starts_without_assuming_departure_and_expires_on_a_gap() {
         let s = &mut Session::default();

@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Default, Clone, Copy, PartialEq, Serialize)]
+#[derive(Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Phase {
     #[default]
@@ -26,7 +26,7 @@ pub(super) struct Estimate {
     pub(super) arrival_candidate: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub(super) struct Estimator {
     leg: Leg,
     last: Option<f64>,

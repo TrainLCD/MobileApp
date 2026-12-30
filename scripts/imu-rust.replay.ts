@@ -1366,3 +1366,112 @@ test.each([
     expect(stops).toEqual(stop ? [40000] : []);
   }
 );
+
+test.each([
+  0.25,
+  Number.NaN,
+  Number.POSITIVE_INFINITY,
+  Number.NEGATIVE_INFINITY,
+])('trial checkpoints keep only complete finite attitudes (%s)', (angle) => {
+  const trial = new ImuStopTrial();
+  for (let i = 0; i <= 20; i++) trial.step(sample(i * 100, 1));
+  const rotation = { alpha: 0, beta: angle, gamma: -1, timestamp: 2.1 };
+  trial.step({ ...sample(2100), rotation });
+  const state = ImuStopTrial.checkpoint(trial);
+  const brake = state.guarded.base.brake;
+  if (!brake) throw new Error('Expected a calibrated departure');
+  // Both kinds of brake evidence can outlive their source frames.
+  brake.scored = {
+    start: 2000,
+    end: 2100,
+    last: 2100,
+    peak: 0.8,
+    aligned: true,
+    attitude: rotation,
+    turn: 0,
+    rebound: null,
+    settled: null,
+    direction: null,
+  };
+  brake.vetoed = { time: 2100, attitude: rotation, handled: false };
+  const saved = ImuStopTrial.checkpoint(ImuStopTrial.restore(state));
+  const expected = Number.isFinite(angle) ? rotation : undefined;
+  expect(saved.previous?.rotation).toEqual(expected);
+  expect(saved.frames.at(-1)?.attitude).toEqual(expected);
+  expect(saved.guarded.base.brake?.scored?.attitude).toEqual(expected);
+  expect(saved.guarded.base.brake?.vetoed?.attitude).toEqual(expected);
+  const restored = spawnSync(binary, [], {
+    input: JSON.stringify({ kind: 'restoreImu', state: { trial: saved } }),
+    encoding: 'utf8',
+  });
+  if (restored.status !== 0) throw new Error(restored.stderr);
+  expect(JSON.parse(restored.stdout)).toBeNull();
+});
+
+test('checkpoints carry calibration, braking and restart across both engines', () => {
+  const { motion } = profileScenario();
+  const trial = new ImuStopTrial();
+  const pressure = new BarometerWindow();
+  const times = [6, 15, 300, 388, 494, 1000, 1120, 1205];
+  const inputs: string[] = [];
+  const states = new Map<number, number>();
+  const expected: ReturnType<typeof trial.step>[] = [];
+  const compare: CompareImu = (event) => inputs.push(JSON.stringify(event));
+  const reference = compareTrial(trial, compare);
+  reference.guidanceLeg = {
+    ...leg,
+    getDepartureSensorMs: () => 100,
+    getMidLegStartMs: () => 0,
+  };
+  for (const [i, { sample }] of motion.entries()) {
+    if (i % 10 === 0) pressure.add(sample.timeMs, 1010 + i / 1000);
+    reference.addField(sample.timeMs, 42);
+    expected.push(reference.step(sample, true, undefined, pressure));
+    if (times.includes(i)) {
+      states.set(inputs.length, i);
+      inputs.push(
+        JSON.stringify({ kind: 'live', input: { op: 'checkpoint' } })
+      );
+    }
+  }
+  const output = spawnSync(binary, [], {
+    input: inputs.join('\n'),
+    encoding: 'utf8',
+    maxBuffer: 8 * 1024 * 1024,
+  });
+  if (output.status !== 0) throw new Error(output.stderr);
+  const rows = output.stdout.trimEnd().split('\n');
+  for (const [index, i] of states) {
+    const state = JSON.parse(rows[index]);
+    const copy = ImuStopTrial.restore(state.trial);
+    copy.guidanceLeg = reference.guidanceLeg;
+    expect(copy.lastMotionTimeMs).toBe(i * 100);
+    const next = ImuStopTrial.checkpoint(copy);
+    const resumed = spawnSync(binary, [], {
+      input: [
+        JSON.stringify({ kind: 'restoreImu', state: { trial: next } }),
+        JSON.stringify({ kind: 'live', input: { op: 'checkpoint' } }),
+      ].join('\n'),
+      encoding: 'utf8',
+    });
+    if (resumed.status !== 0) throw new Error(resumed.stderr);
+    expect(JSON.parse(resumed.stdout.split('\n')[1])).toEqual(state);
+    const window = new BarometerWindow();
+    for (let j = 0; j <= i; j += 10) window.add(j * 100, 1010 + j / 1000);
+    const series = {
+      ...window,
+      seriesId: state.trial.series,
+      observeClock: (t: number) => window.observeClock(t),
+      evidence: (t: number) => window.evidence(t),
+      recentRangeHpa: (t: number) => window.recentRangeHpa(t),
+      lastDeliveredRangeHpa: (t: number) => window.lastDeliveredRangeHpa(t),
+    };
+    for (let j = i + 1; j < Math.min(i + 151, motion.length); j++) {
+      const { sample } = motion[j];
+      if (j % 10 === 0) window.add(sample.timeMs, 1010 + j / 1000);
+      copy.addField(sample.timeMs, 42);
+      const actual = copy.step(sample, true, undefined, series);
+      expect(imuDifference(expected[j], actual)).toBeNull();
+    }
+  }
+});

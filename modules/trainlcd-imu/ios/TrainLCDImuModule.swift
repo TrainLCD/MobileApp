@@ -140,6 +140,7 @@ public final class TrainLCDImuModule: Module {
   public func definition() -> ModuleDefinition {
     Name("TrainLCDImu")
     Constant("available") { true }
+    Constant("imuCheckpoint") { true }
     Events("rideDecision")
     Function("motionClock") { ProcessInfo.processInfo.systemUptime * 1000 }
     Function("startRide") { (id: String, trial: ImuSession, distance: ImuSession?, magnetic: Bool) in

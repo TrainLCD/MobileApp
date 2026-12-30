@@ -155,6 +155,9 @@ struct Comparison {
     rename_all_fields = "camelCase"
 )]
 enum Event {
+    RestoreImu {
+        state: ImuState,
+    },
     Live {
         input: live::Input,
     },
@@ -218,6 +221,15 @@ enum Event {
     },
 }
 
+// One IMU owner per session. Do not copy subscriptions, measurement
+// windows, route callbacks or live packet delivery state across owners.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum ImuState {
+    Trial(Box<Trial>),
+    Estimator(Box<Estimator>),
+}
+
 pub struct Session {
     live: live::Feed,
     gps: gps::Pipeline,
@@ -253,6 +265,16 @@ impl Session {
         // and applying it: both happen under this session's single send lock.
         self.live.record_control(&event);
         match event {
+            RestoreImu { state } => match state {
+                ImuState::Trial(trial) if self.estimator.is_none() => {
+                    self.trial = *trial;
+                    self.last_device_ms = None;
+                }
+                ImuState::Estimator(estimator) if self.estimator.is_some() => {
+                    self.estimator = Some(*estimator);
+                }
+                _ => return Err("wrong IMU owner".into()),
+            },
             Gps { input, checkpoint } => return self.gps.request(input, checkpoint),
             Live { input } => return self.live_input(input, received),
             DeviceMotion {
