@@ -1012,7 +1012,7 @@ export const DevImuArrival = () => {
         // because a stale accuracy circle covered the target at the stop.
         ride.awaitingStopConfirmation =
           ride.pendingStopArrival &&
-          ride.recovery.waitForStopConfirmation(observation, timeMs);
+          ride.recovery.waitForStopConfirmation(observation, timeMs, fix);
         if (ride.awaitingStopConfirmation) return;
         const earlyFix =
           !ride.pendingStopArrival &&

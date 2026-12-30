@@ -1952,6 +1952,47 @@ describe('Canary ETA for a single rail leg', () => {
       expect(store.get(stationAtom)).toBe(e);
     });
 
+    it.each([
+      ['moving', 8, -3000, false],
+      ['at speed limit', 1.5, -3000, true],
+      ['stopped', 0, -3000, true],
+      ['still fresh', 0, -1000, true],
+      ['expired at stop', 8, -10_001, true],
+      ['at age limit', 8, -10_000, false],
+      ['same timestamp', 8, -3000, false],
+      ['updated during wait', 8, -3000, true],
+      ['moving during wait', 0, -3000, false],
+    ] as const)(
+      'remembers speed across noise confirmation without consuming the first arrival (%s)',
+      (mode, speed, offset, recover) => {
+        const { store, stepBy, c, d, e, fix } = begin();
+        stepBy(100, 'running', 'stop');
+        stepBy(30, 'running', 'running');
+        stepBy(100, 'stop', 'stop');
+        expect(store.get(stationAtom)).toBe(c);
+        stepBy(30, 'running', 'running');
+        stepBy(100, 'running', 'stop');
+        stepBy(30, 'running', 'running');
+        stepBy(110);
+        fix(1200, d, speed, offset);
+        const noisy = { magneticSd: 8 };
+        stepBy(0, 'stop', 'stop', noisy);
+        expect(store.get(stationAtom)).toBe(c);
+        if (mode === 'same timestamp') fix(1200, d, 0, offset);
+        if (mode === 'updated during wait') fix(1200, d, 0);
+        if (mode === 'moving during wait') fix(1200, d, 8, -2500);
+        stepBy(8, 'stop', 'stop', noisy);
+        expect(store.get(stationAtom)).toBe(recover ? e : c);
+        if (recover) return;
+        stepBy(1, 'stop', 'stop', noisy);
+        expect(store.get(stationAtom)).toBe(c);
+        fix(1200, d, 0);
+        stepBy(1, 'stop', 'stop', noisy);
+        expect(store.get(stationForHeaderAtom)).toBe(e);
+        expect(store.get(lastImuArrivalAtom)?.etaRoute?.targetIndex).toBe(4);
+      }
+    );
+
     it('keeps a confirmed held stop if its fixes cannot resolve the pair', () => {
       const { store, stepBy, b, d, fix } = begin(false, (_, rows) => {
         rows[3].cumulativeMinutes = 400 / 60;

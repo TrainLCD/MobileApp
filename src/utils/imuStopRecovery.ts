@@ -182,7 +182,8 @@ export class ImuStopRecovery {
     pressureOnly: boolean;
     motionCandidate?: Departure;
     motionRun?: MotionRun;
-    motionAttempt?: { timestamp: number; moving: boolean };
+    motionAttemptMs?: number;
+    movingFixMs?: number;
     motionConfirmed: boolean;
     attempt?: {
       fixTimestamp?: number;
@@ -207,10 +208,41 @@ export class ImuStopRecovery {
     if (confirmedByMotion) this.pressureGuard = 'armed';
   }
 
+  // Speed can expire while the magnetic windows refill, before the first
+  // arrival attempt. Only a newer, fresh fix can lift that hold.
+  private observeMotionSpeed(fix: LocationObject | null, now: number) {
+    const stop = this.stop;
+    if (!stop?.motionRun || !fix) return;
+    const age = now - fix.timestamp;
+    if (!(age >= 0 && age <= LOCATION_TIME_INTERVAL)) return;
+    if (stop.movingFixMs != null && fix.timestamp <= stop.movingFixMs) return;
+    stop.movingFixMs =
+      (freshRailSpeed(fix, now) ?? 0) > MAX_STOP_SPEED_MPS
+        ? fix.timestamp
+        : undefined;
+  }
+
+  waitForStopConfirmation(
+    observation: StopTrialObservation | null,
+    sensorMs: number,
+    fix: LocationObject | null
+  ) {
+    const now = Date.now();
+    this.observeMotionSpeed(fix, now);
+    if (this.waitForQuietMotion(observation, sensorMs)) return true;
+    // While speed is fresh the guidance engine reports the moving hold.
+    // After expiry don't submit an arrival or consume this stop's run.
+    return (
+      !!this.stop?.motionRun &&
+      this.stop.movingFixMs != null &&
+      (freshRailSpeed(fix, now) ?? 0) <= MAX_STOP_SPEED_MPS
+    );
+  }
+
   // After an unlocated recovery, a turn can suppress the normal magnetic
   // veto. Require the three recent model windows (0–2, 2–5, 5–8 s) to
   // refill with stopped motion, or independent evidence of a stop.
-  waitForStopConfirmation(
+  private waitForQuietMotion(
     observation: StopTrialObservation | null,
     sensorMs: number
   ) {
@@ -424,6 +456,8 @@ export class ImuStopRecovery {
     if (!(age >= 0 && age <= LOCATION_TIME_INTERVAL)) return;
     if (!this.stop && !this.run) return;
     if (this.stop) {
+      // The recorder can receive fixes between published stop samples.
+      this.observeMotionSpeed(fix, now);
       const { fixes, observedAt, attempt, sensorMs } = this.stop;
       // A fix acquired just before the stop may arrive after it. It can
       // identify this stop, but cannot be evidence for a later restart.
@@ -573,29 +607,22 @@ export class ImuStopRecovery {
     const restart = this.forRestartArrival(elapsed, fix, comparison);
     const stop = this.stop;
     if (comparison || !stop?.motionRun) return restart;
-    const { motionRun, motionAttempt } = stop;
+    const { motionRun, motionAttemptMs } = stop;
     const now = Date.now();
     const fresh =
       fix &&
       now >= fix.timestamp &&
       now - fix.timestamp <= LOCATION_TIME_INTERVAL;
-    // While the centre is between stations GPS can temporarily block the
-    // arrival. Retry once on expiry. Speed evidence needs a newer fix.
+    // A position between stations can temporarily block the arrival.
+    // Retry once on expiry, keeping the original stop time.
     if (
-      motionAttempt &&
-      !(fresh && fix.timestamp > motionAttempt.timestamp) &&
-      (motionAttempt.moving ||
-        now - motionAttempt.timestamp <= LOCATION_TIME_INTERVAL)
+      motionAttemptMs != null &&
+      !(fresh && fix.timestamp > motionAttemptMs) &&
+      now - motionAttemptMs <= LOCATION_TIME_INTERVAL
     )
       return restart;
-    if (fresh) {
-      stop.motionAttempt = {
-        timestamp: fix.timestamp,
-        moving: (freshRailSpeed(fix, now) ?? 0) > MAX_STOP_SPEED_MPS,
-      };
-    } else {
-      stop.motionRun = undefined;
-    }
+    if (fresh) stop.motionAttemptMs = fix.timestamp;
+    else stop.motionRun = undefined;
     // GPS can identify a pair even if neither fix alone located a stop.
     // Only fall back to motion when that independent check fails.
     if (restart?.run?.kind === 'held-stop')
