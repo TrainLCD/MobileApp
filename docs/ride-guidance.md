@@ -34,6 +34,13 @@ iOS と Android の「設定 → その他 → 試験的機能 → 乗車判定�
 Rust 単独で駅・停留所の判定や問い合わせに失敗した場合は、[新しい Rust セッションで復旧を試みます](#rust-単独での復旧)。
 並行比較での失敗や不一致は再試行せず、[TypeScript 版に切り戻します](#乗車中に切り戻す)。
 
+iOS と Android の開発版と本番版では、駅の確定に標準で Rust 版を使います。
+カナリア版では、[iOS のアーカイブ](../.github/workflows/build_ios_canary.yml)と
+[Android のビルド](../.github/workflows/build_android_canary.yml)で
+`EXPO_PUBLIC_RIDE_GUIDANCE=compare` を指定します。
+「ビルドの既定」では両実装で判定を照合し、案内には TypeScript 版の結果を使います。
+両実装を実行した時間は単独実行の性能比較から除外します。
+
 ビルド時の環境変数を変更したら、Metro を起動し直すか、配布用のバンドルを再作成します。
 `EXPO_PUBLIC_RIDE_GUIDANCE` と `EXPO_PUBLIC_RIDE_PROFILE` の組み合わせごとに
 [Metro の変換結果](../metro.config.js)を分けます。
