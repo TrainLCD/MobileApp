@@ -68,6 +68,7 @@ import {
   backgroundLocationTrackingAtom,
   locationAtom,
 } from '~/store/atoms/location';
+import { locationSampleTimeAtom } from '~/store/atoms/locationSampleTime';
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import {
@@ -1015,6 +1016,13 @@ export const DevImuArrival = () => {
         if (!store.get(activeImuDepartureAtom)) displayedLeg.current = null;
       }
     };
+    // Rejected and out-of-order samples can rule out a missing dwell
+    // without changing the location used by either sensor owner.
+    const unsubscribeSampleTime = store.sub(locationSampleTimeAtom, () => {
+      if (session.current !== ride) return;
+      const timestamp = store.get(locationSampleTimeAtom);
+      if (timestamp != null) ride.recovery.observeSampleTime(timestamp);
+    });
     // The recorder publishes phase changes, not every running sample. Capture
     // the first fresh measurement here for both sensor owners.
     const observeRecoveryFix = () => {
@@ -1083,6 +1091,7 @@ export const DevImuArrival = () => {
       );
       return () => {
         unsubscribeLeg();
+        unsubscribeSampleTime();
         unsubscribeFix();
         unsubscribePhase();
         unsubscribeHandoff();
@@ -1525,6 +1534,7 @@ export const DevImuArrival = () => {
       unsubscribeMode();
       unsubscribe();
       unsubscribeLeg();
+      unsubscribeSampleTime();
       unsubscribeAnchor();
       unsubscribeSpeed();
     };

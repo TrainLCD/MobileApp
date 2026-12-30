@@ -1,5 +1,6 @@
 import { requireOptionalNativeModule } from 'expo';
 import type * as Location from 'expo-location';
+import { reportLocationSampleTime } from '~/store/atoms/locationSampleTime';
 import { handleTrackingLocation } from './handleTrackingLocation';
 import { beginLocationDelivery } from './locationDeliveryDiagnostics';
 
@@ -9,6 +10,7 @@ export const handleLocationTaskBatch = (
 ) => {
   const latest = locations[locations.length - 1];
   for (const location of locations.slice(0, -1)) {
+    reportLocationSampleTime(location.timestamp);
     beginLocationDelivery(location, 'task')('not-selected');
   }
   if (!latest || handleTrackingLocation(latest, 'task') !== 'accepted') return;
