@@ -30,6 +30,36 @@ pub(super) struct Step<'a> {
 }
 
 impl Step<'_> {
+    // A turn can leave a diminishing acceleration along the calibrated axis.
+    fn fading_turn(&self, start_ms: f64, axis: Vector) -> bool {
+        // Match the backdated calibration start, which can be more than
+        // a second ago, to the nearest observed frame.
+        let start = start_ms / 1000.;
+        let index = self
+            .frames
+            .windows(2)
+            .rposition(|pair| (pair[0].seconds + pair[1].seconds) / 2. <= start)
+            .map_or(0, |i| i + 1);
+        let Some(turn) = self
+            .frames
+            .get(index)
+            .filter(|f| f.signals[2] > MAX_ROTATION)
+        else {
+            return false;
+        };
+        let rows = &self.frames[index + 1..];
+        let middle = (turn.seconds + self.sample.time_ms / 1000.) / 2.;
+        let (early, late) = rows.split_at(rows.partition_point(|f| f.seconds <= middle));
+        if early.len() < 2 || late.len() < 2 {
+            return false;
+        }
+        let first = horizontal(early).dot(axis);
+        turn.horizontal.dot(axis) > first
+            && first >= SUSTAINED
+            && first > horizontal(late).dot(axis)
+            && late[late.len() - 1].horizontal.dot(axis) < SUSTAINED
+    }
+
     fn primary(&self) -> bool {
         self.p >= Some(STOP_PROBABILITY) || self.mid_leg.deferred
     }
@@ -152,6 +182,19 @@ impl Confirmed {
         match self.detector.phase {
             estimate::Phase::Invalid => self.reset_detector(),
             estimate::Phase::Accelerating => {
+                if guard
+                    && self.phase == Stop
+                    && self
+                        .detector
+                        .start
+                        .zip(self.detector.axis)
+                        .is_some_and(|(start, axis)| s.fading_turn(start, axis))
+                {
+                    // Re-arm the ordinary guard before checking the same tail again.
+                    self.reset_detector();
+                    self.stopped = Some(s.sample.time_ms);
+                    return;
+                }
                 self.brake = self
                     .detector
                     .axis

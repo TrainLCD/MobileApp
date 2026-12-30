@@ -484,6 +484,35 @@ test('a sample just beyond the upper edge of a feature window follows the traini
 });
 
 test.each([
+  ['first departure', 250, 3000],
+  ['restart at 4 Hz', 250, 7000],
+  ['sparse restart', 500, 3000],
+] as const)(
+  'checks the turning sample at the start of calibration: %s',
+  (scenario, interval, expected) => {
+    const trial = new ImuStopTrial();
+    if (scenario !== 'first departure') trial.syncStopped(0);
+    const starts: number[] = [];
+    for (let t = 0; t <= 8500; t += interval) {
+      // The tail lasts long enough to calibrate a second time without the guard.
+      let x = 0;
+      if (t === 3000) x = 0.9;
+      if (t > 3000 && t <= 5500) x = t <= 3500 ? 0.7 : 0.4;
+      if (t > 7000) x = 0.7;
+      const obs = trial.step({
+        timeMs: t,
+        acceleration: { x, y: 0, z: 0 },
+        accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+        rotationDegPerSecond: t === 3000 ? 30 : 0,
+      });
+      if (obs?.accelerationStartMs != null)
+        starts.push(obs.accelerationStartMs);
+    }
+    expect(starts).toEqual([expected]);
+  }
+);
+
+test.each([
   { quietUntil: 250, referenceAt: 26200, guardedAt: 28100 },
   { quietUntil: 262, referenceAt: 27300, guardedAt: 27300 },
 ])(
@@ -3124,6 +3153,10 @@ describe('pressure-assisted stops and restarts', () => {
   test.each([
     ['settled after ETA', true],
     ['smaller residual wave', true],
+    ['force on penultimate score', false],
+    ['force on last score', false],
+    ['force just below departure', true],
+    ['force subsides', true],
     ['delayed pressure', true],
     ['before ETA', false],
     ['pressure clock before ETA', false],
@@ -3202,7 +3235,9 @@ describe('pressure-assisted stops and restarts', () => {
       const end =
         scenario === 'ETA extended' || scenario === 'ETA shortened'
           ? 37_000
-          : 35_000;
+          : scenario === 'force subsides'
+            ? 35_500
+            : 35_000;
       const stops: number[] = [];
       for (let t = 0; t <= end; t += 100) {
         if (t === 35_000 && refreshAt35s != null)
@@ -3266,10 +3301,17 @@ describe('pressure-assisted stops and restarts', () => {
             hpa += 0.07;
           pressure.add(t - lag, hpa);
         }
-        const x =
-          t >= 34_500 && scenario === 'renewed acceleration'
-            ? 0.9
-            : 0.2 * (-1) ** (t / 100);
+        let x = 0.2 * (-1) ** (t / 100);
+        if (t >= 34_500 && scenario === 'renewed acceleration') x = 0.9;
+        // The two supporting scores at 34.5 and 35 s each average 21 samples.
+        // Keep the force below the sustained acceleration veto throughout.
+        if (
+          scenario === 'force on penultimate score' ||
+          scenario === 'force subsides'
+        )
+          x = t <= 34_500 ? 0.38 : 0;
+        if (scenario === 'force on last score') x = t >= 33_500 ? 0.4 : 0;
+        if (scenario === 'force just below departure') x = 0.299;
         const rotating =
           t >= 31_000 && !(t >= 33_000 && scenario === 'rotation ended');
         const decision = trial.step(

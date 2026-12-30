@@ -1020,7 +1020,16 @@ function corroboratesHandlingStop(
     const afterEta =
       (scores[0].pressureMs - departureMs) / 1000 >= last.etaSeconds;
     const shortSettled = scores.every((s) => s.shortRangeSettled);
-    if (shortSettled && afterEta && last.stop >= 0.5 && previous.stop >= 0.5)
+    // A brief pressure plateau can overlap braking. Both supporting
+    // scores must see less horizontal force than a departure requires.
+    if (
+      shortSettled &&
+      afterEta &&
+      last.stop >= 0.5 &&
+      previous.stop >= 0.5 &&
+      last.horizontalMean < DEPARTURE_ACCEL &&
+      previous.horizontalMean < DEPARTURE_ACCEL
+    )
       return true;
 
     // Before ETA both models must agree throughout a decline across
@@ -2231,6 +2240,36 @@ function hasSustainedHorizontalAcceleration(frames: Frame[], seconds: number) {
   return assessSustainedHorizontalAcceleration(frames, seconds) === true;
 }
 
+// A turn can leave a diminishing acceleration in the same direction
+// after rotation falls below the calibration limit. Check only restarts.
+function fadingTurn(frames: Frame[], startMs: number, axis: Vector) {
+  // Calibration can overshoot one second by a sample. Match its backdated
+  // start to the nearest frame, allowing for rounding in the sum of intervals.
+  const start = startMs / 1000;
+  const index = frames.findLastIndex(
+    (row, i) => i === 0 || (frames[i - 1].seconds + row.seconds) / 2 <= start
+  );
+  const turn = frames[index];
+  if (!turn || turn.signals[2] <= MAX_ROTATION_DEG_PER_SECOND) return false;
+
+  const middle = (turn.seconds + frames[frames.length - 1].seconds) / 2;
+  const split = frames.findLastIndex((row) => row.seconds <= middle);
+  // At least two samples per half, as at the model's minimum 4 Hz.
+  if (split - index < 2 || frames.length - split - 1 < 2) return false;
+  const direction = components(axis);
+  const first = dot(
+    meanHorizontal(frames.slice(index + 1, split + 1)),
+    direction
+  );
+  const second = dot(meanHorizontal(frames.slice(split + 1)), direction);
+  return (
+    dot(turn.horizontal, direction) > first &&
+    first >= SUSTAINED_ACCEL_MPS2 &&
+    first > second &&
+    dot(frames[frames.length - 1].horizontal, direction) < SUSTAINED_ACCEL_MPS2
+  );
+}
+
 class ConfirmedStop {
   static checkpoint(s: ConfirmedStop) {
     return {
@@ -2341,7 +2380,8 @@ class ConfirmedStop {
     sustainedAccel = false,
     suppressScore = false,
     checkBrake?: { frames: Frame[]; leg: StopTrialLeg },
-    mid?: MidLegEvidence
+    mid?: MidLegEvidence,
+    restartFrames?: Frame[]
   ) {
     const t = sample.timeMs;
     if (gapMs > MAX_GAP_SECONDS * 1000) {
@@ -2377,12 +2417,21 @@ class ConfirmedStop {
         }
       }
       const { phase } = this.detector.step(sample);
+      const axis = this.detector.departureAxis;
       if (phase === 'invalid') {
-        this.detector = departureDetector();
-        this.calibrationUp = null;
-      }
-      if (phase === 'accelerating') {
-        const axis = this.detector.departureAxis;
+        this.resetDepartureDetector();
+      } else if (
+        phase === 'accelerating' &&
+        this.phase === 'stop' &&
+        restartFrames &&
+        axis &&
+        this.detector.departureStartMs != null &&
+        fadingTurn(restartFrames, this.detector.departureStartMs, axis)
+      ) {
+        // Re-arm the ordinary guard so the same tail cannot calibrate again.
+        this.resetDepartureDetector();
+        this.stoppedAt = t;
+      } else if (phase === 'accelerating') {
         this.brakeRelease =
           up && axis
             ? new BrakeReleaseEvidence([axis.x, axis.y, axis.z], up)
@@ -3576,7 +3625,8 @@ export class ImuStopTrial {
       sustainedAccel,
       rotationMagneticSuppressed || holdScore,
       checkBrake,
-      midLeg
+      midLeg,
+      this.frames
     );
     const brakeReleaseConfirmed = this.guardedRestart.confirmBrakeRelease(
       this.frames,
@@ -3605,7 +3655,8 @@ export class ImuStopTrial {
             ? assistedRotationSuppressed
             : rotationMagneticSuppressed),
         checkBrake,
-        midLeg
+        midLeg,
+        this.frames
       );
       detector.confirmBrakeRelease(
         this.frames,
