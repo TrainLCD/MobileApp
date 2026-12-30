@@ -115,6 +115,7 @@ export class ImuStopRecovery {
     sensorMs: number;
     observedAt: number;
     fixes: LocationObject[];
+    firstSampleAt?: number;
     pressureOnly: boolean;
     attempt?: {
       fixTimestamp?: number;
@@ -203,22 +204,33 @@ export class ImuStopRecovery {
     if (this.stop && motion !== 'running') this.stop.pressureOnly = false;
   }
 
+  // Even a discarded sample can disprove a missing dwell. Never use its
+  // coordinates or advance the clock for accepted positions.
+  observeSampleTime(timestamp: number) {
+    // Restart confirmation can lag behind the actual restart. Keep the
+    // earliest acquisition in case samples arrive out of order.
+    if (this.stop && timestamp >= this.stop.observedAt)
+      this.stop.firstSampleAt = Math.min(
+        this.stop.firstSampleAt ?? timestamp,
+        timestamp
+      );
+    if (
+      this.run?.kind === 'held-stop' &&
+      !this.run.stopFix &&
+      timestamp >= this.run.stopObservedAt &&
+      timestamp <= this.run.restartAt
+    )
+      this.run = undefined;
+  }
+
   observeFix(
     fix: LocationObject | null,
     lookbackMs?: number,
     motionMs?: number | null
   ): ComparisonStop | undefined {
     if (!fix) return;
+    this.observeSampleTime(fix.timestamp);
     this.lastFixMs = Math.max(this.lastFixMs, fix.timestamp);
-    // A late fix can disprove a missing dwell even if it is too old to
-    // locate us, or if we have already started observing the next stop.
-    if (
-      this.run?.kind === 'held-stop' &&
-      !this.run.stopFix &&
-      fix.timestamp >= this.run.stopObservedAt &&
-      fix.timestamp <= this.run.restartAt
-    )
-      this.run = undefined;
     if (
       this.run?.kind === 'pressure-restart' &&
       this.lastFixMs >= (this.run.departure.etaDeparture?.observedAtMs ?? 0)
@@ -330,6 +342,7 @@ export class ImuStopRecovery {
       // Never reinterpret a rejected measurement as a missing one.
       departure.ambiguousStopAt >= stop.observedAt ||
       departure.unresolvedRestart ||
+      (stop.firstSampleAt != null && stop.firstSampleAt <= restartAt) ||
       this.lastFixMs >= stop.observedAt ||
       (fix && fix.timestamp >= stop.observedAt)
     )

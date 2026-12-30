@@ -14,6 +14,7 @@ import {
   setRawLocation,
   smoothingDecisionAtom,
 } from '~/store/atoms/location';
+import { reportLocationSampleTime } from '~/store/atoms/locationSampleTime';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
 import { isDevApp } from './isDevApp';
 import {
@@ -120,6 +121,7 @@ const compareDelivery = (
 // 駅検索・初回位置取得は最大許容精度による棄却を通さず、従来どおり
 // setLocationへ渡す。古い応答では位置の更新だけを省略し、呼出元の検索は続行する。
 export const setOneShotLocation = (location: Location.LocationObject): void => {
+  reportLocationSampleTime(location.timestamp);
   const nowMs = Date.now();
   if (
     gpsEngine
@@ -174,6 +176,7 @@ const processTrackingLocation = (
   maxPermitAccuracy: number,
   nowMs: number
 ) => {
+  reportLocationSampleTime(location.timestamp);
   // 重複・順序逆転した測位の破棄。Android 16(API 36)ではJobSchedulerクォータ対策で
   // TaskManagerとwatchPositionAsyncの直接コールバックを併用しており、同一の測位が
   // 2系統から届く。破棄しないと同じ測位にEMAスムージングが二重適用されて座標が歪み、

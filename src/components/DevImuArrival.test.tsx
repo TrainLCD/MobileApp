@@ -19,6 +19,7 @@ import {
   type StopTrialPhase,
 } from '~/lib/imuStopTrial';
 import * as trackDistances from '~/lib/trackDistances';
+import * as appStore from '~/store';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import {
   holdingImuArrivalAtom,
@@ -34,6 +35,7 @@ import {
 import {
   backgroundLocationTrackingAtom,
   locationAtom,
+  resetLocationState,
 } from '~/store/atoms/location';
 import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrection';
 import { stationForHeaderAtom } from '~/store/atoms/navigation';
@@ -55,6 +57,12 @@ import stationState, {
   stationsAtom,
 } from '~/store/atoms/station';
 import tuningState from '~/store/atoms/tuning';
+import { handleLocationTaskBatch } from '~/utils/handleLocationTaskBatch';
+import {
+  handleTrackingLocation,
+  resetTrackingLocationDedup,
+  setOneShotLocation,
+} from '~/utils/handleTrackingLocation';
 import { getImuDecisionDiagnostics } from '~/utils/imuDecisionDiagnostics';
 import * as imuTelemetry from '~/utils/imuDecisionTelemetry';
 import * as appVariant from '~/utils/isDevApp';
@@ -1517,6 +1525,60 @@ describe('Canary ETA for a single rail leg', () => {
         fix(1500, e);
         stepBy(0.5, 'stop');
         expect(store.get(stationAtom)).toBe(recover ? e : a);
+      }
+    );
+
+    it.each(['watch', 'batch', 'one-shot', 'accuracy', 'before dwell'])(
+      'checks discarded GPS timestamps without replacing the newer location (%s)',
+      (source) => {
+        const { store, stepBy, a, c, d, e } = begin();
+        jest.replaceProperty(appStore, 'store', store);
+        resetLocationState();
+        resetTrackingLocationDedup();
+        const startMs = Date.now();
+        const sample = (seconds: number, station: Station, accuracy: number) =>
+          ({
+            timestamp: startMs + seconds * 1000,
+            coords: {
+              latitude: station.latitude,
+              longitude: station.longitude,
+              accuracy,
+              speed: 0,
+            },
+          }) as LocationObject;
+        stepBy(230, 'stop');
+        stepBy(30, 'running');
+        stepBy(100, 'stop');
+        stepBy(29);
+        if (source === 'accuracy')
+          act(() => {
+            expect(handleTrackingLocation(sample(389, c, 50_000))).toBe(
+              'rejectedByAccuracy'
+            );
+          });
+        stepBy(1, 'running');
+        stepBy(20);
+        const restart = sample(410, d, 1200);
+        act(() => {
+          expect(handleTrackingLocation(restart)).toBe('accepted');
+        });
+        const accepted = store.get(locationAtom);
+        expect(accepted?.timestamp).toBe(restart.timestamp);
+        stepBy(80, 'stop');
+        stepBy(1);
+        const late = sample(source === 'before dwell' ? 359 : 389, c, 500);
+        act(() => {
+          if (source === 'batch') handleLocationTaskBatch([late, restart]);
+          else if (source === 'one-shot') setOneShotLocation(late);
+          else if (source !== 'accuracy')
+            expect(handleTrackingLocation(late)).toBe('rejectedAsDuplicate');
+        });
+        expect(store.get(locationAtom)).toBe(accepted);
+        act(() => {
+          expect(handleTrackingLocation(sample(491, e, 1500))).toBe('accepted');
+        });
+        stepBy(0.5, 'stop');
+        expect(store.get(stationAtom)).toBe(source === 'before dwell' ? e : a);
       }
     );
 
