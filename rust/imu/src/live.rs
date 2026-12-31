@@ -198,7 +198,7 @@ impl Feed {
         let record = match *event {
             Event::Stopped { time_ms } => Record::Stopped { time_ms },
             Event::Applied { comparison } => Record::Applied { comparison },
-            Event::Moving { time_ms } => Record::Moving { time_ms },
+            Event::Moving { time_ms, .. } => Record::Moving { time_ms },
             Event::IncompleteMotion { time_ms } => Record::IncompleteMotion { time_ms },
             Event::Field { time_ms, magnitude } => Record::Field { time_ms, magnitude },
             Event::Motion {
@@ -497,6 +497,28 @@ mod tests {
             "rotationRate":{"timestamp":t,"alpha":0,"beta":0,"gamma":0}
         }})
     }
+    #[test]
+    fn moving_reports_acceptance_against_the_latest_live_sample() {
+        let mut session = Session::default();
+        let legacy = r#"{"kind":"moving","timeMs":0}"#;
+        assert_eq!(session.send(legacy).unwrap(), "null");
+        send(
+            &mut session,
+            json!({"op":"configure","magnetic":false,"keepGap":false,"moving":false}),
+        );
+        send(&mut session, motion(1.));
+        session.send(r#"{"kind":"stopped","timeMs":1000}"#).unwrap();
+        let observed = session.trial.last().unwrap();
+        send(&mut session, motion(1.1));
+        let moving =
+            |time| json!({"kind":"moving","timeMs":time,"reportAccepted":true}).to_string();
+        assert_eq!(session.send(&moving(observed)).unwrap(), "false");
+        assert!(!session.trial.running());
+        let latest = session.trial.last().unwrap();
+        assert_eq!(session.send(&moving(latest)).unwrap(), "true");
+        assert!(session.trial.running());
+    }
+
     #[test]
     fn live_checkpoints_keep_detector_windows_without_retaining_inputs() {
         let mut trial = Session::default();

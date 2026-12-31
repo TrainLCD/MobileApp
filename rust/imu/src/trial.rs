@@ -671,11 +671,24 @@ impl Trial {
             .or(self.committed.as_ref())
             .unwrap_or(&self.guarded)
     }
-    pub fn moving(&mut self, t: f64) {
+    pub fn moving(&mut self, t: f64) -> bool {
         if self.previous.is_none() && self.guarded.base.phase == Waiting {
             self.guarded.base.phase = Running;
             self.guarded.base.since = t
+        } else if self.last() == Some(t) && self.live().phase == Stop {
+            self.earlier_force = None;
+            self.guarded.run(t, t);
+            for other in [&mut self.committed, &mut self.assisted]
+                .into_iter()
+                .flatten()
+            {
+                other.run(t, t)
+            }
+            self.tunnel = Tunnel::default();
+        } else {
+            return false;
         }
+        true
     }
     pub fn stop(&mut self, t: f64) {
         self.earlier_force = None;

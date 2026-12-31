@@ -269,7 +269,14 @@ function rustTrial(state?: ImuState): RideTrial {
       );
     },
     startFromMovingFix(timeMs) {
-      send({ kind: 'moving', timeMs });
+      const accepted = send<boolean>({
+        kind: 'moving',
+        timeMs,
+        reportAccepted: true,
+      });
+      if (accepted && phase === 'stop' && !streamed.has(send.session))
+        phase = 'running';
+      return accepted;
     },
     syncStopped(timeMs) {
       send({ kind: 'stopped', timeMs });

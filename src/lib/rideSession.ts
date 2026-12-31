@@ -160,6 +160,8 @@ function validReply(event: Event, reply: unknown) {
         nullableNumber(reply.aboveThresholdMs) &&
         Number.isFinite(reply.restartLookbackMs)
       );
+    case 'moving':
+      return event.reportAccepted ? typeof reply === 'boolean' : reply === null;
     case 'field':
       return typeof reply === 'boolean';
     case 'estimate':
