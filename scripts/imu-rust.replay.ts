@@ -410,6 +410,40 @@ test.each([
   }
 );
 
+test.each([
+  ['residual force', 0.5, 0.4, 8000],
+  ['residual force with rotation', 0.5, 0.4, 8000],
+  ['new weak acceleration', 0, 0.4, 5000],
+  ['opposite direction', 0.5, -0.4, 5000],
+  ['strong acceleration', 0.65, 0.55, 5000],
+  ['growing acceleration', 0.5, 0.53, 5000],
+  // Even a constant 0.42 rounds differently over 10 and 11 samples.
+  ['constant acceleration', 0.42, 0.42, 5000],
+  ['decay within tolerance', 0.42, 0.42 - 5e-10, 5000],
+  ['decay beyond tolerance', 0.42, 0.42 - 2e-9, 8000],
+  ['gap before calibration', 0.5, 0.4, 5000],
+] as const)(
+  'distinguishes a restart from acceleration spanning the stop: %s',
+  (scenario, prior, launch, expected) => {
+    const run = replay();
+    const trial = run.trial();
+    const starts: number[] = [];
+    for (let i = 0; i <= 95; i++) {
+      if (scenario === 'gap before calibration' && i > 31 && i < 38) continue;
+      let x: number = i <= 30 ? prior : 0.42;
+      if (i > 50) x = i <= 65 ? launch : 0;
+      if (i > 80) x = 0.7;
+      const turn = scenario === 'residual force with rotation' && i === 49;
+      const obs = trial.step(sample(i * 100, x, turn ? 30 : 0));
+      if (i === 30) trial.syncStopped(3000);
+      if (i > 30 && obs?.accelerationStartMs != null)
+        starts.push(obs.accelerationStartMs);
+    }
+    run.verify();
+    expect(starts).toEqual([expected]);
+  }
+);
+
 test('departure, coast, braking, stop and a new leg preserve the classifier but restart integration', () => {
   const run = replay();
   const trial = run.trial();
@@ -787,6 +821,49 @@ test.each([0.149, 0.15, 0.2])(
     run.verify();
     if (vibration < 0.15)
       expect(restart?.accelerationStartMs).toBeGreaterThanOrEqual(67900);
+    else expect(restart?.vibrationStartMs).toBe(38500);
+  }
+);
+
+test.each(['decay', 'reversal', 'steady', 'weak prior'])(
+  'checks the force before a vibration-only restart: %s',
+  (scenario) => {
+    const run = replay();
+    const trial = run.trial();
+    const pressure = new BarometerWindow();
+    trial.startFromMovingFix(0);
+    trial.guidanceLeg = {
+      ...leg,
+      etaSeconds: 60,
+      getDepartureSensorMs: () => 0,
+    };
+    let stopped = false;
+    let restart: ReturnType<typeof trial.step> = null;
+    for (let i = 0; i <= 560; i++) {
+      const t = i * 100;
+      trial.addField(t, 50 + (stopped ? 10 * (i % 2) : 0));
+      if (i % 10 === 0) pressure.add(t, i < 180 ? 1021 : 1020);
+      let x = 0.18 * Math.sin(i * 1.5);
+      if (i > 345) x = scenario === 'weak prior' ? 0.28 : 0.4;
+      if (i > 385) x = 0.26;
+      if (i > 425) x = scenario === 'steady' ? 0.26 : 0.2;
+      if (i > 465) x = 0.14;
+      if (scenario === 'reversal' && i === 365) x = -0.4;
+      if (i >= 530) x = 0.7;
+      const obs = trial.step(
+        sample(t, x, 2, 0, 0.2 * Math.sin(i * 1.3)),
+        true,
+        undefined,
+        pressure
+      );
+      if (!stopped && obs?.assistedPhase === 'stop') {
+        trial.markArrivalApplied();
+        stopped = true;
+      }
+      if (stopped && obs?.assistedPhase === 'running') restart ??= obs;
+    }
+    run.verify();
+    if (scenario === 'decay') expect(restart?.accelerationStartMs).toBe(52900);
     else expect(restart?.vibrationStartMs).toBe(38500);
   }
 );

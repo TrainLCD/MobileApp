@@ -311,7 +311,7 @@ pub(super) fn attitude_change(a: Option<Rotation>, b: Option<Rotation>) -> f64 {
 pub(super) fn angle(a: Vector, b: Vector) -> f64 {
     (a.dot(b) / (a.norm() * b.norm())).clamp(-1., 1.).acos()
 }
-fn interval(rows: &[Frame], end: f64, duration: f64) -> &[Frame] {
+pub(super) fn interval(rows: &[Frame], end: f64, duration: f64) -> &[Frame] {
     &rows[rows.partition_point(|f| f.seconds <= end - duration)
         ..rows.partition_point(|f| f.seconds <= end)]
 }
@@ -360,10 +360,28 @@ pub(super) fn dwell_vibration(frames: &[Frame], now: f64) -> bool {
     if first.max(middle).max(last) < DEPARTURE_ACCEL / 2. {
         return mean_force(interval(frames, now, 3. * span)) < DEPARTURE_ACCEL / 2.;
     }
-    (DEPARTURE_ACCEL / 2. ..DEPARTURE_ACCEL).contains(&first)
-        && first > middle
-        && middle > last
-        && last < first / 2.
+    if !(DEPARTURE_ACCEL / 2. ..DEPARTURE_ACCEL).contains(&first)
+        || first <= middle
+        || middle <= last
+    {
+        return false;
+    }
+    if last < first / 2. {
+        return true;
+    }
+    // The rebound may predate the streak. Require the same direction
+    // throughout the extra window and the three decaying windows.
+    let prior = interval(frames, now - 3. * span, span);
+    if (prior.len() as f64) < 4. * span {
+        return false;
+    }
+    let axis = horizontal(prior);
+    let peak = axis.norm();
+    peak >= DEPARTURE_ACCEL
+        && last < peak / 2.
+        && interval(frames, now, 4. * span)
+            .iter()
+            .all(|f| f.horizontal.dot(axis) > 0.)
 }
 
 // Shaking can hide a continuous acceleration. The first two seconds
