@@ -161,7 +161,7 @@ test('a recovered Rust query stays in the original window and counts once', () =
   ]);
 });
 
-test('a malformed recovery reply counts as a failure before the switch', () => {
+test('a malformed recovery reply counts once without switching', () => {
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   const { store, query } = setup();
   const finish = measureRide(store);
@@ -182,14 +182,8 @@ test('a malformed recovery reply counts as a failure before the switch', () => {
       guidanceRecoveryFailures: 1,
       guidanceRecoveryTotalMs: 4,
     },
-    { kind: 'switch', reason: 'bridge_error' },
-    {
-      mode: 'typescript',
-      guidanceRecoveryFailures: 0,
-      guidanceRecoveryTotalMs: 0,
-    },
   ]);
-  expect(sent()[1]).not.toHaveProperty('guidanceRecoveryFailures');
+  expect(sent()).toHaveLength(1);
 });
 
 test('GPS recovery is independent of the station publisher and consent windows', () => {
@@ -338,6 +332,19 @@ test.each(['bridge_error', 'mismatch'])(
       engine.query({ op: 'nearestStop', point, stops: [point] }, () => -1);
     } else query();
     finish();
+    if (reason === 'bridge_error') {
+      expect(sent()).toMatchObject([
+        {
+          events: 1,
+          queries: 1,
+          mode: 'rust',
+          guidanceRecoveryFailures: 1,
+          final: true,
+        },
+      ]);
+      expect(JSON.stringify(sent())).not.toContain('secret');
+      return;
+    }
     expect(sent()).toMatchObject([
       { events: 0, final: false },
       { reason, op: 'nearestStop' },
@@ -697,7 +704,7 @@ test('IMU decisions retain their receipt and trial across station switches but n
   });
 });
 
-test('a Rust IMU bridge failure closes the old window and counts the retry only once', () => {
+test('failed IMU samples stay in the Rust window and do not advance the clock', () => {
   const { store, engine } = setup();
   const bridge =
     require('~/lib/rideSession') as typeof import('~/lib/rideSession');
@@ -723,39 +730,26 @@ test('a Rust IMU bridge failure closes the old window and counts the retry only 
   };
   trial.step(sample);
   trial.step({ ...sample, timeMs: 200 });
-  expect(engine.status).toMatchObject({ mode: 'typescript', failures: 1 });
-  expect(trial.lastMotionTimeMs).toBe(200);
+  expect(engine.status).toMatchObject({ mode: 'rust', failures: 1 });
+  expect(trial.lastMotionTimeMs).toBe(100);
   expect(diagnostic).toHaveBeenCalledTimes(1);
-  rideEstimator(
+  expect(send).toHaveBeenCalledTimes(3);
+  const estimate = rideEstimator(
     { fromId: 1, toId: 2, distanceM: 300, etaSeconds: 40, missingPairs: [] },
     undefined,
     store
   ).step(sample);
-  // The failed replacement cannot replay the first confirmed input.
-  expect(send).toHaveBeenCalledTimes(3);
+  expect(estimate).toMatchObject({ phase: 'invalid', arrivalCandidate: false });
   finish();
   expect(sent()).toMatchObject([
     {
       kind: 'summary',
       mode: 'rust',
-      imuTrials: 1,
-      imuBridgeErrors: 1,
-      imuRecoveryFailures: 1,
-      imuRecoverySuccesses: 0,
-    },
-    {
-      kind: 'switch',
-      op: 'imu',
-      reason: 'bridge_error',
-      fromMode: 'rust',
-      toMode: 'typescript',
-    },
-    {
-      kind: 'summary',
-      mode: 'typescript',
-      imuTrials: 1,
+      imuTrials: 2,
       imuEstimates: 1,
-      imuBridgeErrors: 0,
+      imuBridgeErrors: 3,
+      imuRecoveryFailures: 3,
+      imuRecoverySuccesses: 0,
     },
   ]);
 });

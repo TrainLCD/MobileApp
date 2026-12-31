@@ -8,6 +8,7 @@ import {
   rideGuidanceAtom,
 } from '~/lib/rideGuidance/engine';
 import type { Answers, Approach } from '~/lib/rideGuidance/queries';
+import { referenceEnabled } from '~/lib/rideGuidance/testMode';
 import type { LineDirection } from '~/models/Bound';
 import getCurrentStationIndex from '~/utils/currentStationIndex';
 import { localDayStart } from '~/utils/isHoliday';
@@ -101,7 +102,7 @@ const computeNearestStop = memoizeLastCalls(
       engine?.query(
         { op: 'nearestStop', point: location, stops: stopCoordinates },
         reference
-      ) ?? reference();
+      ) ?? (referenceEnabled ? reference() : -1);
     const nearest = validStops[index];
     if (!direction || nearest?.groupId == null) return nearest;
 
@@ -208,7 +209,8 @@ const resolveApproachingStation = memoizeLastCalls(
     };
     const choice =
       engine?.query(input, () => chooseApproach(input)) ??
-      chooseApproach(input);
+      (referenceEnabled ? chooseApproach(input) : 'hold');
+    if (choice === 'hold') return undefined;
     return choice === 'successor'
       ? successor
       : choice === 'following'

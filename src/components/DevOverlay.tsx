@@ -28,7 +28,7 @@ import {
 import { useNearestStation } from '~/hooks/useNearestStation';
 import { useTelemetryEnabled } from '~/hooks/useTelemetryEnabled';
 import { getMaxPermitAccuracy, isEtaAssistEnabled } from '~/lib/remoteConfig';
-import { buildGuidanceMode, rideGuidanceAtom } from '~/lib/rideGuidance/engine';
+import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import {
@@ -41,7 +41,6 @@ import {
   smoothingDecisionAtom,
 } from '~/store/atoms/location';
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
-import { rideGuidancePreferenceAtom } from '~/store/atoms/rideGuidance';
 import {
   approachingAtom,
   arrivedAtom,
@@ -75,20 +74,10 @@ const guidanceLabels = {
   compare: 'Compare',
 };
 
-// Sample the selection and the live engine together, even if a switch
-// happened between ticks while the settings screen was open.
-const readDiagnostics = (store: ReturnType<typeof useStore>) => {
-  const preference = store.get(rideGuidancePreferenceAtom);
-  const configured = preference === 'default' ? buildGuidanceMode : preference;
-  const active = store.get(rideGuidanceAtom).mode;
-  return {
-    nowTick: Date.now(),
-    guidanceLabel:
-      configured === active
-        ? guidanceLabels[active]
-        : `${guidanceLabels[configured]} → ${guidanceLabels[active]}`,
-  };
-};
+const readDiagnostics = (store: ReturnType<typeof useStore>) => ({
+  nowTick: Date.now(),
+  guidanceLabel: guidanceLabels[store.get(rideGuidanceAtom).mode],
+});
 
 // 1Hzで現在の測位精度をサンプリングして履歴に積む。
 // 位置情報イベントの到着有無に依存せず確実にチャートを描き換えることで、

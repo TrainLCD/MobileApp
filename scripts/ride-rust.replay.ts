@@ -69,12 +69,12 @@ const fix = (
 });
 const runtime = globalThis as typeof globalThis & { __DEV__: boolean };
 const previous = runtime.__DEV__;
-const previousEngine = process.env.EXPO_PUBLIC_RIDE_GUIDANCE;
+const legacyKey = 'EXPO_PUBLIC_RIDE_GUIDANCE';
+const previousEngine = process.env[legacyKey];
 afterEach(() => {
   runtime.__DEV__ = previous;
-  if (previousEngine === undefined)
-    delete process.env.EXPO_PUBLIC_RIDE_GUIDANCE;
-  else process.env.EXPO_PUBLIC_RIDE_GUIDANCE = previousEngine;
+  if (previousEngine === undefined) delete process.env[legacyKey];
+  else process.env[legacyKey] = previousEngine;
   operations.length = 0;
   jest.restoreAllMocks();
   jest.clearAllMocks();
@@ -84,7 +84,7 @@ test.each([true, false])(
   'mobile ride engine uses Rust with __DEV__=%s',
   (dev) => {
     runtime.__DEV__ = dev;
-    delete process.env.EXPO_PUBLIC_RIDE_GUIDANCE;
+    process.env[legacyKey] = dev ? 'compare' : 'typescript';
     jest.isolateModules(() => {
       const { ImuShadowEstimator } =
         require('~/lib/imuShadow') as typeof import('~/lib/imuShadow');
@@ -189,11 +189,17 @@ test.each([true, false])(
 );
 
 test.each([true, false])(
-  'explicit TypeScript and comparison builds share the station publisher (__DEV__=%s)',
+  'test-only reference modes share the station publisher (__DEV__=%s)',
   (dev) => {
     runtime.__DEV__ = dev;
-    process.env.EXPO_PUBLIC_RIDE_GUIDANCE = dev ? 'compare' : 'typescript';
     jest.isolateModules(() => {
+      const session =
+        require('~/lib/rideGuidance/session') as typeof import('~/lib/rideGuidance/session');
+      jest.replaceProperty(
+        session,
+        'configuredMode',
+        dev ? 'compare' : 'typescript'
+      );
       const expo = require('expo') as typeof import('expo');
       jest
         .mocked(expo.requireOptionalNativeModule)
@@ -578,6 +584,91 @@ describe('ride guidance checkpoints', () => {
     expect(ride.send(route, 3000).state.epoch).toBe(3);
     expect(operations).toEqual(['update', 'restoreGuidance', 'update']);
     expect(ride.status.failures).toBe(0);
+  });
+
+  it('restores route, correction and end after consecutive failures without resurrecting an old timer', () => {
+    const ride = new RideGuidance('rust');
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const fail = () => {
+      throw new Error('unavailable');
+    };
+    const update = jest.spyOn(CliSession.prototype, 'update');
+    const outage = () =>
+      update.mockImplementationOnce(fail).mockImplementationOnce(fail);
+    outage();
+    expect(ride.send(route, 1000)).toMatchObject({
+      acceptFix: false,
+      notices: [],
+      state: { epoch: 1, position: origin },
+    });
+    const confirmed = ride.send(sample, 2000);
+    expect(confirmed.state.route).toEqual(route.route);
+    expect(confirmed.notices).toHaveLength(1);
+    outage();
+    const corrected = ride.send(
+      { op: 'manual', position: back, observedAt: 3000, arrived: true },
+      3000
+    );
+    expect(corrected.state).toMatchObject({
+      epoch: 2,
+      position: back,
+      manualAt: 3000,
+      notified: confirmed.state.notified,
+    });
+    expect(ride.send(clock, 11251, 1)).toMatchObject({
+      reason: 'stale',
+      notices: [],
+      state: { position: back },
+    });
+    outage();
+    ride.send({ op: 'end' }, 12000);
+    expect(ride.ended).toBe(true);
+    expect(ride.send(clock, 13000, 2)).toMatchObject({
+      reason: 'stale',
+      notices: [],
+      state: { route: null },
+    });
+    expect(ride.status).toMatchObject({ mode: 'rust', failures: 3 });
+  });
+
+  it('keeps externally confirmed departure resets when the bridge is offline', () => {
+    const ride = new RideGuidance('rust');
+    ride.send(route, 1000);
+    const start = ride.send(
+      {
+        op: 'departure',
+        origin,
+        target: stop,
+        speed: null,
+        active: false,
+        arrived: true,
+        observedAt: 1100,
+        eligible: true,
+        previous: false,
+        sameSchedule: false,
+      },
+      1100
+    );
+    expect(start.reason).toBe('departure');
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const fail = () => {
+      throw new Error('offline');
+    };
+    const update = jest.spyOn(CliSession.prototype, 'update');
+    for (const op of ['ambiguous', 'restart', 'clearDeparture'] as const) {
+      update.mockImplementationOnce(fail).mockImplementationOnce(fail);
+      const result = ride.send({ op }, 1200);
+      expect(result.notices).toEqual([]);
+      const restored = ride.send(clock, 1300, 0);
+      expect(restored.reason).toBe('stale');
+      if (op === 'clearDeparture') expect(restored.state.departure).toBeNull();
+      else
+        expect(restored.state.departure).toMatchObject({
+          ambiguous: true,
+          approaching: false,
+        });
+    }
+    expect(ride.status).toMatchObject({ mode: 'rust', failures: 3 });
   });
 
   it('reuses only the time-based hold for the same visit and clock', () => {
@@ -1009,22 +1100,32 @@ describe('ride guidance checkpoints', () => {
         .spyOn(CliSession.prototype, 'update')
         .mockImplementationOnce(corrupt);
       if (fault === 'repeated') update.mockImplementationOnce(corrupt);
-      expect(ride.send(clock, 11251).notices).toEqual([
-        { kind: 'arrival', station: stop, at: 11251 },
-      ]);
+      const arrival = fault === 'repeated' ? 11252 : 11251;
+      const result = ride.send(clock, 11251);
+      if (fault === 'repeated') {
+        expect(result.notices).toEqual([]);
+        expect(result.acceptFix).toBe(false);
+      } else
+        expect(result.notices).toEqual([
+          { kind: 'arrival', station: stop, at: arrival },
+        ]);
       expect(update).toHaveBeenCalledTimes(2);
       expect(warn).toHaveBeenCalledTimes(fault === 'repeated' ? 1 : 0);
       expect(ride.status).toMatchObject({
-        mode: fault === 'repeated' ? 'typescript' : 'rust',
+        mode: 'rust',
         failures: 1,
       });
-      expect(ride.send(clock, 11252).notices).toEqual([]);
+      expect(ride.send(clock, 11252).notices).toEqual(
+        fault === 'repeated'
+          ? [{ kind: 'arrival', station: stop, at: arrival }]
+          : []
+      );
       ride.switchTo('rust');
       expect(ride.send(clock, 11253).notices).toEqual([]);
     }
   );
 
-  it('rolls back once if restoring the checkpoint also fails', () => {
+  it('retains the checkpoint when restoring it also fails', () => {
     const ride = new RideGuidance('rust');
     ride.send(route, 1000);
     ride.send(sample, 2000);
@@ -1037,14 +1138,15 @@ describe('ride guidance checkpoints', () => {
       .mockImplementationOnce(() => {
         throw new Error('unavailable');
       });
-    expect(ride.send(clock, 11251).notices).toEqual([
-      { kind: 'arrival', station: stop, at: 11251 },
-    ]);
-    expect(ride.send(clock, 11252).notices).toEqual([]);
+    expect(ride.send(clock, 11251).notices).toEqual([]);
     expect(send).toHaveBeenCalledTimes(2);
     expect(JSON.parse(send.mock.calls[1][0])[0]).toBe('restoreGuidance');
+    expect(ride.send(clock, 11252).notices).toEqual([
+      { kind: 'arrival', station: stop, at: 11252 },
+    ]);
+    expect(ride.send(clock, 11253).notices).toEqual([]);
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(ride.status).toMatchObject({ mode: 'typescript', failures: 1 });
+    expect(ride.status).toMatchObject({ mode: 'rust', failures: 1 });
   });
 
   it.each(['rust', 'compare'] as const)(
@@ -1064,9 +1166,12 @@ describe('ride guidance checkpoints', () => {
         reference
       );
       expect(index).toBe(0);
-      expect(reference).toHaveBeenCalledTimes(1);
-      expect(warn).toHaveBeenCalledTimes(1);
-      expect(ride.status).toMatchObject({ mode: 'typescript', failures: 1 });
+      expect(reference).toHaveBeenCalledTimes(mode === 'rust' ? 0 : 1);
+      expect(warn).toHaveBeenCalledTimes(mode === 'rust' ? 0 : 1);
+      expect(ride.status).toMatchObject({
+        mode: mode === 'rust' ? 'rust' : 'typescript',
+        failures: 1,
+      });
       expect(ride.send(clock, 11251).notices).toEqual([
         { kind: 'arrival', station: stop, at: 11251 },
       ]);
@@ -1192,6 +1297,7 @@ test.each([
   'manual',
   'manualLoss',
   'missingStream',
+  'failedStatus',
   'corruptTrialTime',
   'corruptDecision',
   'corruptDistanceTime',
@@ -1343,6 +1449,21 @@ test.each([
     expect(stream).toBeDefined();
     const [id, t, d] = startRide.mock.calls[0];
     const [, emit] = (addListener as jest.Mock).mock.calls[0];
+    if (failure === 'failedStatus') {
+      jest.spyOn(t, 'send').mockImplementationOnce(() => {
+        throw new Error('lost status');
+      });
+      expect(trial.lastMotionTimeMs).toBeNull();
+      expect(native.stopRide).toHaveBeenCalledWith(id);
+      expect(startNativeRide(options, stream)).toBeUndefined();
+      trial.step(sample);
+      expect(distance.step(sample)).toEqual(uninterrupted.step(sample));
+      expect(trial.lastMotionTimeMs).toBe(1500);
+      expect(startRide).toHaveBeenCalledTimes(1);
+      expect(engine.status).toMatchObject({ mode: 'rust', failures: 1 });
+      expect(finish().imuBridgeErrors).toBe(1);
+      return;
+    }
     if (failure.includes('Departure')) {
       // Use the departure fixture from imuStopTrial.test.ts. The restored
       // classifier is already running and will not announce this edge again.
@@ -1519,7 +1640,7 @@ test.each([
         reset: false,
         estimate: undefined,
       });
-      expect(engine.status).toMatchObject({ mode: 'typescript', failures: 1 });
+      expect(engine.status).toMatchObject({ mode: 'rust', failures: 1 });
       expect(trial.lastMotionTimeMs).toBe(5000);
       expect(retry).not.toHaveBeenCalled();
       expect(finish().imuBridgeErrors).toBe(1);
@@ -1584,7 +1705,7 @@ test.each([
           });
           break;
       }
-      expect(engine.status).toMatchObject({ mode: 'typescript', failures: 1 });
+      expect(engine.status).toMatchObject({ mode: 'rust', failures: 1 });
       expect(accept).not.toHaveBeenCalled();
       expect(retry).not.toHaveBeenCalled();
       expect(resume).not.toHaveBeenCalled();
@@ -1709,7 +1830,7 @@ test.each([
       emit(packet);
       emit(packet);
       if (failure === 'lostJournal') {
-        expect(engine.mode).toBe('typescript');
+        expect(engine.mode).toBe('rust');
         expect(resume).not.toHaveBeenCalled();
         expect(distance.snapshot()).toMatchObject({
           phase: 'invalid',
@@ -1774,7 +1895,7 @@ test.each([
       // A replacement which immediately fails must not start an endless loop.
       const retryListener = (addListener as jest.Mock).mock.calls[1][1];
       retryListener({ id: nextId, failed: true, retry: JSON.stringify(data) });
-      expect(engine.mode).toBe('typescript');
+      expect(engine.mode).toBe('rust');
       expect(startRide).toHaveBeenCalledTimes(2);
       stream?.remove();
       return;
@@ -1786,7 +1907,7 @@ test.each([
       expect(retry).toHaveBeenCalledTimes(1);
     } else engine.switchTo('typescript');
     stream?.remove();
-    expect(engine.mode).toBe('typescript');
+    expect(engine.mode).toBe(failure === 'unavailable' ? 'rust' : 'typescript');
     expect(clock).toHaveBeenCalledWith(1400);
     expect(trial.lastMotionTimeMs).toBe(1400);
     expect(distance.snapshot()).toEqual(expected.snapshot());
@@ -2167,7 +2288,7 @@ test.each([
     };
     emit(packet);
     emit(packet);
-    expect(engine.mode).toBe('typescript');
+    expect(engine.mode).toBe('rust');
     expect(next.retry).toHaveBeenCalledTimes(Number(retry));
     if (retry) expect(next.retry).toHaveBeenCalledWith(input, completed);
     expect(next.accept).toHaveBeenCalledTimes(Number(decision && !retry));
@@ -2607,8 +2728,10 @@ test.each([
   expect(trial.lastMotionTimeMs).toBe(100);
   failures = 2;
   expect(trial.step({ ...sample, timeMs: 200 })).toBeNull();
-  expect(trial.lastMotionTimeMs).toBe(200);
-  expect(engine.mode).toBe('typescript');
+  expect(trial.lastMotionTimeMs).toBe(100);
+  expect(engine.mode).toBe('rust');
+  expect(trial.step({ ...sample, timeMs: 300 })).toBeNull();
+  expect(trial.lastMotionTimeMs).toBe(300);
   expect(diagnostic).toHaveBeenCalledTimes(1);
 });
 

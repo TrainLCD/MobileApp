@@ -131,6 +131,7 @@ export const wouldUndoGpsRecovery = (
   const platforms = recoveryPlatforms(visit)(stations, current);
   const scan: RecoveryScan = { op: 'recoveryScan', point: center, platforms };
   const distances = engine.query(scan, () => recoveryDistances(scan));
+  if (!distances) return true;
   const currentIndex =
     current && !visit.isRecoveredPlatform(current)
       ? visit.indexOfStation(current, visit.index + 1)

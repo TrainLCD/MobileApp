@@ -5,7 +5,7 @@ import { ridePressureAssistAtom } from '~/store/atoms/imuShadow';
 import type { ImuEtaDeparture } from '~/store/atoms/station';
 import { monotonicNow } from '~/utils/monotonicNow';
 import type { observeMotion } from '~/utils/motionObservation';
-import { liveCommand, liveTargets } from './imuHandoff';
+import { liveCommand, liveTargets, streamFailures } from './imuHandoff';
 import { imuComparisonResult, trackNativeImu } from './imuMetrics';
 import { guidance, type RideEstimator, type RideTrial } from './imuParity';
 import { type Estimate, getMotionSampleTimeMs } from './imuShadow';
@@ -228,8 +228,8 @@ export function startNativeRide(
     return true;
   }
 
-  // Drain before selecting the sensor path: the user may have switched to
-  // TypeScript while inactive. Apply the edge before advancing either clock.
+  // Drain before selecting the sensor path. Apply a queued departure before
+  // advancing either clock, even if the subscription changed while inactive.
   const pending = pendingDepartures.get(options.owner);
   if (pending && options.current()) {
     const sameVisit = pendingDepartureMatchesVisit(
@@ -279,12 +279,20 @@ export function startNativeRide(
     if (stop) dispose.push(stop);
     detach();
   };
+  let streamFailed = false;
   function fail() {
+    streamFailed = true;
+    remove();
     if (engine.mode === 'rust') {
+      // Do not reconnect a broken stream in a loop. Expo supplies the next
+      // raw sample, while classification and integration stay in Rust.
+      rawTrials.add(trial);
+      awaitingUpdate.delete(trial);
+      liveTargets.get(trial)?.detach();
+      if (options.distance) liveTargets.get(options.distance)?.detach();
       imuComparisonResult(store, null, 'error');
       engine.rollbackImu('bridge_error');
     }
-    remove();
   }
   function switchToRawMotion() {
     remove();
@@ -454,12 +462,20 @@ export function startNativeRide(
         false
       )
     );
-    const trackDistance = (target: NativeSession) =>
-      trackNativeImu(
+    streamFailures.set(session, fail);
+    dispose.push(() => streamFailures.delete(session));
+    const trackDistance = (target: NativeSession) => {
+      const release = trackNativeImu(
         store,
         (enabled) => liveCommand(target, { op: 'metrics', enabled }),
         true
       );
+      streamFailures.set(target, fail);
+      return () => {
+        streamFailures.delete(target);
+        release();
+      };
+    };
     let releaseDistance = estimator ? trackDistance(estimator) : undefined;
     dispose.push(() => releaseDistance?.());
     if (options.monitor)
@@ -570,7 +586,8 @@ export function startNativeRide(
               options.retry(sample, partial ? result : undefined)
             );
           }
-          if (engine.mode === 'rust' && options.current()) options.resume?.();
+          if (!streamFailed && engine.mode === 'rust' && options.current())
+            options.resume?.();
           return;
         }
         // Deliver a queued phase change below without feeding the new estimator.

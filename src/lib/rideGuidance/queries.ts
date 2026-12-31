@@ -111,20 +111,33 @@ export type Query =
   | VisitFix
   | Recovery;
 export type Answers = {
-  recoveryScan: RecoveryDistances;
+  recoveryScan: RecoveryDistances | null;
   rollback: boolean;
   stopFix: boolean;
   progress: 'hold' | 'use-gps' | 'target-only' | 'overdue' | 'after-arrival';
   nearestStop: number;
-  approach: 'nearest' | 'following' | 'successor';
+  approach: 'hold' | 'nearest' | 'following' | 'successor';
   passed: number;
   coverage: Coverage | null;
   visitFix: VisitResult;
   recovery: 'hold' | 'use-gps' | 'recover';
 };
 
-// A malformed bridge response must not select an unrelated station or
-// release a hold before the reference implementation can take over.
+// Fail closed on an unavailable query. These are local sentinels, not
+// additional valid responses on the wire.
+export const heldAnswers: Answers = {
+  recoveryScan: null,
+  rollback: true,
+  stopFix: false,
+  progress: 'hold',
+  nearestStop: -1,
+  approach: 'hold',
+  passed: -1,
+  coverage: null,
+  visitFix: 'held',
+  recovery: 'hold',
+};
+
 export function validAnswer(input: Query, answer: Answers[keyof Answers]) {
   switch (input.op) {
     case 'recoveryScan':
