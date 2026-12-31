@@ -57,6 +57,22 @@ it.each<[string | undefined, Mode]>([
   });
 });
 
+it('keeps Rust when a restart fails', () => {
+  jest.doMock('./session', () => ({
+    configuredMode: 'rust',
+    openGuidanceSession: () => {
+      throw new Error('unavailable');
+    },
+  }));
+  jest.spyOn(console, 'warn').mockImplementation(() => {});
+  jest.isolateModules(() => {
+    const { RideGuidance } = require('./engine') as typeof import('./engine');
+    const ride = new RideGuidance();
+    ride.send({ op: 'restart' });
+    expect(ride.status).toMatchObject({ mode: 'rust', failures: 1 });
+  });
+});
+
 it('holds a failed query and opens Rust again for the next input', () => {
   const openGuidanceSession = jest.fn((): (() => number) => {
     throw new Error('Missing native module');

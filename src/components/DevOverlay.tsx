@@ -28,7 +28,6 @@ import {
 import { useNearestStation } from '~/hooks/useNearestStation';
 import { useTelemetryEnabled } from '~/hooks/useTelemetryEnabled';
 import { getMaxPermitAccuracy, isEtaAssistEnabled } from '~/lib/remoteConfig';
-import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import {
@@ -67,17 +66,6 @@ import { ImuShadowPanel } from './ImuShadowPanel';
 import Typography from './Typography';
 
 const EXPAND_DURATION = 280;
-
-const guidanceLabels = {
-  typescript: 'TypeScript',
-  rust: 'Rust',
-  compare: 'Compare',
-};
-
-const readDiagnostics = (store: ReturnType<typeof useStore>) => ({
-  nowTick: Date.now(),
-  guidanceLabel: guidanceLabels[store.get(rideGuidanceAtom).mode],
-});
 
 // 1Hzで現在の測位精度をサンプリングして履歴に積む。
 // 位置情報イベントの到着有無に依存せず確実にチャートを描き換えることで、
@@ -428,16 +416,14 @@ const DevOverlay: React.FC<Props> = ({ unrotated = false }) => {
     isDevApp &&
     !isClip() &&
     (Platform.OS === 'ios' || Platform.OS === 'android');
+  const store = useStore();
   // 診断JSONに含めるETAフェーズの評価時刻。レンダー中に Date.now() を直接呼ぶと純粋性違反に
   // なる(React Compilerの自動メモ化で更新されなくなる)ため、1秒間隔でstateへ取り込む。
-  const store = useStore();
-  const [{ nowTick, guidanceLabel }, setDiagnostics] = useState(() =>
-    readDiagnostics(store)
-  );
+  const [nowTick, setNowTick] = useState(() => Date.now());
   useEffect(() => {
-    const id = setInterval(() => setDiagnostics(readDiagnostics(store)), 1000);
+    const id = setInterval(() => setNowTick(Date.now()), 1000);
     return () => clearInterval(id);
-  }, [store]);
+  }, []);
   // DevOverlayは診断用途のため、速度・精度ともにEMAスムージングやMAX_PERMIT_ACCURACY
   // フィルタを通らない生の測位値（rawLocationAtom）から取得する。
   // 継続測位（watch/background両経路）はhandleTrackingLocation経由でフィルタ前に
@@ -1077,8 +1063,6 @@ const DevOverlay: React.FC<Props> = ({ unrotated = false }) => {
 
       {showImuShadow && <ImuShadowPanel />}
       <Typography style={[styles.footerText, footerTextStyle]}>
-        GUIDANCE / {guidanceLabel}
-        {'\n'}
         LIVE SENSOR TRACE / INTERNAL BUILD
       </Typography>
     </View>
