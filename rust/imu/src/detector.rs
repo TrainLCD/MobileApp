@@ -30,8 +30,34 @@ pub(super) struct Step<'a> {
 }
 
 impl Step<'_> {
+    // Look back one calibration interval beyond the two-second restart
+    // guard for a weak force that was already present before the stop.
+    fn residual_acceleration(&self, index: usize, axis: Vector) -> bool {
+        let launch = &self.frames[index + 1..];
+        if launch.len() < 4 || launch.iter().any(|f| f.horizontal.dot(axis) >= SUSTAINED) {
+            return false;
+        }
+        let end = self.frames[index].seconds;
+        let mut prior = 0.;
+        for i in 0..3 {
+            let rows = interval(
+                self.frames,
+                end - f64::from(i) * DEPARTURE_SECONDS,
+                DEPARTURE_SECONDS,
+            );
+            if rows.len() < 4 || rows.iter().any(|f| f.horizontal.dot(axis) <= 0.) {
+                return false;
+            }
+            prior = horizontal(rows).dot(axis);
+            if prior < DEPARTURE_ACCEL {
+                return false;
+            }
+        }
+        prior > horizontal(launch).dot(axis)
+    }
+
     // A turn can leave a diminishing acceleration along the calibrated axis.
-    fn fading_turn(&self, start_ms: f64, axis: Vector) -> bool {
+    fn reject_restart(&self, start_ms: f64, axis: Vector) -> bool {
         // Match the backdated calibration start, which can be more than
         // a second ago, to the nearest observed frame.
         let start = start_ms / 1000.;
@@ -40,13 +66,15 @@ impl Step<'_> {
             .windows(2)
             .rposition(|pair| (pair[0].seconds + pair[1].seconds) / 2. <= start)
             .map_or(0, |i| i + 1);
-        let Some(turn) = self
-            .frames
-            .get(index)
-            .filter(|f| f.signals[2] > MAX_ROTATION)
-        else {
+        let Some(turn) = self.frames.get(index) else {
             return false;
         };
+        if self.residual_acceleration(index, axis) {
+            return true;
+        }
+        if turn.signals[2] <= MAX_ROTATION {
+            return false;
+        }
         let rows = &self.frames[index + 1..];
         let middle = (turn.seconds + self.sample.time_ms / 1000.) / 2.;
         let (early, late) = rows.split_at(rows.partition_point(|f| f.seconds <= middle));
@@ -188,7 +216,7 @@ impl Confirmed {
                         .detector
                         .start
                         .zip(self.detector.axis)
-                        .is_some_and(|(start, axis)| s.fading_turn(start, axis))
+                        .is_some_and(|(start, axis)| s.reject_restart(start, axis))
                 {
                     // Re-arm the ordinary guard before checking the same tail again.
                     self.reset_detector();
