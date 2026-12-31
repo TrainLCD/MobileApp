@@ -1622,6 +1622,92 @@ describe('Canary ETA for a single rail leg', () => {
     expect(store.get(displayApproachingAtom)).toBe(true);
   });
 
+  it.each(['native', 'recording'] as const)(
+    'continues to successive stops without a new fix after a manual correction (%s)',
+    async (source) => {
+      const subscribe = jest
+        .spyOn(nativeRideMotion, 'startNativeRide')
+        .mockReturnValue({ remove: jest.fn() });
+      const { store, send, fix } = start(true, stops, source === 'recording');
+      if (source === 'native') fix(1200, origin, undefined, -120000);
+      const correction = {
+        station: origin,
+        stations: stops,
+        location: store.get(locationAtom),
+        guidance: {
+          timestamp: Date.now(),
+          bound: terminus,
+          direction: 'INBOUND' as const,
+        },
+      };
+      act(() => store.set(manualStationCorrectionAtom, correction));
+      await act(async () => {});
+      const publish = (phase: StopTrialPhase, timeMs: number) => {
+        if (source === 'recording') return send(phase, timeMs);
+        const input = subscribe.mock.calls.at(-1)?.[0];
+        if (!input) throw new Error('missing subscription');
+        act(() =>
+          input.accept({
+            timeMs,
+            gap: false,
+            reset: false,
+            decision: {
+              timeMs,
+              baseline: phase,
+              magnetic: phase,
+              guardedRestart: phase,
+              magneticSd: null,
+              stopProbability: null,
+              vetoEvidence: false,
+            },
+          })
+        );
+      };
+      advance(1000);
+      publish('running', 1000);
+      advance(5000);
+      publish('stop', 6000);
+      expect(store.get(stationAtom)).toBe(origin);
+      advance(4000);
+      publish('running', 10000);
+      advance(63000);
+      publish('stop', 73000);
+      expect(store.get(stationAtom)).toBe(target);
+      expect(store.get(stationForHeaderAtom)).toBe(target);
+      expect(store.get(displayArrivedAtom)).toBe(true);
+      await act(async () => {});
+      advance(20000);
+      publish('running', 93000);
+      advance(120000);
+      publish('stop', 213000);
+      expect(store.get(stationAtom)).toBe(terminus);
+      expect(store.get(locationAtom)).toBe(correction.location);
+      expect(store.get(manualStationCorrectionAtom)).toBe(correction);
+    }
+  );
+
+  it('still holds an ambiguous stop after departing from a manually selected station', () => {
+    const { store, send } = start();
+    act(() =>
+      store.set(manualStationCorrectionAtom, {
+        station: origin,
+        stations: stops,
+        location: null,
+        guidance: {
+          timestamp: Date.now(),
+          bound: terminus,
+          direction: 'INBOUND',
+        },
+      })
+    );
+    advance(1000);
+    send('running', 1000);
+    advance(180000);
+    send('stop', 181000);
+    expect(store.get(stationAtom)).toBe(origin);
+    expect(store.get(ambiguousImuStopAtom)).toBe(true);
+  });
+
   it('ignores late observations from a recording after a manual selection at the same origin', () => {
     const { store, send } = start();
     const rideKey = store.get(rideKeyAtom);
