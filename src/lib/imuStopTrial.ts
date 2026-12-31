@@ -2245,6 +2245,30 @@ function hasSettledRebound(frames: Frame[], seconds: number) {
   );
 }
 
+// Count full vertical swings, not individual peaks. Five intervals in five
+// seconds allow for uneven steps and the nominal 100 ms sampling interval.
+// Require sideways/forward motion that cancels, unlike a sustained launch.
+function hasWalkingCadence(frames: Frame[], seconds: number) {
+  const rows = frames.filter((row) => row.seconds > seconds - 5);
+  let trough = false;
+  let previous = Number.NEGATIVE_INFINITY;
+  let intervals = 0;
+  for (const row of rows) {
+    if (row.vertical <= -0.5) trough = true;
+    if (!trough || row.vertical < 0.5) continue;
+    trough = false;
+    const period = row.seconds - previous;
+    previous = row.seconds;
+    intervals = period >= 0.35 && period <= 0.85 ? intervals + 1 : 0;
+    if (intervals >= 5)
+      return (
+        mean(rows.map((r) => r.signals[0])) >= DEPARTURE_ACCEL &&
+        Math.hypot(...meanHorizontal(rows)) < DEPARTURE_ACCEL
+      );
+  }
+  return false;
+}
+
 // Magnetic changes and vertical vibration can persist on the platform.
 // Don't backdate a departure into a fading rebound or the quiet that follows.
 function isDwellVibration(frames: Frame[], seconds: number) {
@@ -2759,6 +2783,7 @@ class GuidedStop extends ConfirmedStop {
   }
 
   updateGuidance(
+    frames: Frame[],
     t: number,
     gapMs: number,
     motion: number | null,
@@ -2768,7 +2793,7 @@ class GuidedStop extends ConfirmedStop {
     magneticActive = false,
     sustainedAccel = false,
     rotationSuppressed = false,
-    dwellFrames?: Frame[],
+    checkDwell = false,
     mid?: MidLegEvidence
   ) {
     if (gapMs > MAX_GAP_SECONDS * 1000) {
@@ -2817,7 +2842,16 @@ class GuidedStop extends ConfirmedStop {
         this.runningVibrationSince != null &&
         this.lastStableVibrationAt != null &&
         t - this.lastStableVibrationAt <= MAX_VIBRATION_ROTATION_BRIDGE_MS;
-      if (directVibrating) {
+      // Invalidate the streak before it can be backdated into a walk.
+      // Never interrupt an established run or block the acceleration detector.
+      if (
+        this.guidancePhase !== 'running' &&
+        (directVibrating || rotationBridged) &&
+        hasWalkingCadence(frames, t / 1000)
+      ) {
+        this.runningVibrationSince = null;
+        this.lastStableVibrationAt = null;
+      } else if (directVibrating) {
         this.runningVibrationSince ??= t;
         this.lastStableVibrationAt = t;
       } else if (!rotationBridged) {
@@ -2853,10 +2887,10 @@ class GuidedStop extends ConfirmedStop {
     ) {
       if (
         this.guidancePhase === 'stop' &&
-        dwellFrames &&
+        checkDwell &&
         // A vibration restart backdates departure by the entire streak.
         // Discard it if the stop model still favors a dwell at confirmation.
-        (favorsStop || isDwellVibration(dwellFrames, t / 1000))
+        (favorsStop || isDwellVibration(frames, t / 1000))
       ) {
         this.runningVibrationSince = null;
         this.lastStableVibrationAt = null;
@@ -3800,6 +3834,7 @@ export class ImuStopTrial {
       this.assisted,
     ]) {
       detector?.updateGuidance(
+        this.frames,
         t,
         gapMs,
         p,
@@ -3815,9 +3850,7 @@ export class ImuStopTrial {
         detector !== this.guardedRestart &&
           useMagneticGuidance &&
           magneticSd != null &&
-          belowDepartureWave
-          ? this.frames
-          : undefined,
+          belowDepartureWave,
         midLeg
       );
     }

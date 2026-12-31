@@ -25,6 +25,7 @@ import {
   gradualBrakeSample,
   postTurnSample,
 } from '../src/utils/test/handlingStop';
+import { walkingMotion } from '../src/utils/test/walkingMotion';
 import { profileScenario } from './imu-profile-scenario';
 
 const binary = resolve(
@@ -545,6 +546,76 @@ test('duplicate, stale receipt, gap, invalid motion, handoff, held stop and movi
   stalled.invalidate('missing-motion');
   run.verify();
 });
+
+test.each([
+  { hz: 1.5, interval: 100, stopped: false },
+  { hz: 1.8, interval: 100, stopped: true },
+  { hz: 2.2, interval: 117, stopped: false },
+  { hz: 1.8, interval: 100, stopped: false, gap: true },
+])(
+  'walking at $hz Hz before a real departure, stopped=$stopped',
+  ({ hz, interval, stopped, gap }) => {
+    const run = replay();
+    const trial = run.trial();
+    const pressure = new BarometerWindow();
+    trial.guidanceLeg = {
+      ...leg,
+      getMidLegStartMs: () => (stopped ? null : 0),
+    };
+    let launch: number | undefined;
+    for (let t = 0; t <= 63000; t += interval) {
+      if (gap && t >= 12000 && t < 13000) continue;
+      if (stopped) {
+        if (t === 1000) trial.syncStopped(t);
+        if (t % 1000 === 0) pressure.add(t, 1013);
+        trial.addField(t, 45);
+      }
+      const seconds = t / 1000;
+      const { x, y, z, alpha } = walkingMotion(
+        gap ? seconds + 0.08 * Math.sin(seconds) : seconds,
+        hz
+      );
+      const walking = t >= 10000 && t < 55000;
+      const motion = walking
+        ? sample(t, x, Math.abs(alpha), y, z)
+        : sample(t, t >= 60000 ? 0.7 : 0);
+      const d = trial.step(motion, true, undefined, pressure);
+      if (!d) continue;
+      if (t < 60000) {
+        expect(d.guardedRestart).not.toBe('running');
+        expect(d.assistedPhase).not.toBe('running');
+      } else if (d.guardedRestart === 'running') {
+        expect(d.assistedPhase).toBe('running');
+        launch ??= t;
+      }
+    }
+    expect(launch).toBeGreaterThanOrEqual(61000 - interval);
+    expect(launch).toBeLessThanOrEqual(61000 + interval);
+    run.verify();
+  }
+);
+
+test.each([
+  { hz: 1.8, verticalScale: 0.25 },
+  { hz: 3.5, verticalScale: 1 },
+])(
+  'keeps vibration departures outside the walking pattern ($hz Hz, scale $verticalScale)',
+  ({ hz, verticalScale }) => {
+    const run = replay();
+    const trial = run.trial();
+    let departure: number | undefined;
+    for (let t = 0; t <= 45000; t += 100) {
+      const { x, y, z, alpha } = walkingMotion(t / 1000, hz);
+      const d = trial.step(
+        sample(t, x, Math.abs(alpha), y, z * verticalScale),
+        true
+      );
+      if (d?.vibrationStartMs != null) departure ??= t;
+    }
+    expect(departure).toBe(36000);
+    run.verify();
+  }
+);
 
 test.each([100, 117, 250, 50])(
   'handling, irregular delivery and field dropout at %i ms',

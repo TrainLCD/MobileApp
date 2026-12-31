@@ -315,6 +315,36 @@ fn interval(rows: &[Frame], end: f64, duration: f64) -> &[Frame] {
     &rows[rows.partition_point(|f| f.seconds <= end - duration)
         ..rows.partition_point(|f| f.seconds <= end)]
 }
+// Match hasWalkingCadence: full vertical swings accompanied by horizontal
+// motion that cancels over the window, not a sustained launch.
+pub(super) fn walking_cadence(frames: &[Frame], now: f64) -> bool {
+    let rows = interval(frames, now, 5.);
+    let mut trough = false;
+    let mut previous = f64::NEG_INFINITY;
+    let mut intervals = 0;
+    for row in rows {
+        if row.vertical <= -0.5 {
+            trough = true;
+        }
+        if !trough || row.vertical < 0.5 {
+            continue;
+        }
+        trough = false;
+        let period = row.seconds - previous;
+        previous = row.seconds;
+        intervals = if (0.35..=0.85).contains(&period) {
+            intervals + 1
+        } else {
+            0
+        };
+        if intervals >= 5 {
+            return mean_force(rows) >= DEPARTURE_ACCEL
+                && horizontal(rows).norm() < DEPARTURE_ACCEL;
+        }
+    }
+    false
+}
+
 pub(super) fn dwell_vibration(frames: &[Frame], now: f64) -> bool {
     let span = VIBRATION_MS / 3000.;
     let mut forces = [0.; 3];
