@@ -31,6 +31,7 @@ import {
 import {
   arrivedAtom,
   displayArrivedAtom,
+  observeStationVisitAtom,
   rideKeyAtom,
   selectedBoundAtom,
   selectedDirectionAtom,
@@ -1181,6 +1182,67 @@ test('keeps a recorded departure off the display after a train change with the s
   } finally {
     view.unmount();
     jest.useRealTimers();
+    AppState.currentState = previousState;
+  }
+});
+
+test('arms the recorder once when GPS detects an arrival during continuous running', async () => {
+  const previousState = AppState.currentState;
+  AppState.currentState = 'active';
+  const store = createStore();
+  const stations = [1, 2, 3].map(
+    (id) => ({ id, line: { transportType: TransportType.Rail } }) as Station
+  );
+  store.set(stationsAtom, stations);
+  store.set(stationAtom, stations[0]);
+  store.set(selectedBoundAtom, stations[2]);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  const sync = jest.spyOn(ImuStopTrial.prototype, 'syncStopped');
+  const original = ImuStopTrial.prototype.step;
+  const step = jest
+    .spyOn(ImuStopTrial.prototype, 'step')
+    .mockImplementation(function (this: ImuStopTrial, sample) {
+      original.call(this, sample, true);
+      return {
+        timeMs: sample.timeMs,
+        baseline: 'running',
+        magnetic: 'running',
+        guardedRestart: 'running',
+        stopProbability: 0,
+        magneticSd: null,
+        vetoEvidence: false,
+      };
+    });
+  const view = render(
+    <Provider store={store}>
+      <ImuShadowPanel />
+    </Provider>
+  );
+  const sample = (timestamp: number) =>
+    act(() =>
+      mockReceive?.({
+        acceleration: { x: 0, y: 0, z: 0, timestamp },
+        accelerationIncludingGravity: { x: 0, y: 0, z: 9.81, timestamp },
+        rotationRate: { alpha: 0, beta: 0, gamma: 0, timestamp },
+      } as DeviceMotionMeasurement)
+    );
+  try {
+    await act(async () => {});
+    sample(1);
+    expect(store.get(recordedRidePhaseAtom)?.timeMs).toBe(1000);
+    act(() => {
+      store.set(observeStationVisitAtom, stations[1], Date.now(), 'gps');
+      store.set(stationAtom, stations[1]);
+    });
+    sample(1.1);
+    sample(1.2);
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(sync).toHaveBeenCalledWith(1000);
+    expect(store.get(recordedRidePhaseAtom)?.timeMs).toBe(1100);
+  } finally {
+    view.unmount();
+    step.mockRestore();
+    sync.mockRestore();
     AppState.currentState = previousState;
   }
 });

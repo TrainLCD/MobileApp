@@ -52,6 +52,7 @@ import { manualStationCorrectionAtom } from '~/store/atoms/manualStationCorrecti
 import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import {
   arrivedAtom,
+  currentStationVisitAtom,
   displayArrivedAtom,
   resetImuSensorDepartureAtom,
   rideKeyAtom,
@@ -620,6 +621,7 @@ export const ImuShadowPanel = () => {
       };
       let lastGuidancePhase: StopTrialPhase = 'waiting';
       let lastGuidanceKey = startRideKey;
+      let lastVisit = store.get(currentStationVisitAtom);
       let lastCorrection = store.get(manualStationCorrectionAtom);
       const magneticGuidanceEnabled = store.get(imuMagneticGuidanceAtom);
       const recording: Recording = {
@@ -769,6 +771,24 @@ export const ImuShadowPanel = () => {
         // Use the current guidance route even while collecting manual observations.
         const guidanceLeg = store.get(recordedGuidanceLegAtom);
         trial.guidanceLeg = guidanceLeg;
+        // GPS can advance the station without an IMU stop. Arm the same
+        // restart guard as normal guidance before processing the next sample.
+        const visit = store.get(currentStationVisitAtom);
+        if (advances && visit && visit !== lastVisit) {
+          if (
+            visit.source === 'gps' &&
+            visit.timestamp !== lastVisit?.timestamp &&
+            visit.rideKey === lastGuidanceKey &&
+            lastGuidancePhase === 'running' &&
+            lastAcceptedTimeMs != null &&
+            store.get(arrivedAtom) &&
+            store.get(manualStationCorrectionAtom) === lastCorrection
+          ) {
+            trial.syncStopped(lastAcceptedTimeMs);
+            lastGuidancePhase = 'stop';
+          }
+          lastVisit = visit;
+        }
         // Waiting samples are not published as guidance phase changes.
         if (lastAcceptedTimeMs == null)
           guidanceLeg?.onFirstMotion?.(sample.timeMs);

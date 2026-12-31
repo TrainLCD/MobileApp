@@ -21,20 +21,26 @@ export const getAccuracyBonus = (
 // この速度では駅の外側の到着圏を走行中に横切ることがある。
 const FAST_RAIL_SPEED_MPS = 9;
 
+export const isPreciseRailFix = (accuracy: number | null | undefined) =>
+  accuracy != null && accuracy > 0 && accuracy < ARRIVED_MIN_THRESHOLD;
+
+export const isFastRailFix = (
+  accuracy: number | null | undefined,
+  speed: number | null | undefined
+) =>
+  speed != null &&
+  Number.isFinite(speed) &&
+  speed >= FAST_RAIL_SPEED_MPS &&
+  isPreciseRailFix(accuracy);
+
 /** センサーで発車を確認した次の停車駅では、測定速度も到着圏の判定に使う。 */
 export const getEffectiveArrivalThreshold = (
   threshold: number,
   accuracy: number | null | undefined,
   measuredSpeedToImuTarget: number | null | undefined
 ): number => {
-  const radius =
-    measuredSpeedToImuTarget != null &&
-    Number.isFinite(measuredSpeedToImuTarget) &&
-    measuredSpeedToImuTarget >= FAST_RAIL_SPEED_MPS &&
-    accuracy != null &&
-    accuracy > 0 &&
-    accuracy < ARRIVED_MIN_THRESHOLD
-      ? Math.min(threshold, ARRIVED_MIN_THRESHOLD)
-      : threshold;
+  const radius = isFastRailFix(accuracy, measuredSpeedToImuTarget)
+    ? Math.min(threshold, ARRIVED_MIN_THRESHOLD)
+    : threshold;
   return radius + getAccuracyBonus(accuracy);
 };

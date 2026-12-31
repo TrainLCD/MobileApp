@@ -270,6 +270,8 @@ function rustTrial(state?: ImuState): RideTrial {
     },
     startFromMovingFix(timeMs) {
       send({ kind: 'moving', timeMs });
+      if (phase === 'stop' && !streamed.has(send.session))
+        phase = status().phase;
     },
     syncStopped(timeMs) {
       send({ kind: 'stopped', timeMs });

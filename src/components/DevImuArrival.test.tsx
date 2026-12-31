@@ -1281,6 +1281,96 @@ describe('Canary ETA for a single rail leg', () => {
     return { store, send, fix };
   };
 
+  it('discards a withheld departure when the train is still at the origin at the next stop', () => {
+    const { store, send, fix } = start();
+    fix(12, origin, 0);
+    send('running', 1000);
+    advance(30000);
+    fix(12, origin, 0);
+    send('stop', 31000);
+    advance(5000);
+    const observed = Date.now();
+    send('running', 36000);
+    advance(3000);
+    fix(12, origin, 5);
+    expect(store.get(activeImuDepartureAtom)?.etaDeparture?.observedAtMs).toBe(
+      observed
+    );
+  });
+
+  it.each(['stop', 'gap', 'expired', 'coarse', 'correction'] as const)(
+    'does not retry a withheld departure after %s',
+    (reason) => {
+      const { store, send, fix } = start();
+      fix(12, origin, 0);
+      send('running', 1000);
+      advance(reason === 'expired' ? 10001 : 2000);
+      if (reason === 'stop') send('stop', 3000);
+      if (reason === 'gap') act(() => store.set(recordedRidePhaseAtom, null));
+      if (reason === 'correction')
+        act(() =>
+          store.set(manualStationCorrectionAtom, {
+            station: target,
+            stations: stops,
+            location: null,
+          })
+        );
+      fix(reason === 'coarse' ? 75 : 12, origin, 6);
+      expect(store.get(activeImuDepartureAtom)).toBeNull();
+    }
+  );
+
+  it('publishes a withheld departure when a newer fix confirms movement', () => {
+    const { store, send, fix } = start();
+    fix(12, origin, 0);
+    const observed = Date.now();
+    send('running', 1000);
+    expect(store.get(activeImuDepartureAtom)).toBeNull();
+    advance(2000);
+    fix(12, origin, 6);
+    expect(store.get(activeImuDepartureAtom)?.etaDeparture?.observedAtMs).toBe(
+      observed
+    );
+  });
+
+  it.each([
+    [12, 17, 1000, 0, true],
+    [75, 17, 1000, 0, false],
+    [12, 8, 1000, 0, false],
+    [12, 17, 1000, -1000, false],
+    [12, 17, 10001, 0, false],
+  ] as const)(
+    'checks continuing motion across a stop (accuracy %s, speed %s, delay %s, offset %s)',
+    (accuracy, speed, delay, offset, resume) => {
+      const { store, send, fix } = start();
+      const trial = new ImuStopTrial();
+      const moving = jest.spyOn(trial, 'startFromMovingFix');
+      jest.spyOn(trial, 'lastMotionTimeMs', 'get').mockReturnValue(73000);
+      send('running', 1000);
+      const departure = store.get(activeImuDepartureAtom)?.etaDeparture;
+      expect(departure).toBeDefined();
+      advance(71000);
+      fix(12, origin, 18);
+      act(() =>
+        store.set(recordedRidePhaseAtom, {
+          phase: 'stop',
+          timeMs: 72000,
+          trial,
+        })
+      );
+      advance(delay);
+      fix(accuracy, origin, speed, offset);
+      expect(moving).toHaveBeenCalledTimes(resume ? 1 : 0);
+      expect(store.get(activeImuDepartureAtom)?.etaDeparture).toBe(departure);
+      if (resume) {
+        expect(moving).toHaveBeenCalledWith(73000);
+        advance(41000);
+        send('stop', 114000);
+        expect(store.get(stationAtom)).toBe(target);
+      }
+    }
+  );
+
   it('uses the original ETA deadline when a pending departure resumes', async () => {
     const subscribe = jest
       .spyOn(nativeRideMotion, 'startNativeRide')

@@ -11,7 +11,10 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { AppState, Platform } from 'react-native';
 import { type Station, TransportType } from '~/@types/graphql';
 import { LOCATION_TIME_INTERVAL } from '~/constants/location';
-import { BAD_ACCURACY_THRESHOLD } from '~/constants/threshold';
+import {
+  ARRIVED_MIN_THRESHOLD,
+  BAD_ACCURACY_THRESHOLD,
+} from '~/constants/threshold';
 import { useEstimateArrivalTimesRoute } from '~/hooks/useEstimateArrivalTimesRoute';
 import { useIsAppActive } from '~/hooks/useIsAppActive';
 import { useNextStation } from '~/hooks/useNextStation';
@@ -96,6 +99,7 @@ import {
   stationsAtom,
 } from '~/store/atoms/station';
 import { telemetryEnabledAtom } from '~/store/atoms/telemetry';
+import { isFastRailFix, isPreciseRailFix } from '~/utils/accuracyBonus';
 import {
   recordImuDecision,
   recordStopScore,
@@ -114,7 +118,11 @@ import {
 import { getTimetableService } from '~/utils/isPass';
 import { monotonicNow } from '~/utils/monotonicNow';
 import { observeDistance, observeMotion } from '~/utils/motionObservation';
-import { freshRailSpeed, MAX_STOP_SPEED_MPS } from '~/utils/railStopSpeed';
+import {
+  freshRailSpeed,
+  MAX_STOP_SPEED_MPS,
+  MIN_RAIL_MOVING_SPEED_MPS,
+} from '~/utils/railStopSpeed';
 import { observeRide } from '~/utils/rideObservation';
 import { rideTrace } from '~/utils/rideTrace';
 import { FxRideBarometer } from './FxRideBarometer';
@@ -244,6 +252,8 @@ export const DevImuArrival = () => {
     midLegStartMs: number | null;
     pendingMovingAnchor: ExtractAtomValue<typeof etaAnchorAtom>;
     awaitingMovingSpeed: boolean;
+    withheldAt?: number;
+    movingStopAt?: number;
     phase: StopTrialPhase;
     firstDeparture: ReturnType<typeof observeDeparture> | null;
     telemetryStop: ImuTelemetryStop;
@@ -503,6 +513,8 @@ export const DevImuArrival = () => {
           midLegStartMs: null,
           pendingMovingAnchor: null,
           awaitingMovingSpeed: false,
+          withheldAt: undefined,
+          movingStopAt: undefined,
           phase: (carryTrial ? 'stop' : 'waiting') as StopTrialPhase,
           recovery: new ImuStopRecovery(),
           firstDeparture: null,
@@ -545,6 +557,16 @@ export const DevImuArrival = () => {
       ) {
         displayedLeg.current = leg;
         ride.awaitingMovingSpeed = false;
+        ride.withheldAt = undefined;
+      } else if (
+        ride.firstDeparture &&
+        !store.get(activeImuDepartureAtom) &&
+        store.get(arrivedAtom)
+      ) {
+        const now = Date.now();
+        const speed = freshRailSpeed(store.get(locationAtom), now);
+        if (speed != null && speed <= MAX_STOP_SPEED_MPS)
+          ride.withheldAt ??= now;
       }
     };
     // A restart can confirm a previously held stop and start the following leg in one observation.
@@ -601,6 +623,8 @@ export const DevImuArrival = () => {
       onInvalidMotion() {
         if (session.current === ride) {
           ride.recovery = new ImuStopRecovery();
+          ride.movingStopAt = undefined;
+          ride.withheldAt = undefined;
           ride.midLegStartMs = null;
         }
       },
@@ -799,6 +823,7 @@ export const DevImuArrival = () => {
       session.current = {
         ...ride,
         phase: 'stop',
+        movingStopAt: undefined,
         station: store.get(stationAtom) ?? target,
         target: null,
         midLegStartMs: null,
@@ -842,9 +867,11 @@ export const DevImuArrival = () => {
       confirmedAt?: NativeUpdate['confirmedAt']
     ) => {
       if (session.current !== ride) return;
+      if (phase !== 'stop') ride.movingStopAt = undefined;
       // A settings change is not a train restart. Discard a held assisted
       // arrival before normal motion can retry it after the fix expires.
       if (observation?.resumedUnassisted) {
+        ride.movingStopAt = undefined;
         ride.comparisonStop = undefined;
         ride.recovery = new ImuStopRecovery();
         if (ride.phase === 'stop' && phase === 'running') {
@@ -874,6 +901,30 @@ export const DevImuArrival = () => {
       }
       // Retry an eligible stop while waiting for a fresh GPS fix to expire.
       if (phase !== 'running') {
+        // Motion on the platform can look like a short run. If we never
+        // published it and a newer fix still places us at rest at the origin,
+        // the next acceleration needs its own clock.
+        if (phase === 'stop' && ride.withheldAt != null) {
+          const fix = store.get(locationAtom);
+          const speed = freshRailSpeed(fix, Date.now());
+          if (
+            fix &&
+            fix.timestamp > ride.withheldAt &&
+            speed != null &&
+            speed <= MAX_STOP_SPEED_MPS &&
+            isPreciseRailFix(fix.coords.accuracy) &&
+            store.get(arrivedAtom) &&
+            !store.get(activeImuDepartureAtom) &&
+            origin.latitude != null &&
+            origin.longitude != null &&
+            getDistance(fix.coords, {
+              latitude: origin.latitude,
+              longitude: origin.longitude,
+            }) < ARRIVED_MIN_THRESHOLD
+          )
+            ride.firstDeparture = null;
+        }
+        ride.withheldAt = undefined;
         ride.awaitingMovingSpeed = false;
         ride.backgroundedWhileRunning = false;
       }
@@ -982,6 +1033,12 @@ export const DevImuArrival = () => {
           (!fix || Date.now() - fix.timestamp > LOCATION_TIME_INTERVAL);
         if (previousPhase === 'running') {
           const coords = fix?.coords;
+          const now = Date.now();
+          ride.movingStopAt =
+            ride.firstDeparture &&
+            isFastRailFix(coords?.accuracy, freshRailSpeed(fix, now))
+              ? now
+              : undefined;
           ride.heldAtTarget =
             !!coords &&
             coords.accuracy != null &&
@@ -1083,6 +1140,46 @@ export const DevImuArrival = () => {
         ? store.get(recordedRidePhaseAtom)?.trial
         : ride.trial;
       const motionMs = trial?.lastMotionTimeMs;
+      const fix = store.get(locationAtom);
+      const now = Date.now();
+      if (
+        ride.withheldAt != null &&
+        ride.phase === 'running' &&
+        matchesVisit() &&
+        fix &&
+        fix.timestamp > ride.withheldAt &&
+        now - ride.withheldAt <= LOCATION_TIME_INTERVAL &&
+        isPreciseRailFix(fix.coords?.accuracy) &&
+        (freshRailSpeed(fix, now) ?? 0) >= MIN_RAIL_MOVING_SPEED_MPS &&
+        !store.get(activeImuDepartureAtom) &&
+        store.get(arrivedAtom)
+      ) {
+        showDeparture();
+      }
+      // A second independent measurement must still show fast travel after
+      // the IMU stop. Keep the original departure and its ETA deadline.
+      if (ride.movingStopAt != null && ride.phase === 'stop') {
+        const stoppedAt = ride.movingStopAt;
+        ride.movingStopAt = undefined;
+        if (
+          trial &&
+          motionMs != null &&
+          ride.firstDeparture &&
+          matchesVisit() &&
+          fix &&
+          fix.timestamp > stoppedAt &&
+          now - stoppedAt <= LOCATION_TIME_INTERVAL &&
+          isFastRailFix(fix.coords?.accuracy, freshRailSpeed(fix, now))
+        ) {
+          trial.startFromMovingFix(motionMs);
+          ride.phase = 'running';
+          ride.pendingStopArrival = false;
+          ride.heldAtTarget = false;
+          ride.awaitingStopConfirmation = false;
+          ride.comparisonStop = undefined;
+          ride.recovery = new ImuStopRecovery();
+        }
+      }
       observeStationFix();
       const held = ride.recovery.observeFix(
         store.get(locationAtom),
@@ -1284,6 +1381,8 @@ export const DevImuArrival = () => {
               timeMs - ride.timeMs > MAX_GAP_SECONDS * 1000
         ) {
           ride.recovery = new ImuStopRecovery();
+          ride.movingStopAt = undefined;
+          ride.withheldAt = undefined;
           ride.midLegStartMs = null;
           if (ride.distanceEstimator)
             observeDistance(

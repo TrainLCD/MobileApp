@@ -675,6 +675,16 @@ impl Trial {
         if self.previous.is_none() && self.guarded.base.phase == Waiting {
             self.guarded.base.phase = Running;
             self.guarded.base.since = t
+        } else if self.last() == Some(t) && self.live().phase == Stop {
+            self.earlier_force = None;
+            self.guarded.run(t, t);
+            for other in [&mut self.committed, &mut self.assisted]
+                .into_iter()
+                .flatten()
+            {
+                other.run(t, t)
+            }
+            self.tunnel = Tunnel::default();
         }
     }
     pub fn stop(&mut self, t: f64) {
