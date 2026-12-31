@@ -115,7 +115,7 @@ export type Answers = {
   rollback: boolean;
   stopFix: boolean;
   progress: 'hold' | 'use-gps' | 'target-only' | 'overdue' | 'after-arrival';
-  nearestStop: number;
+  nearestStop: number | 'hold';
   approach: 'hold' | 'nearest' | 'following' | 'successor';
   passed: number;
   coverage: Coverage | null;
@@ -130,7 +130,7 @@ export const heldAnswers: Answers = {
   rollback: true,
   stopFix: false,
   progress: 'hold',
-  nearestStop: -1,
+  nearestStop: 'hold',
   approach: 'hold',
   passed: -1,
   coverage: null,

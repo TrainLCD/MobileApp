@@ -80,7 +80,7 @@ export const useRefreshStation = (): void => {
   const nextStation = useNextStation();
   // 接近判定は最後に到着した駅起点の次駅ではなく、現在地起点で実際に接近して
   // いる停車駅を基準にすることで、到着取りこぼし等による次駅ずれを自己修復する。
-  const approachingStation = useApproachingStation();
+  const approachingStation = useApproachingStation({ preserveHold: true });
   const { targetStationIds, wrongDirectionNotifyEnabled } =
     useAtomValue(notifyState);
 
@@ -235,6 +235,9 @@ export const useRefreshStation = (): void => {
       });
     const last = previous.current;
     const engine = guidanceFor(store.get, !last);
+    // Passing a missing candidate to Rust would clear the confirmed approach.
+    // Keep both the native checkpoint and the displayed station for this fix.
+    if (approachingStation === 'hold') return;
     const { stations, correction } = scope;
     const stale = !!(
       last &&

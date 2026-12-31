@@ -70,7 +70,7 @@ it('holds a failed query and opens Rust again for the next input', () => {
     const { RideGuidance } = require('./engine') as typeof import('./engine');
     const ride = new RideGuidance();
     const reference = jest.fn(() => 0);
-    expect(ride.query(query, reference)).toBe(-1);
+    expect(ride.query(query, reference)).toBe('hold');
     expect(openGuidanceSession).toHaveBeenCalledTimes(2);
     openGuidanceSession.mockImplementationOnce(() => () => 0);
     expect(ride.query(query, reference)).toBe(0);

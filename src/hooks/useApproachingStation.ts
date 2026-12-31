@@ -70,7 +70,7 @@ const computeNearestStop = memoizeLastCalls(
     stopCoordinates: { latitude: number; longitude: number }[],
     latitude: number | undefined,
     longitude: number | undefined
-  ): Station | undefined => {
+  ): Station | 'hold' | undefined => {
     if (latitude == null || longitude == null || stopCoordinates.length === 0)
       return undefined;
     // A single eligible platform wins without a distance calculation. Keep
@@ -102,7 +102,8 @@ const computeNearestStop = memoizeLastCalls(
       engine?.query(
         { op: 'nearestStop', point: location, stops: stopCoordinates },
         reference
-      ) ?? (referenceEnabled ? reference() : -1);
+      ) ?? (referenceEnabled ? reference() : 'hold');
+    if (index === 'hold') return index;
     const nearest = validStops[index];
     if (!direction || nearest?.groupId == null) return nearest;
 
@@ -210,7 +211,7 @@ const resolveApproachingStation = memoizeLastCalls(
     const choice =
       engine?.query(input, () => chooseApproach(input)) ??
       (referenceEnabled ? chooseApproach(input) : 'hold');
-    if (choice === 'hold') return undefined;
+    if (choice === 'hold') return 'hold' as const;
     return choice === 'successor'
       ? successor
       : choice === 'following'
@@ -228,7 +229,11 @@ const resolveApproachingStation = memoizeLastCalls(
  * 本フックは現在地から最も近い停車駅を起点に進行方向の次駅を求めることで、
  * 「まもなく」表示・接近判定の双方を現在地に追従させ、ずれを自己修復する。
  */
-export const useApproachingStation = (): Station | undefined => {
+export function useApproachingStation(options: {
+  preserveHold: true;
+}): Station | 'hold' | undefined;
+export function useApproachingStation(): Station | undefined;
+export function useApproachingStation(options?: { preserveHold: true }) {
   const engine = useAtomValue(rideGuidanceAtom);
   const { location: currentLocation } = useStationVisitFix();
   const heldLocation = useAtomValue(heldApproachLocationAtom);
@@ -248,7 +253,7 @@ export const useApproachingStation = (): Station | undefined => {
     day
   );
   const stopCoordinates = getStopCoordinates(validStops);
-  const nearestStop = computeNearestStop(
+  const nearest = computeNearestStop(
     engine,
     engine?.revision,
     stations,
@@ -259,6 +264,7 @@ export const useApproachingStation = (): Station | undefined => {
     longitude
   );
 
+  const nearestStop = nearest === 'hold' ? undefined : nearest;
   // 最寄り停車駅を起点とした進行方向側の次の停車駅
   const nextOfNearestStop = useNextStation(true, nearestStop, day);
   // 発車駅を起点とした次の停車駅。発車直後に発車駅自身が接近駅へ再選択された
@@ -282,5 +288,9 @@ export const useApproachingStation = (): Station | undefined => {
     nextOfNearestStop,
     nextOfDepartedStation
   );
+  // Display-only callers only need a candidate. The publisher must distinguish
+  // an unavailable query from a successful lookup with no matching stop.
+  if (nearest === 'hold' || resolved === 'hold')
+    return options?.preserveHold ? 'hold' : undefined;
   return resolved ? stationOnObservationDay(resolved, day) : undefined;
-};
+}

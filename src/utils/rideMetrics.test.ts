@@ -173,7 +173,7 @@ test('a malformed recovery reply counts once without switching', () => {
       jest.advanceTimersByTime(4);
       return 99;
     });
-  expect(query()).toBe(-1);
+  expect(query()).toBe('hold');
   finish();
   expect(sent()).toMatchObject([
     {

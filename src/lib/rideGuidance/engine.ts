@@ -251,6 +251,7 @@ type QueuedNotice = {
 // in the checkpoint even when the native session could not acknowledge them.
 function holdDecision(previous: History, { action, epoch }: Input): Decision {
   let state = previous;
+  let wakeAt: number | null = null;
   if (epoch === previous.epoch && (previous.route || action.op === 'route')) {
     if (action.op === 'route' || action.op === 'end') {
       state = emptyHistory(epoch + 1);
@@ -268,6 +269,17 @@ function holdDecision(previous: History, { action, epoch }: Input): Decision {
         manualAt: action.observedAt,
         notified: previous.notified,
       };
+    } else if (action.op === 'eta') {
+      // Underground there may be no further GPS fix. Re-arm the existing
+      // timer and sensor deadline only for a live, unblocked timed check.
+      if (
+        !action.gps &&
+        action.current &&
+        !action.blocked &&
+        action.departureMs != null &&
+        action.seconds != null
+      )
+        wakeAt = action.clockMs + 1000;
     } else if (action.op === 'clearDeparture') {
       state = { ...previous, departure: null };
     } else if (action.op === 'ambiguous' || action.op === 'restart') {
@@ -302,7 +314,7 @@ function holdDecision(previous: History, { action, epoch }: Input): Decision {
     near: false,
     acceptFix: false,
     markEta: false,
-    wakeAt: null,
+    wakeAt,
     hold: null,
   };
 }

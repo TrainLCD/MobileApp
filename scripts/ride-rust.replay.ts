@@ -631,45 +631,159 @@ describe('ride guidance checkpoints', () => {
     expect(ride.status).toMatchObject({ mode: 'rust', failures: 3 });
   });
 
-  it('keeps externally confirmed departure resets when the bridge is offline', () => {
-    const ride = new RideGuidance('rust');
-    ride.send(route, 1000);
-    const start = ride.send(
-      {
-        op: 'departure',
-        origin,
-        target: stop,
-        speed: null,
-        active: false,
-        arrived: true,
-        observedAt: 1100,
-        eligible: true,
-        previous: false,
-        sameSchedule: false,
-      },
-      1100
+  it('reschedules an offline ETA and confirms the approach without GPS', () => {
+    const { createStore } = require('jotai') as typeof import('jotai');
+    const { TransportType } =
+      require('~/@types/graphql') as typeof import('~/@types/graphql');
+    const {
+      activeImuDepartureAtom,
+      markImuEtaApproachAtom,
+      stationAtom,
+      stationsAtom,
+      selectedBoundAtom,
+      selectedDirectionAtom,
+      showImuDepartureAtom,
+    } =
+      require('~/store/atoms/station') as typeof import('~/store/atoms/station');
+    const store = createStore();
+    const stations = [1, 2].map((id) =>
+      createStation(id, { line: { transportType: TransportType.Rail } })
     );
-    expect(start.reason).toBe('departure');
+    const bound = stations[1];
+    store.set(stationAtom, stations[0]);
+    store.set(stationsAtom, stations);
+    store.set(selectedBoundAtom, bound);
+    store.set(selectedDirectionAtom, 'INBOUND');
+    expect(
+      store.set(showImuDepartureAtom, {
+        leg: {
+          fromId: 1,
+          toId: 2,
+          distanceM: 800,
+          etaSeconds: 120,
+          missingPairs: [],
+        },
+        stations,
+        bound,
+        direction: 'INBOUND',
+        etaDeparture: { clockMs: 1000, observedAtMs: 1000 },
+      })
+    ).toBe(true);
+    const departure = store.get(activeImuDepartureAtom);
+    if (!departure) throw new Error('Missing departure');
+    const check = (now: number) =>
+      store.set(markImuEtaApproachAtom, departure, now);
+    expect(check(1000)).toBe(73000);
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     const fail = () => {
       throw new Error('offline');
     };
-    const update = jest.spyOn(CliSession.prototype, 'update');
-    for (const op of ['ambiguous', 'restart', 'clearDeparture'] as const) {
-      update.mockImplementationOnce(fail).mockImplementationOnce(fail);
+    const update = jest
+      .spyOn(CliSession.prototype, 'update')
+      .mockImplementationOnce(fail)
+      .mockImplementationOnce(fail);
+    const wake = check(73000);
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(store.get(activeImuDepartureAtom)).toBe(departure);
+    expect(wake).toBe(74000);
+    if (wake == null) throw new Error('No retry scheduled');
+    expect(check(wake)).toBeNull();
+    expect(store.get(activeImuDepartureAtom)?.etaApproaching).toBe(true);
+    expect(update).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    { blocked: true },
+    { gps: true },
+    { seconds: null },
+    { current: false },
+  ])('does not re-arm an ineligible ETA on failure (%p)', (override) => {
+    const ride = new RideGuidance('rust');
+    ride.send(route, 1000);
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    jest.spyOn(CliSession.prototype, 'update').mockImplementation(() => {
+      throw new Error('offline');
+    });
+    const result = ride.send(
+      {
+        op: 'eta',
+        target: stop,
+        current: true,
+        clockMs: 1200,
+        departureMs: 1100,
+        seconds: 120,
+        gps: false,
+        blocked: false,
+        ...override,
+      },
+      1200
+    );
+    expect(result.wakeAt).toBeNull();
+    expect(result.notices).toEqual([]);
+    expect(ride.status.failures).toBe(1);
+  });
+
+  it.each(['ambiguous', 'restart', 'clearDeparture'] as const)(
+    'restores %s after a confirmed approach during an outage',
+    (op) => {
+      const ride = new RideGuidance('rust');
+      ride.send(route, 1000);
+      const start = ride.send(
+        {
+          op: 'departure',
+          origin,
+          target: stop,
+          speed: null,
+          active: false,
+          arrived: true,
+          observedAt: 1100,
+          eligible: true,
+          previous: false,
+          sameSchedule: false,
+        },
+        1100
+      );
+      expect(start.reason).toBe('departure');
+      const approaching = ride.send(
+        {
+          op: 'eta',
+          target: stop,
+          current: true,
+          clockMs: 1150,
+          departureMs: 1100,
+          seconds: 120,
+          gps: true,
+          blocked: false,
+        },
+        1150
+      );
+      expect(approaching.state).toMatchObject({
+        approach: stop,
+        departure: { approaching: true, ambiguous: false },
+      });
+      jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const fail = () => {
+        throw new Error('offline');
+      };
+      jest
+        .spyOn(CliSession.prototype, 'update')
+        .mockImplementationOnce(fail)
+        .mockImplementationOnce(fail);
       const result = ride.send({ op }, 1200);
       expect(result.notices).toEqual([]);
       const restored = ride.send(clock, 1300, 0);
       expect(restored.reason).toBe('stale');
       if (op === 'clearDeparture') expect(restored.state.departure).toBeNull();
-      else
+      else {
+        expect(restored.state.approach).toBeNull();
         expect(restored.state.departure).toMatchObject({
-          ambiguous: true,
-          approaching: false,
+          ambiguous: op === 'ambiguous',
+          approaching: op !== 'restart',
         });
+      }
+      expect(ride.status).toMatchObject({ mode: 'rust', failures: 1 });
     }
-    expect(ride.status).toMatchObject({ mode: 'rust', failures: 3 });
-  });
+  );
 
   it('reuses only the time-based hold for the same visit and clock', () => {
     const ride = new RideGuidance();
@@ -1910,7 +2024,8 @@ test.each([
     expect(engine.mode).toBe(failure === 'unavailable' ? 'rust' : 'typescript');
     expect(clock).toHaveBeenCalledWith(1400);
     expect(trial.lastMotionTimeMs).toBe(1400);
-    expect(distance.snapshot()).toEqual(expected.snapshot());
+    const baseline = failure === 'unavailable' ? uninterrupted : expected;
+    expect(distance.snapshot()).toEqual(baseline.snapshot());
     expect(finish()).toMatchObject({
       imuTrials: 15,
       imuEstimates: 15,

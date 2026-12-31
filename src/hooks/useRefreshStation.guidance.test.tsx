@@ -6,6 +6,7 @@ import { type TrainType, TransportType } from '~/@types/graphql';
 import { FxRideTrace } from '~/components/FxRideTrace';
 import { gpsGeometry } from '~/lib/gpsRust';
 import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
+import { heldAnswers } from '~/lib/rideGuidance/queries';
 import { configuredMode } from '~/lib/rideGuidance/session';
 import { received, withReceipt } from '~/lib/rideGuidance/timing';
 import { selectedLineAtom } from '~/store/atoms/line';
@@ -18,7 +19,9 @@ import {
 import notifyState from '~/store/atoms/notify';
 import speechState from '~/store/atoms/speech';
 import {
+  approachingAtom,
   arrivedAtom,
+  confirmedApproachingStationAtom,
   currentStationVisitAtom,
   observeStationVisitAtom,
   selectedBoundAtom,
@@ -639,6 +642,44 @@ it('同じ駅一覧でも種別の変更前に開いた選択画面からは補�
   act(() => result.current.selectStation(stop));
   expect(store.get(stationAtom)).toBe(stop);
 });
+
+it.each(['approach', 'nearestStop'] as const)(
+  '%s の保留で接近を取り消さず、次の測位で到着を一度だけ案内する',
+  (op) => {
+    const { store, engine, fix, tick, arrivals } = setup(TransportType.Bus);
+    fix(0.027, 10);
+    tick(1000);
+    fix(0.037, 10);
+    const confirmed = store.get(confirmedApproachingStationAtom);
+    expect(confirmed?.id).toBe(2);
+    const original = engine.query;
+    const query = original.bind(engine);
+    const held = jest.fn();
+    engine.query = (input, reference) => {
+      if (input.op === op) {
+        held();
+        return heldAnswers[op] as ReturnType<typeof reference>;
+      }
+      return query(input, reference);
+    };
+    try {
+      tick(1000);
+      fix(0.0371, 10);
+      expect(held).toHaveBeenCalled();
+      expect(store.get(approachingAtom)).toBe(true);
+      expect(store.get(confirmedApproachingStationAtom)).toBe(confirmed);
+      expect(arrivals()).toHaveLength(0);
+    } finally {
+      engine.query = original;
+    }
+    tick(1000);
+    fix(0.04);
+    tick(1000);
+    fix(0.04);
+    expect(store.get(stationAtom)?.id).toBe(2);
+    expect(arrivals()).toHaveLength(1);
+  }
+);
 
 it.each([TransportType.Rail, TransportType.Bus])(
   '%s で接近中に切り戻しても表示中の次駅と路線図の現在駅がずれない',
