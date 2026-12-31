@@ -35,8 +35,15 @@ export const checkpointReaders = new WeakMap<object, () => ImuState>();
 export const nativeTargets = new WeakMap<object, NativeSession>();
 export const liveTargets = new WeakMap<
   object,
-  { (): NativeSession | undefined; rebuild(raw?: boolean): void }
+  {
+    (): NativeSession | undefined;
+    rebuild(raw?: boolean): void;
+    detach(): void;
+  }
 >();
+// A failed synchronous read must stop the live producer before its journal
+// can be taken. Rebinding alone would refresh the same broken subscription.
+export const streamFailures = new WeakMap<NativeSession, () => void>();
 export const streamed = new WeakSet<NativeSession>();
 
 export function followGuidance<T extends object>(
@@ -162,16 +169,21 @@ export function followGuidance<T extends object>(
       restoring = false;
     }
   }
-  let target: T;
+  let target: T | undefined;
   // A failed live control may have been applied before the response was
   // lost. Only retry JS-owned inputs from the last acknowledged state.
-  function recover<R>(error: unknown, apply: (target: T) => R): R {
+  function recover<R>(error: unknown, apply: (target: T) => R): R | undefined {
     if (
       !engine ||
       engine.mode !== 'rust' ||
       !(error instanceof RideBridgeError)
     )
       throw error;
+    const stop = native && streamFailures.get(native);
+    if (stop) {
+      stop();
+      return undefined;
+    }
     imuComparisonResult(store, null, 'error');
     if (!native && !retryingPacket) {
       try {
@@ -185,24 +197,31 @@ export function followGuidance<T extends object>(
         if (!(retryError instanceof RideBridgeError)) throw retryError;
       }
     }
-    engine.rollbackImu('bridge_error');
-    target = restore('typescript');
-    return apply(target);
+    // Never replay an unconfirmed sample. Rebuild from the last acknowledged
+    // checkpoint and tail on the next input, not on a diagnostic getter.
+    target = undefined;
+    if (native) engine.rollbackImu('bridge_error');
+    else engine.recordImuRecovery();
+    return undefined;
   }
   try {
     target = restore(mode);
   } catch (error) {
     target = recover(error, (restored) => restored);
   }
-  function run<R>(apply: (target: T) => R, replay?: (target: T) => void): R {
-    let result: R;
+  function run<R>(
+    apply: (target: T) => R,
+    replay?: (target: T) => void
+  ): R | undefined {
+    if (!target && !replay && !native) return undefined;
+    let result: R | undefined;
     try {
-      if (mode !== selected()) target = restore(selected());
+      if (!target || mode !== selected()) target = restore(selected());
       result = apply(target);
     } catch (error) {
       result = recover(error, apply);
     }
-    if (!native && engine && replay) {
+    if (target && !native && engine && replay) {
       history.push(replay);
       if (history.length % REPLAY_BATCH === 0) compact(target);
     }
@@ -217,6 +236,12 @@ export function followGuidance<T extends object>(
     });
   return Object.assign(run, {
     native: Object.assign(acquire, {
+      detach() {
+        // The disconnected producer may still own a checkpoint. Take it
+        // exactly once on the next read or raw sample.
+        target = undefined;
+        retryingPacket = false;
+      },
       rebuild(raw = false) {
         // Only the stopped stream may request a handoff. The next sensor
         // input must run on the restored Rust target before reconnecting.

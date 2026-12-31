@@ -67,17 +67,38 @@ export function rideEstimator(
       }
     }
   );
-  const update = (apply: (target: RideEstimator) => Estimate) =>
-    run(apply, apply);
+  let last: Estimate | undefined;
+  const read = (
+    apply: (target: RideEstimator) => Estimate,
+    update = true
+  ): Estimate => {
+    const estimate = run(apply, update ? apply : undefined);
+    if (estimate) {
+      last = estimate;
+      return estimate;
+    }
+    // A failed read must never repeat a previous arrival candidate.
+    return {
+      phase: 'invalid',
+      reason: 'sample-gap',
+      arrivalCandidate: false,
+      distanceM: last?.distanceM ?? 0,
+      imuDistanceM: last?.imuDistanceM ?? 0,
+      speedMps: 0,
+      imuSpeedMps: 0,
+      sigmaM: last?.sigmaM ?? 0,
+      elapsedSeconds: last?.elapsedSeconds ?? null,
+    };
+  };
   const owner = timeEstimator(store, {
     leg,
-    snapshot: () => run((target) => target.snapshot()),
-    step: (sample, at) => update((target) => target.step(sample, at)),
-    invalidate: (reason) => update((target) => target.invalidate(reason)),
+    snapshot: () => read((target) => target.snapshot(), false),
+    step: (sample, at) => read((target) => target.step(sample, at)),
+    invalidate: (reason) => read((target) => target.invalidate(reason)),
     snapshotAtReceiptTime: (now) =>
-      update((target) => target.snapshotAtReceiptTime(now)),
+      read((target) => target.snapshotAtReceiptTime(now)),
     snapshotForPeriodicObservation: (now) =>
-      update((target) => target.snapshotForPeriodicObservation(now)),
+      read((target) => target.snapshotForPeriodicObservation(now)),
   });
   liveTargets.set(owner, run.native);
   return owner;
@@ -157,39 +178,49 @@ export function rideTrial(
     replayTrial
   );
   const update = <T>(apply: (target: RideTrial) => T) => run(apply, apply);
+  let last: number | null = null;
+  let lookback = 0;
   const owner: RideTrial = timeTrial(store, {
     get lastMotionTimeMs() {
-      return run((target) => target.lastMotionTimeMs);
+      const time = run((target) => target.lastMotionTimeMs);
+      if (time !== undefined) last = time;
+      return last;
     },
     get restartLookbackMs() {
-      return run((target) => target.restartLookbackMs);
+      lookback = run((target) => target.restartLookbackMs) ?? lookback;
+      return lookback;
     },
     noteIncompleteMotion: (t) =>
       update((target) => target.noteIncompleteMotion(t)),
     addField: (t, magnitude) =>
-      update((target) => target.addField(t, magnitude)),
-    startFromMovingFix: (t) => update((target) => target.startFromMovingFix(t)),
+      update((target) => target.addField(t, magnitude)) ?? false,
+    startFromMovingFix: (t) =>
+      update((target) => target.startFromMovingFix(t)) ?? false,
     syncStopped: (t) => update((target) => target.syncStopped(t)),
     markArrivalApplied: (value) =>
       update((target) => target.markArrivalApplied(value)),
     step(sample, magnetic, diagnostic, window, data) {
       const leg = captureLeg(this.guidanceLeg);
       const pressure = capturePressure(window, sample.timeMs);
-      return run(
-        (target) => {
-          target.guidanceLeg = this.guidanceLeg;
-          return target.step(
-            sample,
-            magnetic,
-            diagnostic ?? diagnose,
-            window,
-            data
-          );
-        },
-        (target) => {
-          target.guidanceLeg = leg;
-          target.step(sample, magnetic, undefined, pressure);
-        }
+      return (
+        run(
+          (target) => {
+            target.guidanceLeg = this.guidanceLeg;
+            const decision = target.step(
+              sample,
+              magnetic,
+              diagnostic ?? diagnose,
+              window,
+              data
+            );
+            last = target.lastMotionTimeMs;
+            return decision;
+          },
+          (target) => {
+            target.guidanceLeg = leg;
+            target.step(sample, magnetic, undefined, pressure);
+          }
+        ) ?? null
       );
     },
   });
@@ -365,7 +396,7 @@ function rustTrial(state?: ImuState): RideTrial {
 if (__DEV__ && process.env.EXPO_PUBLIC_IMU_PROFILE === '1') {
   Object.assign(globalThis, {
     trainLCDImuProfile: (
-      engine: 'rust' | 'typescript',
+      engine: 'rust',
       meter?: import('./rideGuidance/measurements').EnergyMeter
     ) =>
       (

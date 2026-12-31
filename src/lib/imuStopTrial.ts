@@ -2289,17 +2289,59 @@ function isDwellVibration(frames: Frame[], seconds: number) {
     const recent = frames.filter((row) => row.seconds > seconds - 3 * span);
     return mean(recent.map((row) => row.signals[0])) < DEPARTURE_ACCEL / 2;
   }
+  if (
+    first < DEPARTURE_ACCEL / 2 ||
+    first >= DEPARTURE_ACCEL ||
+    first <= middle ||
+    middle <= last
+  )
+    return false;
+  if (last < first / 2) return true;
+  // A rebound may already be fading when the vibration streak begins.
+  // Require continued decay along the original axis over all four windows.
+  const prior = brakeWindow(frames, seconds - 3 * span, span);
+  if (prior.length < 4 * span) return false;
+  const axis = meanHorizontal(prior);
+  const peak = Math.hypot(...axis);
   return (
-    first >= DEPARTURE_ACCEL / 2 &&
-    first < DEPARTURE_ACCEL &&
-    first > middle &&
-    middle > last &&
-    last < first / 2
+    peak >= DEPARTURE_ACCEL &&
+    last < peak / 2 &&
+    frames.every(
+      (row) =>
+        row.seconds <= seconds - 4 * span || dot(row.horizontal, axis) > 0
+    )
   );
 }
 
 function hasSustainedHorizontalAcceleration(frames: Frame[], seconds: number) {
   return assessSustainedHorizontalAcceleration(frames, seconds) === true;
+}
+
+// The two-second restart guard can expire while a weak force from before
+// the stop is still present. Look back one calibration interval beyond it.
+function residualAcceleration(frames: Frame[], start: number, axis: number[]) {
+  const launch = frames.slice(start + 1);
+  if (
+    launch.length < 4 ||
+    launch.some((row) => dot(row.horizontal, axis) >= SUSTAINED_ACCEL_MPS2)
+  )
+    return false;
+  const end = frames[start].seconds;
+  let prior = 0;
+  for (let i = 0; i < 3; i++) {
+    const rows = brakeWindow(
+      frames,
+      end - i * DEPARTURE_SECONDS,
+      DEPARTURE_SECONDS
+    );
+    if (rows.length < 4 || rows.some((row) => dot(row.horizontal, axis) <= 0))
+      return false;
+    prior = dot(meanHorizontal(rows), axis);
+    if (prior < DEPARTURE_ACCEL) return false;
+  }
+  // Equal accelerations can round differently across unequal sample counts.
+  const toleranceMps2 = 1e-9;
+  return prior > dot(meanHorizontal(launch), axis) + toleranceMps2;
 }
 
 // Brief dips can reset calibration while the force from a turn is still
@@ -2337,9 +2379,8 @@ function delayedTurn(frames: Frame[], start: number, direction: number[]) {
   return false;
 }
 
-// A turn can leave a diminishing acceleration in the same direction
-// after rotation falls below the calibration limit.
-function fadingTurn(
+// Only the delayed turn check also applies to a first departure.
+function rejectDeparture(
   frames: Frame[],
   startMs: number,
   axis: Vector,
@@ -2354,6 +2395,7 @@ function fadingTurn(
   const turn = frames[index];
   if (!turn) return false;
   const direction = components(axis);
+  if (restart && residualAcceleration(frames, index, direction)) return true;
   if (turn.signals[2] <= MAX_ROTATION_DEG_PER_SECOND)
     return delayedTurn(frames, index, direction);
   if (!restart) return false;
@@ -2530,7 +2572,7 @@ class ConfirmedStop {
         departureFrames &&
         axis &&
         this.detector.departureStartMs != null &&
-        fadingTurn(
+        rejectDeparture(
           departureFrames,
           this.detector.departureStartMs,
           axis,

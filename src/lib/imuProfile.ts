@@ -4,6 +4,7 @@ import { ImuShadowEstimator } from './imuShadow';
 import type { Recording } from './imuShadowRecording';
 import { ImuStopTrial, type StopTrialPhase } from './imuStopTrial';
 import type { EnergyMeter } from './rideGuidance/measurements';
+import { referenceEnabled } from './rideGuidance/testMode';
 
 type Profile = {
   samples: number;
@@ -99,7 +100,11 @@ export async function profileLastRide(
   engine: 'rust' | 'typescript',
   meter?: EnergyMeter
 ) {
-  if (!__DEV__ || profiling || (engine !== 'rust' && engine !== 'typescript'))
+  if (
+    !__DEV__ ||
+    profiling ||
+    (engine !== 'rust' && !(referenceEnabled && engine === 'typescript'))
+  )
     throw new Error('Unavailable IMU profile');
   const { getLastImuShadowRecording } =
     require('./imuShadowRecording') as typeof import('./imuShadowRecording');
