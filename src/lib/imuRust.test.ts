@@ -1,4 +1,4 @@
-import { requireOptionalNativeModule } from 'expo';
+import { requireNativeModule, requireOptionalNativeModule } from 'expo';
 import { BarometerWindow } from './barometerWindow';
 import { rideEstimator, rideTrial } from './imuComparisonHarness';
 import { compareTrial, type ImuEvent, imuDifference } from './imuParity';
@@ -9,7 +9,10 @@ import { validMotionDecision } from './rideSession';
 jest.mock('expo-location', () => ({
   Accuracy: { Highest: 6, High: 4, Balanced: 3 },
 }));
-jest.mock('expo', () => ({ requireOptionalNativeModule: jest.fn() }));
+jest.mock('expo', () => ({
+  requireNativeModule: jest.fn(),
+  requireOptionalNativeModule: jest.fn(),
+}));
 jest.mock('./imuShadowRecording', () => ({
   getLastImuShadowRecording: jest.fn(),
 }));
@@ -147,6 +150,34 @@ test('a failed native session cannot interrupt integration or another session', 
     'stopped',
   ]);
   expect(console.warn).toHaveBeenCalledTimes(1);
+});
+
+test('forwards native moving acknowledgements without treating rejection as a bridge failure', () => {
+  const { createStore } = require('jotai') as typeof import('jotai');
+  const { rideGuidanceAtom } =
+    require('./rideGuidance/engine') as typeof import('./rideGuidance/engine');
+  const { rideTrial: createTrial } =
+    jest.requireActual<typeof import('./imuRust')>('./imuRust');
+  const store = createStore();
+  const engine = store.get(rideGuidanceAtom);
+  engine.switchTo('rust');
+  const send = jest
+    .fn()
+    .mockReturnValueOnce('false')
+    .mockReturnValueOnce('true');
+  jest.mocked(requireNativeModule).mockReturnValueOnce({
+    ImuSession: class {
+      send = send;
+    },
+  });
+  const trial = createTrial(undefined, store);
+  expect(trial.startFromMovingFix(100)).toBe(false);
+  expect(trial.startFromMovingFix(200)).toBe(true);
+  expect(send.mock.calls.map(([event]) => JSON.parse(event))).toEqual([
+    { kind: 'moving', timeMs: 100, reportAccepted: true },
+    { kind: 'moving', timeMs: 200, reportAccepted: true },
+  ]);
+  expect(engine.status).toMatchObject({ mode: 'rust', failures: 0 });
 });
 
 test('the same trial forwards visit, pressure series and handoff in callback order', () => {

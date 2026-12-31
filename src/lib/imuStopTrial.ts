@@ -3394,8 +3394,22 @@ export class ImuStopTrial {
   // Only the live guidance starts from GPS. Reference classifiers observe
   // motion alone, and braking evidence still requires a calibrated axis.
   startFromMovingFix(t: number) {
-    if (this.previous == null && this.guardedRestart.phase === 'waiting')
+    if (this.previous == null && this.guardedRestart.phase === 'waiting') {
       this.guardedRestart.startFromMovingFix(t);
+    } else if (
+      this.previous?.timeMs === t &&
+      this.liveDetector.guidancePhase === 'stop'
+    ) {
+      // Keep the sensor window, but discard evidence for the contradicted stop.
+      this.earlierForce = null;
+      this.guardedRestart.syncRunning(t);
+      this.committedGuidance?.syncRunning(t);
+      this.assisted?.syncRunning(t);
+      this.resetTunnelBarometerState();
+    } else {
+      return false;
+    }
+    return true;
   }
 
   markArrivalApplied(comparison?: { observedMs: number; acceptedMs: number }) {

@@ -189,6 +189,8 @@ enum Event {
     },
     Moving {
         time_ms: f64,
+        #[serde(default)]
+        report_accepted: bool,
     },
     Stopped {
         time_ms: f64,
@@ -303,7 +305,16 @@ impl Session {
             Field { time_ms, magnitude } => {
                 return Ok(self.trial.field(time_ms, magnitude).to_string());
             }
-            Moving { time_ms } => self.trial.moving(time_ms),
+            Moving {
+                time_ms,
+                report_accepted,
+            } => {
+                // Older JS bundles expect a null response for this control.
+                let accepted = self.trial.moving(time_ms);
+                if report_accepted {
+                    return Ok(accepted.to_string());
+                }
+            }
             Stopped { time_ms } => self.trial.stop(time_ms),
             Applied { comparison } => self.trial.applied(comparison),
             Motion {

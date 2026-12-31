@@ -489,6 +489,19 @@ test('a missing recorder callback invalidates only the current distance estimate
   run.verify();
 });
 
+test('only a current moving fix can release a stopped detector with history', () => {
+  const run = replay();
+  const trial = run.trial();
+  for (let i = 0; i < 250; i++) trial.step(sample(i * 100), true);
+  trial.syncStopped(24900);
+  expect(trial.startFromMovingFix(24800)).toBe(false);
+  expect(trial.step(sample(25000), true)?.guardedRestart).toBe('stop');
+  expect(trial.startFromMovingFix(25000)).toBe(true);
+  for (let i = 251; i < 255; i++) trial.step(sample(i * 100), true);
+  expect(trial.step(sample(25500), true)?.guardedRestart).toBe('running');
+  run.verify();
+});
+
 test('duplicate, stale receipt, gap, invalid motion, handoff, held stop and moving fix', () => {
   const run = replay();
   const estimator = run.estimator(leg, 10000);
