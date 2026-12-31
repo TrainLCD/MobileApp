@@ -422,7 +422,14 @@ impl Guided {
                 && s.magnetic_active
                 && self.e.vibrating.is_some()
                 && self.e.stable_at.is_some_and(|last| t - last <= 4000.);
-            if vibrating {
+            // Clear even a bridged streak, without disturbing a confirmed run.
+            if self.phase != Running
+                && (vibrating || bridge)
+                && walking_cadence(s.frames, t / 1000.)
+            {
+                self.e.vibrating = None;
+                self.e.stable_at = None;
+            } else if vibrating {
                 self.e.vibrating.get_or_insert(t);
                 self.e.stable_at = Some(t);
             } else if !bridge {
