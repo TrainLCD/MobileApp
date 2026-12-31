@@ -7,7 +7,6 @@ import { LineType, type Station } from '~/@types/graphql';
 import { MAX_PERMIT_ACCURACY } from '~/constants/location';
 import { BAD_ACCURACY_THRESHOLD } from '~/constants/threshold';
 import * as remoteConfigModule from '~/lib/remoteConfig';
-import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
 import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
 import {
@@ -35,13 +34,6 @@ import DevOverlay, {
   getDevOverlayDragTranslation,
   isDevOverlayRotatedToLandscape,
 } from './DevOverlay';
-
-jest.mock('~/lib/rideGuidance/session', () => ({
-  configuredMode: 'rust',
-  openGuidanceSession: () => {
-    throw new Error('unavailable');
-  },
-}));
 
 jest.mock('expo-crypto', () => ({
   randomUUID: () => require('node:crypto').randomUUID(),
@@ -273,27 +265,22 @@ describe('DevOverlay', () => {
       ).toBeTruthy();
     });
 
-    it('乗車判定の応答がなくても Rust を維持する', () => {
+    it('フッターに乗車判定の実装名を表示しない', () => {
+      const { getByText, queryByText } = render(<DevOverlay />);
+      expect(queryByText(/GUIDANCE \//)).toBeNull();
+      expect(getByText('LIVE SENSOR TRACE / INTERNAL BUILD')).toBeTruthy();
+    });
+
+    it('診断用のETAの評価時刻を1秒ごとに更新する', () => {
       jest.useFakeTimers();
-      const warning = jest.spyOn(console, 'warn').mockImplementation(() => {});
       try {
-        const store = createStore();
-        const guidance = store.get(rideGuidanceAtom);
-        const { getByText } = render(
-          <Provider store={store}>
-            <DevOverlay />
-          </Provider>
-        );
+        render(<DevOverlay />);
+        expect(mockGetEtaPhaseNow).toHaveBeenLastCalledWith(Date.now());
         act(() => {
-          guidance.send({ op: 'restart' });
           jest.advanceTimersByTime(1000);
         });
-        expect(guidance.status).toMatchObject({ mode: 'rust', failures: 1 });
-        expect(getByText(/GUIDANCE \//)).toHaveTextContent(
-          /GUIDANCE \/ Rust\s+LIVE/
-        );
+        expect(mockGetEtaPhaseNow).toHaveBeenLastCalledWith(Date.now());
       } finally {
-        warning.mockRestore();
         jest.useRealTimers();
       }
     });
