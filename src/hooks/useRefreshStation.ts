@@ -235,9 +235,6 @@ export const useRefreshStation = (): void => {
       });
     const last = previous.current;
     const engine = guidanceFor(store.get, !last);
-    // Passing a missing candidate to Rust would clear the confirmed approach.
-    // Keep both the native checkpoint and the displayed station for this fix.
-    if (approachingStation === 'hold') return;
     const { stations, correction } = scope;
     const stale = !!(
       last &&
@@ -246,6 +243,9 @@ export const useRefreshStation = (): void => {
       (last.stale || last.service !== identity.service)
     );
     previous.current = { service: identity.service, fix: location, stale };
+    // Even an unconfirmed fix belongs to this service. A later train change
+    // must not revive it or clear the approach on the current service.
+    if (approachingStation === 'hold') return;
     // Object identity is only available here. The ride engine checks the
     // measurement timestamp as well, including after a route refetch.
     const manual =

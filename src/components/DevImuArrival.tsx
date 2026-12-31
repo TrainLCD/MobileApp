@@ -252,6 +252,7 @@ export const DevImuArrival = () => {
     midLegStartMs: number | null;
     pendingMovingAnchor: ExtractAtomValue<typeof etaAnchorAtom>;
     awaitingMovingSpeed: boolean;
+    retryDepartureAfter: number | null;
     withheldAt?: number;
     awaitingOriginFixSince?: number;
     movingStopAt?: number;
@@ -514,6 +515,7 @@ export const DevImuArrival = () => {
           midLegStartMs: null,
           pendingMovingAnchor: null,
           awaitingMovingSpeed: false,
+          retryDepartureAfter: null,
           withheldAt: undefined,
           awaitingOriginFixSince: undefined,
           movingStopAt: undefined,
@@ -533,7 +535,7 @@ export const DevImuArrival = () => {
     }
     session.current = ride;
     if (originObservedAt != null) ride.midLegStartMs = null;
-    const showDeparture = () => {
+    const showDeparture = (sampleMs = ride.timeMs) => {
       // A schedule refresh during the dwell must not reopen the previous run.
       if (
         store.get(rideKeyAtom) !== rideKey ||
@@ -547,21 +549,23 @@ export const DevImuArrival = () => {
           MAX_STOP_SPEED_MPS
       )
         return;
-      if (
-        store.set(showImuDepartureAtom, {
-          leg,
-          originGroupId: origin.groupId,
-          targetVisit: target,
-          etaRoute,
-          etaDeparture:
-            shadowEnabled && leg.etaSeconds != null
-              ? (ride.firstDeparture ?? undefined)
-              : undefined,
-          stations,
-          direction,
-          bound,
-        })
-      ) {
+      const published = store.set(showImuDepartureAtom, {
+        leg,
+        originGroupId: origin.groupId,
+        targetVisit: target,
+        etaRoute,
+        etaDeparture:
+          shadowEnabled && leg.etaSeconds != null
+            ? (ride.firstDeparture ?? undefined)
+            : undefined,
+        stations,
+        direction,
+        bound,
+      });
+      ride.retryDepartureAfter =
+        published === undefined && ride.firstDeparture ? sampleMs : null;
+      if (published === undefined) return;
+      if (published) {
         displayedLeg.current = leg;
         ride.awaitingMovingSpeed = false;
         ride.withheldAt = undefined;
@@ -580,6 +584,7 @@ export const DevImuArrival = () => {
     // A restart can confirm a previously held stop and start the following leg in one observation.
     if (
       ride.firstDeparture != null &&
+      ride.retryDepartureAfter == null &&
       (ride.target == null ||
         (shadowEnabled &&
           leg.etaSeconds != null &&
@@ -596,6 +601,18 @@ export const DevImuArrival = () => {
       store.get(selectedDirectionAtom) === direction &&
       store.get(selectedBoundAtom) === bound &&
       store.get(manualStationCorrectionAtom) === ride.correction;
+    const retryDeparture = (timeMs: number) => {
+      if (
+        ride.retryDepartureAfter == null ||
+        timeMs <= ride.retryDepartureAfter ||
+        session.current !== ride ||
+        ride.phase !== 'running' ||
+        !ride.firstDeparture ||
+        !matchesVisit()
+      )
+        return;
+      showDeparture(timeMs);
+    };
     // arrived defaults to true before the first fix. A selected
     // origin alone is not an observed visit to the platform.
     const canStartMidLeg = () =>
@@ -612,6 +629,8 @@ export const DevImuArrival = () => {
     const guidanceLeg = {
       ...leg,
       rideKey,
+      hasPendingDeparture: () => ride.retryDepartureAfter != null,
+      retryDeparture,
       onFirstMotion(timeMs: number) {
         if (canStartMidLeg()) ride.midLegStartMs = timeMs;
       },
@@ -941,6 +960,7 @@ export const DevImuArrival = () => {
       }
       // Retry an eligible stop while waiting for a fresh GPS fix to expire.
       if (phase !== 'running') {
+        ride.retryDepartureAfter = null;
         if (phase === 'stop') {
           // End the retry window, but keep checking for a stationary fix
           // at the origin even if it arrives after repeated stop reports.
@@ -952,6 +972,7 @@ export const DevImuArrival = () => {
         ride.backgroundedWhileRunning = false;
       }
       if (ride.phase === 'running') {
+        if (phase === 'running') retryDeparture(timeMs);
         if (ride.recovery.waitForMotion(phase, observation?.guardedRestart))
           return;
         const departure = store.get(activeImuDepartureAtom);
@@ -1397,7 +1418,7 @@ export const DevImuArrival = () => {
               !store.get(activeImuDepartureAtom) &&
               speed != null &&
               speed <= MAX_STOP_SPEED_MPS;
-            showDeparture();
+            showDeparture(timeMs);
           }
         }
         if (ride.timeMs == null) {
@@ -1436,6 +1457,7 @@ export const DevImuArrival = () => {
           ) {
             if (!native) ride.trial = rideTrial(undefined, store);
             ride.phase = 'waiting';
+            ride.retryDepartureAfter = null;
             ride.comparisonStop = undefined;
             record('gap-reset', timeMs);
             ride.pendingStopArrival = false;
@@ -1463,6 +1485,12 @@ export const DevImuArrival = () => {
             decision.timeMs,
             native?.confirmedAt
           );
+        else if (
+          ride.retryDepartureAfter != null &&
+          !native?.gap &&
+          (native || ride.trial?.lastMotionTimeMs === timeMs)
+        )
+          retryDeparture(timeMs);
         if (session.current === ride && ride.distanceEstimator) {
           const estimate = sample
             ? ride.distanceEstimator.step(sample, performance.now())
@@ -1520,7 +1548,8 @@ export const DevImuArrival = () => {
           wakeAfterMs: () => {
             // The first complete sample disarms the one-shot handoff exception,
             // even if neither model reports a change of phase.
-            if (ride.awaitingHandoffSample) return 0;
+            if (ride.awaitingHandoffSample || ride.retryDepartureAfter != null)
+              return 0;
             const cached = etaDeadline.current;
             const active = store.get(activeImuDepartureAtom);
             if (

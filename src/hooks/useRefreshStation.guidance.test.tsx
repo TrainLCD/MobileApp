@@ -643,6 +643,42 @@ it('同じ駅一覧でも種別の変更前に開いた選択画面からは補�
   expect(store.get(stationAtom)).toBe(stop);
 });
 
+it('種別変更前に接近駅の判定を保留した測位で到着しない', () => {
+  const { store, engine, fix, tick, arrivals, origin, stop } = setup();
+  fix(0.027, 10);
+  tick(1000);
+  const original = engine.query;
+  const query = original.bind(engine);
+  const revision = engine.revision;
+  const generation = jest
+    .spyOn(engine, 'revision', 'get')
+    .mockReturnValue(revision);
+  const held = jest.fn();
+  engine.query = (input, reference) => {
+    if (input.op === 'nearestStop') {
+      generation.mockReturnValue(revision + 1);
+      held();
+      return heldAnswers.nearestStop as ReturnType<typeof reference>;
+    }
+    return query(input, reference);
+  };
+  try {
+    fix(0.04, 3);
+    expect(held).toHaveBeenCalled();
+    tick(10_001);
+    engine.query = original;
+    act(() => store.set(trainTypeAtom, { typeId: 8, groupId: 4 } as TrainType));
+    expect(store.get(stationAtom)).toBe(origin);
+    expect(arrivals()).toHaveLength(0);
+    fix(0.04);
+    expect(store.get(stationAtom)).toBe(stop);
+    expect(arrivals()).toHaveLength(1);
+  } finally {
+    engine.query = original;
+    generation.mockRestore();
+  }
+});
+
 it.each(['approach', 'nearestStop'] as const)(
   '%s の保留で接近を取り消さず、次の測位で到着を一度だけ案内する',
   (op) => {
