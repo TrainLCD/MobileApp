@@ -526,6 +526,7 @@ export const ImuShadowPanel = () => {
       locationDeparture == null &&
       legRideKeyRef.current === store.get(rideKeyAtom) &&
       store.get(recordedRidePhaseAtom)?.phase === 'running' &&
+      !store.get(recordedGuidanceLegAtom)?.hasPendingDeparture?.() &&
       store.get(displayArrivedAtom)
     ) {
       store.set(showImuDepartureAtom, {
@@ -855,6 +856,13 @@ export const ImuShadowPanel = () => {
           });
           setTrialOutput(decision);
         }
+        // A steady run may produce no phase updates for many samples.
+        if (
+          advances &&
+          lastAcceptedTimeMs === sample.timeMs &&
+          lastGuidancePhase === 'running'
+        )
+          guidanceLeg?.retryDeparture?.(sample.timeMs);
         const value = estimator.step(sample, receivedAtMs);
         observeDistance(store, 'recording', estimator, sample.timeMs, value);
         recordDeparture(recording, atMs, value);

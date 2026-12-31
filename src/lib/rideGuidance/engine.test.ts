@@ -8,14 +8,38 @@ afterEach(() => {
   jest.clearAllMocks();
 });
 
-// Metro sets the build option before the engine module is evaluated.
+it('only runs Rust in the app even with a legacy preference', () => {
+  jest.dontMock('./testMode');
+  try {
+    const send = jest.fn(() => 0);
+    const reference = jest.fn(() => 0);
+    jest.doMock('./session', () => ({
+      configuredMode: 'compare',
+      openGuidanceSession: () => send,
+    }));
+    jest.isolateModules(() => {
+      const { RideGuidance } = require('./engine') as typeof import('./engine');
+      expect(new RideGuidance().mode).toBe('rust');
+      const ride = new RideGuidance('typescript');
+      expect(() => ride.switchTo('compare')).toThrow();
+      expect(() => ride.switchTo('typescript')).toThrow();
+      expect(ride.query(query, reference)).toBe(0);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(reference).not.toHaveBeenCalled();
+    });
+  } finally {
+    jest.doMock('./testMode', () => ({ referenceEnabled: true }));
+  }
+});
+
+// The Jest transport can explicitly opt into the reference implementation.
 it.each<[string | undefined, Mode]>([
   [undefined, 'rust'],
   ['', 'rust'],
   ['rust', 'rust'],
   ['compare', 'compare'],
   ['typescript', 'typescript'],
-  ['unknown', 'typescript'],
+  ['unknown', 'rust'],
 ])('selects the initial ride publisher for %p', (configured, expected) => {
   const send = jest.fn(() => 0);
   const reference = jest.fn(() => 0);
@@ -33,8 +57,8 @@ it.each<[string | undefined, Mode]>([
   });
 });
 
-it('keeps guiding in TypeScript if the default native session cannot open', () => {
-  const openGuidanceSession = jest.fn(() => {
+it('holds a failed query and opens Rust again for the next input', () => {
+  const openGuidanceSession = jest.fn((): (() => number) => {
     throw new Error('Missing native module');
   });
   jest.doMock('./session', () => ({
@@ -46,12 +70,13 @@ it('keeps guiding in TypeScript if the default native session cannot open', () =
     const { RideGuidance } = require('./engine') as typeof import('./engine');
     const ride = new RideGuidance();
     const reference = jest.fn(() => 0);
-    expect(ride.query(query, reference)).toBe(0);
-    expect(ride.query(query, reference)).toBe(0);
-    // One fresh session, then no more opens for subsequent inputs.
+    expect(ride.query(query, reference)).toBe('hold');
     expect(openGuidanceSession).toHaveBeenCalledTimes(2);
-    expect(reference).toHaveBeenCalledTimes(2);
-    expect(ride.status).toMatchObject({ mode: 'typescript', failures: 1 });
+    openGuidanceSession.mockImplementationOnce(() => () => 0);
+    expect(ride.query(query, reference)).toBe(0);
+    expect(openGuidanceSession).toHaveBeenCalledTimes(3);
+    expect(reference).not.toHaveBeenCalled();
+    expect(ride.status).toMatchObject({ mode: 'rust', failures: 1 });
   });
 });
 

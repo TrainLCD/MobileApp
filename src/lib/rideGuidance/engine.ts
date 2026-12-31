@@ -1,13 +1,13 @@
 import type { LocationObject } from 'expo-location';
 import { atom } from 'jotai';
 import type { Station } from '~/@types/graphql';
-import { initialRideGuidancePreferenceAtom } from '~/store/atoms/rideGuidance';
 import { memoizeWeak } from '~/utils/memoizeLastCalls';
 import { imuDifference } from '../imuParity';
 import type { EnergyMeter } from './measurements';
-import { type Answers, type Query, validAnswer } from './queries';
+import { type Answers, heldAnswers, type Query, validAnswer } from './queries';
 import { decide, emptyHistory } from './reference';
 import { configuredMode, openGuidanceSession } from './session';
+import { referenceEnabled } from './testMode';
 import type {
   Action,
   Decision,
@@ -69,11 +69,13 @@ export function stopRef(route: Station[], station?: Station | null) {
 }
 
 export type Mode = 'typescript' | 'compare' | 'rust';
-// The iOS archive cache treats an empty setting as unset. Keep the
-// TypeScript fallback for unrecognized non-empty values.
-const configured = configuredMode || 'rust';
+// Only the Jest reference and replay harnesses can choose a non-native
+// publisher. Device preferences and build-time overrides are not inputs.
 export const buildGuidanceMode: Mode =
-  configured === 'rust' || configured === 'compare' ? configured : 'typescript';
+  referenceEnabled &&
+  (configuredMode === 'compare' || configuredMode === 'typescript')
+    ? configuredMode
+    : 'rust';
 
 export type RecoverySource = 'gps' | 'guidance' | 'imu';
 
@@ -244,6 +246,79 @@ type QueuedNotice = {
   previous: number | null | undefined;
 };
 
+// No sensor result is committed on transport failure. The app has already
+// committed user edits, leg resets and notice cancellations. Preserve them
+// in the checkpoint even when the native session could not acknowledge them.
+function holdDecision(previous: History, { action, epoch }: Input): Decision {
+  let state = previous;
+  let wakeAt: number | null = null;
+  if (epoch === previous.epoch && (previous.route || action.op === 'route')) {
+    if (action.op === 'route' || action.op === 'end') {
+      state = emptyHistory(epoch + 1);
+      if (action.op === 'route') {
+        state.route = action.route;
+        state.position = action.position;
+        state.arrived = action.arrived;
+      }
+    } else if (action.op === 'manual' && previous.route) {
+      state = {
+        ...emptyHistory(epoch + 1),
+        route: previous.route,
+        position: action.position,
+        arrived: action.arrived,
+        manualAt: action.observedAt,
+        notified: previous.notified,
+      };
+    } else if (action.op === 'eta') {
+      // Underground there may be no further GPS fix. Re-arm the existing
+      // timer and sensor deadline only for a live, unblocked timed check.
+      if (
+        !action.gps &&
+        action.current &&
+        !action.blocked &&
+        action.departureMs != null &&
+        action.seconds != null
+      )
+        wakeAt = action.clockMs + 1000;
+    } else if (action.op === 'clearDeparture') {
+      state = { ...previous, departure: null };
+    } else if (action.op === 'ambiguous' || action.op === 'restart') {
+      // These controls clear the approach in the display store independently
+      // of this call. A restored session must not resurrect that approach.
+      const departure = previous.departure;
+      state = {
+        ...previous,
+        approach: null,
+        departure: departure && {
+          ...departure,
+          ...(action.op === 'ambiguous'
+            ? { ambiguous: true }
+            : { approaching: false }),
+        },
+      };
+    } else if (
+      action.op === 'cancelNotice' &&
+      previous.notified[action.field] === action.id
+    ) {
+      state = {
+        ...previous,
+        notified: { ...previous.notified, [action.field]: action.previous },
+      };
+    }
+  }
+  // 'stale' is the existing no-publication path for fixes, stops and visits.
+  return {
+    state,
+    reason: 'stale',
+    notices: [],
+    near: false,
+    acceptFix: false,
+    markEta: false,
+    wakeAt,
+    hold: null,
+  };
+}
+
 // A checkpoint only contains decision state. Timetable services, native
 // subscriptions, station objects and speech queues stay with the same store.
 export class RideGuidance {
@@ -272,7 +347,7 @@ export class RideGuidance {
   observer?: (frame: Frame, previous: History) => void;
 
   constructor(mode: Mode = buildGuidanceMode) {
-    this.selected = mode;
+    this.selected = referenceEnabled ? mode : 'rust';
   }
 
   get mode() {
@@ -386,6 +461,8 @@ export class RideGuidance {
     op: ModeChange['op'],
     mismatchField?: string
   ) {
+    if (!referenceEnabled && mode !== 'rust')
+      throw new Error('Rust guidance is required');
     if (mode !== 'typescript' && mode !== 'rust' && mode !== 'compare')
       throw new Error('Invalid guidance mode');
     if (mode === this.selected) return;
@@ -454,7 +531,9 @@ export class RideGuidance {
     valid: (answer: T) => boolean
   ): T {
     try {
-      return this.request<T>(event);
+      const reply = this.request<T>(event);
+      if (!valid(reply)) throw new Error('Invalid ride reply');
+      return reply;
     } catch (error) {
       if (this.selected !== 'rust') throw error;
       this.native = undefined;
@@ -501,8 +580,12 @@ export class RideGuidance {
       );
       if (start !== undefined && this.selected === 'compare')
         rustMs = performance.now() - start;
-      if (!validAnswer(input, answer)) throw new Error('Invalid query result');
     } catch {
+      if (this.selected === 'rust') {
+        this.discardSession(input.op);
+        const op: Q['op'] = input.op;
+        return heldAnswers[op];
+      }
       this.rollback(input.op);
       return reference();
     }
@@ -531,11 +614,25 @@ export class RideGuidance {
     return expected;
   }
 
+  private discardSession(op: string) {
+    this.native = undefined;
+    this.failures++;
+    this.generation++;
+    // Never include a native exception or the input in diagnostics.
+    console.warn('[Ride] Discarded Rust session', op);
+  }
+
   recordImuRecovery() {
     this.failures++;
   }
 
   rollbackImu(reason: 'mismatch' | 'bridge_error') {
+    if (this.selected === 'rust') {
+      // The stream closed. Rebind its listener without changing publishers.
+      this.failures++;
+      for (const listener of [...this.modeListeners]) listener();
+      return;
+    }
     // The IMU summary already records the allowlisted field, if known.
     this.failures++;
     this.changeMode('typescript', reason, 'imu');
@@ -599,13 +696,14 @@ export class RideGuidance {
         );
         if (start !== undefined && this.selected === 'compare')
           rustMs = performance.now() - start;
-        if (!validDecision(output)) throw new Error('Invalid ride decision');
         rust = output;
       } catch {
-        // An invalid decision or exhausted recovery budget requires rollback.
-        this.rollback(action.op);
+        if (this.selected === 'rust') this.discardSession(action.op);
+        else this.rollback(action.op);
       }
-      if (!rust) result = decide(previous, input);
+      if (!rust && this.selected === 'rust')
+        result = holdDecision(previous, input);
+      else if (!rust) result = decide(previous, input);
       else if (this.selected === 'rust') result = rust;
       else
         result = this.compare(
@@ -625,9 +723,4 @@ export class RideGuidance {
   }
 }
 
-export const rideGuidanceAtom = atom((get) => {
-  const preference = get(initialRideGuidancePreferenceAtom);
-  return new RideGuidance(
-    preference === 'default' ? buildGuidanceMode : preference
-  );
-});
+export const rideGuidanceAtom = atom(() => new RideGuidance());

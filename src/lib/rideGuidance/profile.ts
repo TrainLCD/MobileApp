@@ -8,6 +8,7 @@ import {
 } from './measurements';
 import { decide } from './reference';
 import { openGuidanceSession } from './session';
+import { referenceEnabled } from './testMode';
 import type { Decision, History } from './types';
 
 export type ReplayReport = ReturnType<typeof processingTimes> &
@@ -62,7 +63,7 @@ export function guidanceTools(
       initial = undefined;
     },
     profile(mode: Exclude<Mode, 'compare'>) {
-      if (mode !== 'typescript' && mode !== 'rust')
+      if (mode !== 'rust' && !(referenceEnabled && mode === 'typescript'))
         throw new Error('Select one implementation');
       if (live.observer || !initial || !frames.length)
         throw new Error('Finish recording a ride first');

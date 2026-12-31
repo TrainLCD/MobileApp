@@ -12,6 +12,7 @@ import { memoizeWeak } from '~/utils/memoizeLastCalls';
 import { sameStop } from '~/utils/stationVisits';
 import { observation, point, type RideGuidance } from './engine';
 import type { StopFix } from './queries';
+import { referenceEnabled } from './testMode';
 
 // The timetable can list multiple line-specific aliases of the target.
 // Missing coordinates on any other platform prevent a unique identification.
@@ -66,5 +67,7 @@ export function matchesStopFix(
     target: point(context.target),
     others: otherPlatforms(context),
   };
-  return engine ? engine.query(input, () => evaluate(input)) : evaluate(input);
+  return engine
+    ? engine.query(input, () => evaluate(input))
+    : referenceEnabled && evaluate(input);
 }

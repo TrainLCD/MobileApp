@@ -80,7 +80,7 @@ export const useRefreshStation = (): void => {
   const nextStation = useNextStation();
   // 接近判定は最後に到着した駅起点の次駅ではなく、現在地起点で実際に接近して
   // いる停車駅を基準にすることで、到着取りこぼし等による次駅ずれを自己修復する。
-  const approachingStation = useApproachingStation();
+  const approachingStation = useApproachingStation({ preserveHold: true });
   const { targetStationIds, wrongDirectionNotifyEnabled } =
     useAtomValue(notifyState);
 
@@ -243,6 +243,9 @@ export const useRefreshStation = (): void => {
       (last.stale || last.service !== identity.service)
     );
     previous.current = { service: identity.service, fix: location, stale };
+    // Even an unconfirmed fix belongs to this service. A later train change
+    // must not revive it or clear the approach on the current service.
+    if (approachingStation === 'hold') return;
     // Object identity is only available here. The ride engine checks the
     // measurement timestamp as well, including after a route refetch.
     const manual =
