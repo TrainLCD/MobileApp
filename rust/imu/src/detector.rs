@@ -30,8 +30,71 @@ pub(super) struct Step<'a> {
 }
 
 impl Step<'_> {
-    // A turn can leave a diminishing acceleration along the calibrated axis.
-    fn fading_turn(&self, start_ms: f64, axis: Vector) -> bool {
+    // Look back one calibration interval beyond the two-second restart
+    // guard for a weak force that was already present before the stop.
+    fn residual_acceleration(&self, index: usize, axis: Vector) -> bool {
+        let launch = &self.frames[index + 1..];
+        if launch.len() < 4 || launch.iter().any(|f| f.horizontal.dot(axis) >= SUSTAINED) {
+            return false;
+        }
+        let end = self.frames[index].seconds;
+        let mut prior = 0.;
+        for i in 0..3 {
+            let rows = interval(
+                self.frames,
+                end - f64::from(i) * DEPARTURE_SECONDS,
+                DEPARTURE_SECONDS,
+            );
+            if rows.len() < 4 || rows.iter().any(|f| f.horizontal.dot(axis) <= 0.) {
+                return false;
+            }
+            prior = horizontal(rows).dot(axis);
+            if prior < DEPARTURE_ACCEL {
+                return false;
+            }
+        }
+        // Equal accelerations can round differently across unequal sample counts.
+        const TOLERANCE_MPS2: f64 = 1e-9;
+        prior > horizontal(launch).dot(axis) + TOLERANCE_MPS2
+    }
+
+    // Dips can restart calibration in the tail of a turn. Match delayedTurn
+    // in the reference, including the minimum sample count in each half.
+    fn delayed_turn(&self, start: usize, axis: Vector) -> bool {
+        let launch = &self.frames[start + 1..];
+        if launch.len() < 4 || launch.iter().any(|f| f.horizontal.dot(axis) >= SUSTAINED) {
+            return false;
+        }
+        let end = self.frames[start].seconds;
+        let Some(index) = self.frames[..start]
+            .iter()
+            .rposition(|f| f.signals[2] > MAX_ROTATION)
+        else {
+            return false;
+        };
+        let turn = &self.frames[index];
+        let impulse = turn.horizontal.dot(axis);
+        if !(DEPARTURE_SECONDS..=2. * DEPARTURE_SECONDS).contains(&(end - turn.seconds))
+            || impulse < SUSTAINED
+        {
+            return false;
+        }
+        let tail = &self.frames[index + 1..=start];
+        if tail.iter().any(|f| f.horizontal.dot(axis) <= 0.) {
+            return false;
+        }
+        let middle = (turn.seconds + end) / 2.;
+        let (early, late) = tail.split_at(tail.partition_point(|f| f.seconds <= middle));
+        if early.len() < 2 || late.len() < 2 {
+            return false;
+        }
+        let first = horizontal(early).dot(axis);
+        let second = horizontal(late).dot(axis);
+        impulse > first && first > second && second > horizontal(launch).dot(axis)
+    }
+
+    // Only the delayed turn check also applies to a first departure.
+    fn reject_departure(&self, start_ms: f64, axis: Vector, restart: bool) -> bool {
         // Match the backdated calibration start, which can be more than
         // a second ago, to the nearest observed frame.
         let start = start_ms / 1000.;
@@ -40,13 +103,18 @@ impl Step<'_> {
             .windows(2)
             .rposition(|pair| (pair[0].seconds + pair[1].seconds) / 2. <= start)
             .map_or(0, |i| i + 1);
-        let Some(turn) = self
-            .frames
-            .get(index)
-            .filter(|f| f.signals[2] > MAX_ROTATION)
-        else {
+        let Some(turn) = self.frames.get(index) else {
             return false;
         };
+        if restart && self.residual_acceleration(index, axis) {
+            return true;
+        }
+        if turn.signals[2] <= MAX_ROTATION {
+            return self.delayed_turn(index, axis);
+        }
+        if !restart {
+            return false;
+        }
         let rows = &self.frames[index + 1..];
         let middle = (turn.seconds + self.sample.time_ms / 1000.) / 2.;
         let (early, late) = rows.split_at(rows.partition_point(|f| f.seconds <= middle));
@@ -183,12 +251,13 @@ impl Confirmed {
             estimate::Phase::Invalid => self.reset_detector(),
             estimate::Phase::Accelerating => {
                 if guard
-                    && self.phase == Stop
                     && self
                         .detector
                         .start
                         .zip(self.detector.axis)
-                        .is_some_and(|(start, axis)| s.fading_turn(start, axis))
+                        .is_some_and(|(start, axis)| {
+                            s.reject_departure(start, axis, self.phase == Stop)
+                        })
                 {
                     // Re-arm the ordinary guard before checking the same tail again.
                     self.reset_detector();

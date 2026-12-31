@@ -19,6 +19,7 @@ import {
   type StopTrialPhase,
 } from '~/lib/imuStopTrial';
 import * as nativeRideMotion from '~/lib/nativeRideMotion';
+import { rideGuidanceAtom } from '~/lib/rideGuidance/engine';
 import * as trackDistances from '~/lib/trackDistances';
 import * as appStore from '~/store';
 import { etaAnchorAtom } from '~/store/atoms/etaFallback';
@@ -1483,6 +1484,98 @@ describe('Canary ETA for a single rail leg', () => {
       expect(store.get(stationAtom)).toBe(elapsed === 10000 ? target : origin);
       if (elapsed > 10000)
         expect(store.get(activeImuDepartureAtom)?.etaDeparture).toBe(departure);
+    }
+  );
+
+  it.each(['recording', 'quiet', 'native', 'stop', 'correction'] as const)(
+    'rechecks a held departure only on a later sample of the same run (%s)',
+    async (scenario) => {
+      const native = scenario === 'native';
+      const subscribe = jest
+        .spyOn(nativeRideMotion, 'startNativeRide')
+        .mockReturnValue({ remove: jest.fn() });
+      const { store, send } = start(true, stops, !native);
+      await act(async () => {});
+      const input = subscribe.mock.calls.at(-1)?.[0];
+      const engine = store.get(rideGuidanceAtom);
+      const publish = engine.send.bind(engine);
+      let attempts = 0;
+      jest.spyOn(engine, 'send').mockImplementation((action, at, epoch) => {
+        if (action.op === 'departure' && ++attempts === 1)
+          return publish(action, at, engine.status.epoch + 1);
+        return publish(action, at, epoch);
+      });
+      const at = Date.now();
+      if (native) {
+        if (!input) throw new Error('missing subscription');
+        act(() =>
+          input.accept({
+            timeMs: 1000,
+            gap: false,
+            reset: false,
+            decision: {
+              timeMs: 1000,
+              baseline: 'running',
+              magnetic: 'running',
+              guardedRestart: 'running',
+              magneticSd: null,
+              stopProbability: null,
+              vetoEvidence: false,
+            },
+          })
+        );
+      } else send('running', 1000);
+      expect(attempts).toBe(1);
+      expect(store.get(activeImuDepartureAtom)).toBeNull();
+      advance(100);
+      if (scenario === 'stop') {
+        send('stop', 1100);
+        expect(attempts).toBe(1);
+        expect(store.get(activeImuDepartureAtom)).toBeNull();
+        return;
+      }
+      if (scenario === 'correction') {
+        const leg = store.get(recordedGuidanceLegAtom);
+        act(() =>
+          store.set(manualStationCorrectionAtom, {
+            station: origin,
+            stations: stops,
+            location: null,
+          })
+        );
+        act(() => leg?.retryDeparture?.(1100));
+        expect(attempts).toBe(1);
+        expect(store.get(activeImuDepartureAtom)).toBeNull();
+        return;
+      }
+      if (input) {
+        expect(input.wakeAfterMs()).toBe(0);
+        act(() =>
+          input.accept({
+            timeMs: 1100,
+            decision: null,
+            gap: false,
+            reset: false,
+          })
+        );
+      } else if (scenario === 'quiet') {
+        const leg = store.get(recordedGuidanceLegAtom);
+        expect(leg).toBeDefined();
+        expect(leg?.hasPendingDeparture?.()).toBe(true);
+        act(() => leg?.retryDeparture?.(1000));
+        expect(attempts).toBe(1);
+        act(() => leg?.retryDeparture?.(1100));
+        expect(leg?.hasPendingDeparture?.()).toBe(false);
+      } else send('running', 1100);
+      expect(attempts).toBe(2);
+      expect(
+        store.get(activeImuDepartureAtom)?.etaDeparture?.observedAtMs
+      ).toBe(at);
+      advance(71_899);
+      expect(store.get(displayApproachingAtom)).toBe(false);
+      advance(1);
+      expect(store.get(displayApproachingAtom)).toBe(true);
+      expect(attempts).toBe(2);
     }
   );
 

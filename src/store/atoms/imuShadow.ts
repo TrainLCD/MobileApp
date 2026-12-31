@@ -46,7 +46,13 @@ export const imuRecordingActiveAtom = atom(false);
 // Only ride guidance publishes this leg. Manual labels and the recorder's
 // display-only departure must never select the ETA used by the classifier.
 export const recordedGuidanceLegAtom = atom<
-  (Leg & StopTrialLeg & { rideKey?: symbol }) | undefined
+  | (Leg &
+      StopTrialLeg & {
+        rideKey?: symbol;
+        hasPendingDeparture?: () => boolean;
+        retryDeparture?: (timeMs: number) => void;
+      })
+  | undefined
 >(undefined);
 
 // The foreground recorder owns the sensor during a recording.

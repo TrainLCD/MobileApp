@@ -12,7 +12,6 @@ import { isClip } from 'react-native-app-clip';
 import Button from '~/components/Button';
 import { ChoiceItem } from '~/components/ChoiceItem';
 import FooterTabBar from '~/components/FooterTabBar';
-import { RideGuidanceSettings } from '~/components/RideGuidanceSettings';
 import { SettingsHeader } from '~/components/SettingsHeader';
 import { StatePanel } from '~/components/ToggleButton';
 import Typography from '~/components/Typography';
@@ -25,7 +24,6 @@ import {
 } from '~/lib/remoteTTSOverride';
 import { useAppColors } from '~/providers/AppColorsProvider';
 import { imuShadowEnabledAtom } from '~/store/atoms/imuShadow';
-import { supportsRideGuidanceSelection } from '~/store/atoms/rideGuidance';
 import { servicePatternDetectionEnabledAtom } from '~/store/atoms/servicePatternMismatch';
 import {
   consoleLogOptInAtom,
@@ -333,7 +331,6 @@ const ExperimentalSettingsScreen: React.FC = () => {
                 </Typography>
               </>
             )}
-          {supportsRideGuidanceSelection() && <RideGuidanceSettings />}
           <Typography style={styles.sectionTitle}>
             {translate('remoteTTSOverrideTitle')}
           </Typography>

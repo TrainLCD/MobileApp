@@ -383,6 +383,35 @@ test('continued running invalidates the stop score before a smooth section', () 
 });
 
 test.each([
+  ['weak tail', 30, 0.9, 0.2, 0.4, 7000],
+  ['rotation at limit', 15, 0.9, 0.2, 0.4, 4400],
+  ['opposite turn', 30, -0.9, 0.2, 0.4, 4400],
+  ['intervening rest', 30, 0.9, 0, 0.4, 4400],
+  ['growing acceleration', 30, 0.9, 0.2, 0.5, 4400],
+  ['sustained acceleration', 30, 0.9, 0.2, 0.55, 4400],
+] as const)(
+  'first launch after interrupted calibration: %s',
+  (_, rate, turn, dip, launch, expected) => {
+    const run = replay();
+    const trial = run.trial();
+    const starts: number[] = [];
+    for (let i = 0; i <= 85; i++) {
+      let x = 0;
+      if (i === 30) x = turn;
+      if (i > 30 && i <= 44)
+        x = i === 37 || i === 44 ? dip : i < 37 ? 0.65 : 0.5;
+      if (i > 44 && i <= 56) x = launch;
+      if (i > 70) x = 0.7;
+      const obs = trial.step(sample(i * 100, x, i === 30 ? rate : 0));
+      if (obs?.accelerationStartMs != null)
+        starts.push(obs.accelerationStartMs);
+    }
+    run.verify();
+    expect(starts).toEqual([expected]);
+  }
+);
+
+test.each([
   ['fading force after a turn', 30, 0.9, 0.7, 0.4, 7000],
   ['rotation at limit', 15, 0.9, 0.7, 0.4, 2900],
   ['opposite force during turn', 30, -0.9, 0.7, 0.4, 3000],
@@ -403,6 +432,64 @@ test.each([
       if (i > 70) x = 0.7;
       const obs = trial.step(sample(i * 100, x, i === 30 ? rate : 0));
       if (obs?.accelerationStartMs != null)
+        starts.push(obs.accelerationStartMs);
+    }
+    run.verify();
+    expect(starts).toEqual([expected]);
+  }
+);
+
+test.each([
+  ['first departure', false, 5000],
+  ['restart', true, 8000],
+] as const)(
+  'residual force without a turn only delays a restart: %s',
+  (_, restart, expected) => {
+    const run = replay();
+    const trial = run.trial();
+    const starts: number[] = [];
+    for (let i = 0; i <= 95; i++) {
+      // Brief dips interrupt calibration but keep each one-second mean high.
+      let x = i % 10 === 0 ? 0.2 : 0.5;
+      if (i > 50) x = i <= 65 ? 0.4 : 0;
+      if (i > 80) x = 0.7;
+      const obs = trial.step(sample(i * 100, x, 0));
+      if (restart && i === 30) trial.syncStopped(3000);
+      if (obs?.accelerationStartMs != null)
+        starts.push(obs.accelerationStartMs);
+    }
+    run.verify();
+    expect(starts).toEqual([expected]);
+  }
+);
+
+test.each([
+  ['residual force', 0.5, 0.4, 8000],
+  ['residual force with rotation', 0.5, 0.4, 8000],
+  ['new weak acceleration', 0, 0.4, 5000],
+  ['opposite direction', 0.5, -0.4, 5000],
+  ['strong acceleration', 0.65, 0.55, 5000],
+  ['growing acceleration', 0.5, 0.53, 5000],
+  // Even a constant 0.42 rounds differently over 10 and 11 samples.
+  ['constant acceleration', 0.42, 0.42, 5000],
+  ['decay within tolerance', 0.42, 0.42 - 5e-10, 5000],
+  ['decay beyond tolerance', 0.42, 0.42 - 2e-9, 8000],
+  ['gap before calibration', 0.5, 0.4, 5000],
+] as const)(
+  'distinguishes a restart from acceleration spanning the stop: %s',
+  (scenario, prior, launch, expected) => {
+    const run = replay();
+    const trial = run.trial();
+    const starts: number[] = [];
+    for (let i = 0; i <= 95; i++) {
+      if (scenario === 'gap before calibration' && i > 31 && i < 38) continue;
+      let x: number = i <= 30 ? prior : 0.42;
+      if (i > 50) x = i <= 65 ? launch : 0;
+      if (i > 80) x = 0.7;
+      const turn = scenario === 'residual force with rotation' && i === 49;
+      const obs = trial.step(sample(i * 100, x, turn ? 30 : 0));
+      if (i === 30) trial.syncStopped(3000);
+      if (i > 30 && obs?.accelerationStartMs != null)
         starts.push(obs.accelerationStartMs);
     }
     run.verify();
@@ -787,6 +874,49 @@ test.each([0.149, 0.15, 0.2])(
     run.verify();
     if (vibration < 0.15)
       expect(restart?.accelerationStartMs).toBeGreaterThanOrEqual(67900);
+    else expect(restart?.vibrationStartMs).toBe(38500);
+  }
+);
+
+test.each(['decay', 'reversal', 'steady', 'weak prior'])(
+  'checks the force before a vibration-only restart: %s',
+  (scenario) => {
+    const run = replay();
+    const trial = run.trial();
+    const pressure = new BarometerWindow();
+    trial.startFromMovingFix(0);
+    trial.guidanceLeg = {
+      ...leg,
+      etaSeconds: 60,
+      getDepartureSensorMs: () => 0,
+    };
+    let stopped = false;
+    let restart: ReturnType<typeof trial.step> = null;
+    for (let i = 0; i <= 560; i++) {
+      const t = i * 100;
+      trial.addField(t, 50 + (stopped ? 10 * (i % 2) : 0));
+      if (i % 10 === 0) pressure.add(t, i < 180 ? 1021 : 1020);
+      let x = 0.18 * Math.sin(i * 1.5);
+      if (i > 345) x = scenario === 'weak prior' ? 0.28 : 0.4;
+      if (i > 385) x = 0.26;
+      if (i > 425) x = scenario === 'steady' ? 0.26 : 0.2;
+      if (i > 465) x = 0.14;
+      if (scenario === 'reversal' && i === 365) x = -0.4;
+      if (i >= 530) x = 0.7;
+      const obs = trial.step(
+        sample(t, x, 2, 0, 0.2 * Math.sin(i * 1.3)),
+        true,
+        undefined,
+        pressure
+      );
+      if (!stopped && obs?.assistedPhase === 'stop') {
+        trial.markArrivalApplied();
+        stopped = true;
+      }
+      if (stopped && obs?.assistedPhase === 'running') restart ??= obs;
+    }
+    run.verify();
+    if (scenario === 'decay') expect(restart?.accelerationStartMs).toBe(52900);
     else expect(restart?.vibrationStartMs).toBe(38500);
   }
 );
@@ -1704,6 +1834,32 @@ test.each([
     );
   }
 );
+
+test('a short quiet field without a stop vote does not end a run before ETA', () => {
+  const run = replay();
+  const trial = run.trial();
+  const pressure = new BarometerWindow();
+  trial.startFromMovingFix(0);
+  trial.guidanceLeg = { ...leg, etaSeconds: 42, getDepartureSensorMs: () => 0 };
+  const stops: number[] = [];
+  for (let i = 0; i <= 420; i++) {
+    const t = i * 100;
+    const quiet = i >= 350 && i <= 375;
+    trial.addField(t, 50 + (quiet ? 0 : (i % 2) * 10));
+    if (i % 10 === 0) pressure.add(t, i < 200 ? 1021 : 1020);
+    const motion = sample(
+      t,
+      0.18 * Math.sin(i * 1.5),
+      2,
+      0,
+      0.2 * Math.sin(i * 1.3)
+    );
+    if (trial.step(motion, true, undefined, pressure)?.pressureReleaseConfirmed)
+      stops.push(t);
+  }
+  run.verify();
+  expect(stops).toEqual([42000]);
+});
 
 test('a turn cannot release a pressure-only stop early during continued vibration', () => {
   const run = replay();

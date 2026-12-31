@@ -525,6 +525,9 @@ export const showImuDepartureAtom = atom(
       },
       now
     );
+    // A missing decision can be retried on a fresh sample. A definite
+    // rejection (stationary, duplicate or ineligible) must not be retried.
+    if (decision.reason === 'stale') return undefined;
     if (decision.reason !== 'departure') return false;
     set(lastImuArrivalAtom, null);
     set(displayDepartureAtom, {
