@@ -2339,7 +2339,9 @@ function residualAcceleration(frames: Frame[], start: number, axis: number[]) {
     prior = dot(meanHorizontal(rows), axis);
     if (prior < DEPARTURE_ACCEL) return false;
   }
-  return prior > dot(meanHorizontal(launch), axis);
+  // Equal accelerations can round differently across unequal sample counts.
+  const toleranceMps2 = 1e-9;
+  return prior > dot(meanHorizontal(launch), axis) + toleranceMps2;
 }
 
 // A turn can leave a diminishing acceleration in the same direction

@@ -53,7 +53,9 @@ impl Step<'_> {
                 return false;
             }
         }
-        prior > horizontal(launch).dot(axis)
+        // Equal accelerations can round differently across unequal sample counts.
+        const TOLERANCE_MPS2: f64 = 1e-9;
+        prior > horizontal(launch).dot(axis) + TOLERANCE_MPS2
     }
 
     // A turn can leave a diminishing acceleration along the calibrated axis.

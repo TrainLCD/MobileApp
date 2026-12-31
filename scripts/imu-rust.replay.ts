@@ -411,24 +411,26 @@ test.each([
 );
 
 test.each([
-  ['residual force', 0.4, 8000],
-  ['residual force with rotation', 0.4, 8000],
-  ['new weak acceleration', 0.4, 5000],
-  ['opposite direction', -0.4, 5000],
-  ['strong acceleration', 0.55, 5000],
-  ['growing acceleration', 0.53, 5000],
-  ['gap before calibration', 0.4, 5000],
+  ['residual force', 0.5, 0.4, 8000],
+  ['residual force with rotation', 0.5, 0.4, 8000],
+  ['new weak acceleration', 0, 0.4, 5000],
+  ['opposite direction', 0.5, -0.4, 5000],
+  ['strong acceleration', 0.65, 0.55, 5000],
+  ['growing acceleration', 0.5, 0.53, 5000],
+  // Even a constant 0.42 rounds differently over 10 and 11 samples.
+  ['constant acceleration', 0.42, 0.42, 5000],
+  ['decay within tolerance', 0.42, 0.42 - 5e-10, 5000],
+  ['decay beyond tolerance', 0.42, 0.42 - 2e-9, 8000],
+  ['gap before calibration', 0.5, 0.4, 5000],
 ] as const)(
   'distinguishes a restart from acceleration spanning the stop: %s',
-  (scenario, launch, expected) => {
+  (scenario, prior, launch, expected) => {
     const run = replay();
     const trial = run.trial();
     const starts: number[] = [];
     for (let i = 0; i <= 95; i++) {
       if (scenario === 'gap before calibration' && i > 31 && i < 38) continue;
-      let x = i <= 30 ? 0.5 : 0.42;
-      if (scenario === 'new weak acceleration' && i <= 30) x = 0;
-      if (scenario === 'strong acceleration' && i <= 30) x = 0.65;
+      let x: number = i <= 30 ? prior : 0.42;
       if (i > 50) x = i <= 65 ? launch : 0;
       if (i > 80) x = 0.7;
       const turn = scenario === 'residual force with rotation' && i === 49;
