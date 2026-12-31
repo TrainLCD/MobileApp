@@ -73,6 +73,7 @@ import * as observations from '~/utils/rideObservation';
 import * as telemetryConfig from '~/utils/telemetryConfig';
 import { createStation, createStationNumber } from '~/utils/test/factories';
 import { feedHandlingStop, handlingStopCases } from '~/utils/test/handlingStop';
+import { walkingMotion } from '~/utils/test/walkingMotion';
 import { EnabledImuArrival } from './DevImuArrival';
 
 let mockTarget = { id: 2, line: { lineType: LineType.Subway } } as Station;
@@ -4154,6 +4155,71 @@ it.each(['enabled', 'stale', 'variable', 'no-brake'])(
     }
   }
 );
+
+it('keeps the platform display past the ETA approach deadline while walking without GPS', async () => {
+  const previous = AppState.currentState;
+  const priorRoute = mockRoute;
+  const stops = [901, 902].map((id) =>
+    createStation(id, {
+      line: { lineType: LineType.Subway, transportType: TransportType.Rail },
+    })
+  );
+  mockNextByOrigin = new Map([[901, stops[1]]]);
+  mockRoute = {
+    stops: stops.map((s, i) => ({
+      stationId: s.id,
+      stopsHere: true,
+      cumulativeMinutes: 2 * i,
+      departureCumulativeMinutes: 2 * i,
+    })),
+  };
+  const store = createStore();
+  store.set(stationsAtom, stops);
+  store.set(stationAtom, stops[0]);
+  store.set(selectedBoundAtom, stops[1]);
+  store.set(selectedDirectionAtom, 'INBOUND');
+  store.set(imuShadowEnabledAtom, true);
+  let clockMs = 0;
+  const clock = jest
+    .spyOn(monotonicNowModule, 'monotonicNow')
+    .mockImplementation(() => clockMs);
+  AppState.currentState = 'active';
+  mockListener = undefined;
+  const view = render(
+    <Provider store={store}>
+      <EnabledImuArrival />
+    </Provider>
+  );
+  try {
+    await act(async () => {});
+    expect(mockListener).toBeDefined();
+    // Before the fix a vibration departure at 36 s armed the 72 s ETA timer.
+    for (let i = 0; i <= 1100; i++) {
+      clockMs = i * 100;
+      const timestamp = i / 10;
+      const { x, y, z, alpha } =
+        i < 100
+          ? { x: 0, y: 0, z: 0, alpha: 0 }
+          : walkingMotion(timestamp, 1.8);
+      act(() =>
+        mockListener?.({
+          acceleration: { x, y, z, timestamp },
+          accelerationIncludingGravity: { x, y, z: z + 9.81, timestamp },
+          rotationRate: { alpha, beta: 0, gamma: 0, timestamp },
+        } as DeviceMotionMeasurement)
+      );
+      if (i === 360) expect(store.get(activeImuDepartureAtom)).toBeNull();
+    }
+    expect(store.get(stationAtom)).toBe(stops[0]);
+    expect(store.get(displayArrivedAtom)).toBe(true);
+    expect(store.get(displayApproachingAtom)).toBe(false);
+  } finally {
+    view.unmount();
+    clock.mockRestore();
+    mockRoute = priorRoute;
+    AppState.currentState = previous;
+  }
+});
 
 it('triggers ETA approaching from background motion samples even when JS timers do not fire', async () => {
   const priorRoute = mockRoute;
