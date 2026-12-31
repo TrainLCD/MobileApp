@@ -1404,6 +1404,48 @@ describe('Canary ETA for a single rail leg', () => {
     }
   );
 
+  it.each([
+    ['delayed', 10000, true],
+    ['same time', 10000, true],
+    ['missing', 10000, true],
+    ['delayed', 10001, false],
+    ['slow', 2000, false],
+    ['coarse', 2000, false],
+  ] as const)(
+    'checks the first fix measured after a stop (%s, next fix at %s ms)',
+    (first, elapsed, resume) => {
+      const { store, send, fix } = start();
+      const trial = new ImuStopTrial();
+      const moving = jest
+        .spyOn(trial, 'startFromMovingFix')
+        .mockReturnValue(true);
+      jest
+        .spyOn(trial, 'lastMotionTimeMs', 'get')
+        .mockReturnValue(72000 + elapsed);
+      send('running', 1000);
+      advance(70000);
+      fix(12, origin, 18);
+      advance(1000);
+      act(() =>
+        store.set(recordedRidePhaseAtom, {
+          phase: 'stop',
+          timeMs: 72000,
+          trial,
+        })
+      );
+      advance(1000);
+      if (first === 'missing') act(() => store.set(locationAtom, null));
+      else if (first === 'delayed') fix(12, origin, 17, -1500);
+      else if (first === 'same time') fix(12, origin, 17, -1000);
+      else if (first === 'slow') fix(12, origin, 1);
+      else fix(75, origin, 17);
+      expect(moving).not.toHaveBeenCalled();
+      advance(elapsed - 1000);
+      fix(12, origin, 16);
+      expect(moving).toHaveBeenCalledTimes(resume ? 1 : 0);
+    }
+  );
+
   it.each([10000, 10001])(
     'retries a rejected moving request within the original stop deadline (%s ms)',
     (elapsed) => {

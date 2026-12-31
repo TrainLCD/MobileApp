@@ -1184,22 +1184,22 @@ export const DevImuArrival = () => {
       // the IMU stop. Keep the original departure and its ETA deadline.
       if (ride.movingStopAt != null && ride.phase === 'stop') {
         const stoppedAt = ride.movingStopAt;
-        ride.movingStopAt = undefined;
-        if (
-          trial &&
-          motionMs != null &&
-          ride.firstDeparture &&
-          matchesVisit() &&
-          fix &&
-          fix.timestamp > stoppedAt &&
-          now - stoppedAt <= LOCATION_TIME_INTERVAL &&
-          isFastRailFix(fix.coords?.accuracy, freshRailSpeed(fix, now))
-        ) {
-          // The native stream can advance between reading its clock and
-          // sending the request. Only a rejected request may retry.
-          if (!trial.startFromMovingFix(motionMs)) {
-            ride.movingStopAt = stoppedAt;
-          } else {
+        // A fix delivered after the stop may have been measured before it.
+        // Wait for a later measurement without extending the original deadline.
+        if (now - stoppedAt > LOCATION_TIME_INTERVAL) {
+          ride.movingStopAt = undefined;
+        } else if (fix && fix.timestamp > stoppedAt) {
+          // A rejection due to a newer native sample leaves the deadline intact.
+          if (
+            !trial ||
+            motionMs == null ||
+            !ride.firstDeparture ||
+            !matchesVisit() ||
+            !isFastRailFix(fix.coords?.accuracy, freshRailSpeed(fix, now))
+          ) {
+            ride.movingStopAt = undefined;
+          } else if (trial.startFromMovingFix(motionMs)) {
+            ride.movingStopAt = undefined;
             ride.phase = 'running';
             ride.awaitingOriginFixSince = undefined;
             ride.pendingStopArrival = false;
