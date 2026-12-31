@@ -483,6 +483,33 @@ test('a sample just beyond the upper edge of a feature window follows the traini
   expect(last?.stopProbability).toBeCloseTo(0.19436220501187185, 12);
 });
 
+test.each([false, true])(
+  'waits for a new launch when a turn decays before calibration (restart=%s)',
+  (restart) => {
+    const trial = new ImuStopTrial();
+    if (restart) trial.syncStopped(0);
+    const starts: number[] = [];
+    for (let i = 0; i <= 85; i++) {
+      // Two dips interrupt calibration while the force continues to decay.
+      let x = 0;
+      if (i === 30) x = 0.9;
+      if (i > 30 && i <= 44)
+        x = i === 37 || i === 44 ? 0.2 : i < 37 ? 0.65 : 0.5;
+      if (i > 44 && i <= 56) x = 0.4;
+      if (i > 70) x = 0.7;
+      const obs = trial.step({
+        timeMs: i * 100,
+        acceleration: { x, y: 0, z: 0 },
+        accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+        rotationDegPerSecond: i === 30 ? 30 : 0,
+      });
+      if (obs?.accelerationStartMs != null)
+        starts.push(obs.accelerationStartMs);
+    }
+    expect(starts).toEqual([7000]);
+  }
+);
+
 test.each([
   ['first departure', 250, 3000],
   ['restart at 4 Hz', 250, 7000],
@@ -2791,6 +2818,65 @@ test.each(['missing field', 'rotation', 'probability boundary'] as const)(
         }
       }
       expect(stopMs).toBe(release === 'probability boundary' ? 41_100 : 41_600);
+    } finally {
+      primary.restore();
+    }
+  }
+);
+
+test.each([
+  ['brief lull before ETA', 42, 37500, 42000],
+  ['same lull at ETA', 40, 37500, 40000],
+  // The second quiet vote at 42 s is available on the next motion tick.
+  ['single quiet vote after ETA', 39, 37000, 42100],
+  ['field stays quiet', 42, 42000, 40000],
+  ['no ETA', null, 37500, 40000],
+  ['rotation without a quiet field', 42, 0, 40000],
+] as const)(
+  'pressure after weak stop votes: %s',
+  (scenario, etaSeconds, quietUntil, expected) => {
+    const primary = jest.replaceProperty(
+      jest.requireActual('../../assets/imu/stop-forest.json'),
+      'trees',
+      [[[0.3]]]
+    );
+    const trial = new ImuStopTrial();
+    const pressure = new BarometerWindow();
+    trial.startFromMovingFix(0);
+    trial.guidanceLeg = {
+      distanceM: null,
+      etaSeconds,
+      getDepartureSensorMs: () => 0,
+    };
+    let stop: number | null = null;
+    try {
+      for (let t = 0; t <= 43000; t += 100) {
+        if (t % 1000 === 0) pressure.add(t, t < 20000 ? 1021 : 1020);
+        const quiet = (t >= 35000 && t <= quietUntil) || t >= 40000;
+        trial.addField(t, 50 + (quiet ? 0 : 10 * ((t / 100) % 2)));
+        const x = 0.2 * (-1) ** (t / 100);
+        const decision = trial.step(
+          {
+            timeMs: t,
+            acceleration: { x, y: 0, z: 0 },
+            accelerationIncludingGravity: { x, y: 0, z: 9.81 },
+            rotationDegPerSecond:
+              scenario === 'rotation without a quiet field' &&
+              t >= 34000 &&
+              t <= 35000
+                ? 30
+                : 0,
+          },
+          true,
+          undefined,
+          pressure
+        );
+        if (decision?.assistedPhase === 'stop') {
+          stop = t;
+          break;
+        }
+      }
+      expect(stop).toBe(expected);
     } finally {
       primary.restore();
     }

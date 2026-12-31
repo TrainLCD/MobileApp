@@ -2302,9 +2302,49 @@ function hasSustainedHorizontalAcceleration(frames: Frame[], seconds: number) {
   return assessSustainedHorizontalAcceleration(frames, seconds) === true;
 }
 
+// Brief dips can reset calibration while the force from a turn is still
+// decaying. Require one full calibration interval of decay before a weak
+// launch, and look back at most two intervals to avoid unrelated turns.
+function delayedTurn(frames: Frame[], start: number, direction: number[]) {
+  const launch = frames.slice(start + 1);
+  if (
+    launch.length < 4 ||
+    launch.some((row) => dot(row.horizontal, direction) >= SUSTAINED_ACCEL_MPS2)
+  )
+    return false;
+  const end = frames[start].seconds;
+  for (let i = start - 1; i >= 0; i--) {
+    const turn = frames[i];
+    const elapsed = end - turn.seconds;
+    if (elapsed > 2 * DEPARTURE_SECONDS) return false;
+    if (turn.signals[2] <= MAX_ROTATION_DEG_PER_SECOND) continue;
+    const impulse = dot(turn.horizontal, direction);
+    if (elapsed < DEPARTURE_SECONDS || impulse < SUSTAINED_ACCEL_MPS2)
+      return false;
+    const tail = frames.slice(i + 1, start + 1);
+    if (tail.some((row) => dot(row.horizontal, direction) <= 0)) return false;
+    const middle = (turn.seconds + end) / 2;
+    const split = tail.findIndex((row) => row.seconds > middle);
+    if (split < 2 || tail.length - split < 2) return false;
+    const first = dot(meanHorizontal(tail.slice(0, split)), direction);
+    const second = dot(meanHorizontal(tail.slice(split)), direction);
+    return (
+      impulse > first &&
+      first > second &&
+      second > dot(meanHorizontal(launch), direction)
+    );
+  }
+  return false;
+}
+
 // A turn can leave a diminishing acceleration in the same direction
-// after rotation falls below the calibration limit. Check only restarts.
-function fadingTurn(frames: Frame[], startMs: number, axis: Vector) {
+// after rotation falls below the calibration limit.
+function fadingTurn(
+  frames: Frame[],
+  startMs: number,
+  axis: Vector,
+  restart: boolean
+) {
   // Calibration can overshoot one second by a sample. Match its backdated
   // start to the nearest frame, allowing for rounding in the sum of intervals.
   const start = startMs / 1000;
@@ -2312,13 +2352,16 @@ function fadingTurn(frames: Frame[], startMs: number, axis: Vector) {
     (row, i) => i === 0 || (frames[i - 1].seconds + row.seconds) / 2 <= start
   );
   const turn = frames[index];
-  if (!turn || turn.signals[2] <= MAX_ROTATION_DEG_PER_SECOND) return false;
+  if (!turn) return false;
+  const direction = components(axis);
+  if (turn.signals[2] <= MAX_ROTATION_DEG_PER_SECOND)
+    return delayedTurn(frames, index, direction);
+  if (!restart) return false;
 
   const middle = (turn.seconds + frames[frames.length - 1].seconds) / 2;
   const split = frames.findLastIndex((row) => row.seconds <= middle);
   // At least two samples per half, as at the model's minimum 4 Hz.
   if (split - index < 2 || frames.length - split - 1 < 2) return false;
-  const direction = components(axis);
   const first = dot(
     meanHorizontal(frames.slice(index + 1, split + 1)),
     direction
@@ -2443,7 +2486,7 @@ class ConfirmedStop {
     suppressScore = false,
     checkBrake?: { frames: Frame[]; leg: StopTrialLeg },
     mid?: MidLegEvidence,
-    restartFrames?: Frame[]
+    departureFrames?: Frame[]
   ) {
     const t = sample.timeMs;
     if (gapMs > MAX_GAP_SECONDS * 1000) {
@@ -2484,11 +2527,15 @@ class ConfirmedStop {
         this.resetDepartureDetector();
       } else if (
         phase === 'accelerating' &&
-        this.phase === 'stop' &&
-        restartFrames &&
+        departureFrames &&
         axis &&
         this.detector.departureStartMs != null &&
-        fadingTurn(restartFrames, this.detector.departureStartMs, axis)
+        fadingTurn(
+          departureFrames,
+          this.detector.departureStartMs,
+          axis,
+          this.phase === 'stop'
+        )
       ) {
         // Re-arm the ordinary guard so the same tail cannot calibrate again.
         this.resetDepartureDetector();
@@ -3196,16 +3243,47 @@ export class ImuStopTrial {
       return false;
     if (scores.every((s) => s.veto)) return last.weakStop;
 
+    // A short quiet spell can interrupt the veto at speed. Bridge only
+    // weak stop votes, leaving rotation in the last field window to the
+    // handling check below. Never carry evidence across departures.
+    const leg = this.guidanceLeg;
+    const departure = eligibleDepartureSensorMs(leg, t);
+    if (
+      departure != null &&
+      leg?.etaSeconds != null &&
+      scores[0].timeMs >= departure &&
+      scores.some((s) => !s.active)
+    ) {
+      const recent = t - featureWindowsSeconds[0][0] * 1000;
+      let vetoes = 0;
+      let recentVeto = false;
+      for (const score of scores) {
+        if (score.veto) {
+          vetoes++;
+          if (score.timeMs >= recent) recentVeto = true;
+        } else if (
+          !score.weakStop ||
+          (score.active && score.timeMs >= recent)
+        ) {
+          recentVeto = false;
+          break;
+        }
+      }
+      if (recentVeto && vetoes > scores.length / 2) {
+        if ((t - departure) / 1000 < leg.etaSeconds) return true;
+        if (vetoes === scores.length - 1 && last.weakStop) return true;
+      }
+    }
+
     // A turn or an isolated quiet reading can interrupt the veto. Before
     // ETA, require recent running evidence on this leg and no pair of
     // quiet readings in the continuous magnetic history.
     const candidate = this.handlingStop;
-    const leg = this.guidanceLeg;
     return (
       candidate != null &&
       t - candidate.runningFieldMs <= BRAKE_MEMORY_MS &&
       leg?.etaSeconds != null &&
-      eligibleDepartureSensorMs(leg, t) === candidate.departureMs &&
+      departure === candidate.departureMs &&
       (t - candidate.departureMs) / 1000 < leg.etaSeconds &&
       last.vibrating &&
       scores.at(-2)?.vibrating === true &&
