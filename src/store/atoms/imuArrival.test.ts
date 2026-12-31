@@ -17,6 +17,7 @@ import {
   clearImuDepartureAtom,
   observedStationAtom,
   observeStationVisitAtom,
+  rideKeyAtom,
   selectedBoundAtom,
   selectedDirectionAtom,
   showImuDepartureAtom,
@@ -114,6 +115,48 @@ it.each([
   expect(store.get(stationAtom)).toBe(ctx.origin);
   expect(store.get(arrivedAtom)).toBe(false);
 });
+
+it.each([
+  ['departure before correction', -1, 36, 60],
+  ['simultaneous departure', 0, 36, 60],
+  ['early stop', 1, 35.999, 60],
+  ['no elapsed time', 1, undefined, 60],
+  ['no timetable', 1, 36, null],
+] as const)(
+  'keeps the manual selection without a qualifying new run (%s)',
+  (_, delay, elapsed, etaSeconds) => {
+    const { store, ctx } = setup();
+    const line = { transportType: TransportType.Rail };
+    Object.assign(ctx.origin, { line });
+    Object.assign(ctx.target, { line });
+    const timestamp = Date.now() - 40000;
+    store.set(manualStationCorrectionAtom, {
+      station: ctx.origin,
+      stations: ctx.stations,
+      location: null,
+      guidance: { timestamp, bound: ctx.bound, direction: ctx.direction },
+    });
+    store.set(arrivedAtom, true);
+    expect(
+      store.set(showImuDepartureAtom, {
+        ...ctx,
+        etaDeparture: { observedAtMs: timestamp + delay, clockMs: 0 },
+        leg: {
+          fromId: 1,
+          toId: 2,
+          distanceM: 500,
+          etaSeconds,
+          missingPairs: [],
+        },
+      })
+    ).toBe(true);
+    const context = { ...ctx, rideKey: store.get(rideKeyAtom) };
+    expect(
+      store.set(applyImuArrivalWithReasonAtom, context, elapsed).holdReason
+    ).toBe('manual-correction');
+    expect(store.get(stationAtom)).toBe(ctx.origin);
+  }
+);
 
 it('captures the exact sample age, accuracy and effective speed at the hold boundary', () => {
   const { store, ctx } = setup();

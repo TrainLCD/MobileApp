@@ -8,7 +8,7 @@ import {
   ARRIVED_MIN_THRESHOLD,
   BAD_ACCURACY_THRESHOLD,
 } from '~/constants/threshold';
-import { nextScheduledVisit } from '~/lib/imuShadow';
+import { hasReachedImuArrivalTime, nextScheduledVisit } from '~/lib/imuShadow';
 import {
   observation,
   point,
@@ -549,6 +549,20 @@ export const applyImuArrivalWithReasonAtom = atom(
     );
     const fresh =
       !!fix && fixAgeMs != null && fixAgeMs <= LOCATION_TIME_INTERVAL;
+    // The fix saved at manual selection can remain unchanged for several
+    // underground stops. Only a new run on this visit can supersede it.
+    const departedAfterCorrection =
+      !fresh &&
+      correction?.guidance != null &&
+      matchingDeparture?.etaDeparture != null &&
+      matchingDeparture.rideKey === ctx.rideKey &&
+      matchingDeparture.etaDeparture.observedAtMs >
+        correction.guidance.timestamp &&
+      matchingDeparture.leg.etaSeconds != null &&
+      hasReachedImuArrivalTime(
+        matchingDeparture.leg.etaSeconds,
+        elapsedSeconds ?? null
+      );
     const engine = guidanceFor(get);
     const result = engine.send(
       {
@@ -565,7 +579,8 @@ export const applyImuArrivalWithReasonAtom = atom(
         corrected:
           !!correction &&
           correction.location === fix &&
-          correction.stations === ctx.stations,
+          correction.stations === ctx.stations &&
+          !departedAfterCorrection,
         coversBoth: fresh && coversBothStops(fix, ctx),
         held:
           fresh &&
