@@ -616,6 +616,34 @@ impl Field {
         if self.scores.iter().all(|s| s.veto == Some(true)) {
             return last.weak_stop;
         }
+        // As in shouldHoldPressureStop, bridge brief quiet spells with only
+        // weak stop votes. Leave recent rotation to the handling check.
+        if let Some(leg) = step.leg
+            && let Some(departure) = leg.eligible(t)
+            && let Some(eta) = leg.eta_seconds
+            && self.scores[0].time >= departure
+            && self.scores.iter().any(|s| !s.active)
+        {
+            let recent = t - 2000.;
+            let mut vetoes = 0;
+            let mut recent_veto = false;
+            for score in &self.scores {
+                if score.veto == Some(true) {
+                    vetoes += 1;
+                    recent_veto |= score.time >= recent;
+                } else if !score.weak_stop || (score.active && score.time >= recent) {
+                    recent_veto = false;
+                    break;
+                }
+            }
+            if recent_veto
+                && vetoes > self.scores.len() / 2
+                && ((t - departure) / 1000. < eta
+                    || (vetoes == self.scores.len() - 1 && last.weak_stop))
+            {
+                return true;
+            }
+        }
         // A turn or an isolated quiet reading can interrupt the veto.
         // Only bridge it before ETA on the leg that saw the strong field.
         let (Some(candidate), Some(leg)) = (handling, step.leg) else {
