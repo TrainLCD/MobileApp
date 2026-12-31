@@ -1298,6 +1298,30 @@ describe('Canary ETA for a single rail leg', () => {
     );
   });
 
+  it.each([true, false])(
+    'checks a withheld departure when the stationary fix follows the stop (at origin %s)',
+    (atOrigin) => {
+      const { store, send, fix } = start();
+      const original = Date.now();
+      fix(12, origin, 0);
+      send('running', 1000);
+      advance(30000);
+      send('stop', 31000);
+      advance(100);
+      send('stop', 31100);
+      fix(12, atOrigin ? origin : target, 0);
+      advance(4900);
+      const restarted = Date.now();
+      send('running', 36000);
+      expect(store.get(activeImuDepartureAtom)).toBeNull();
+      advance(3000);
+      fix(12, origin, 5);
+      expect(
+        store.get(activeImuDepartureAtom)?.etaDeparture?.observedAtMs
+      ).toBe(atOrigin ? restarted : original);
+    }
+  );
+
   it.each(['stop', 'gap', 'expired', 'coarse', 'correction'] as const)(
     'does not retry a withheld departure after %s',
     (reason) => {
@@ -1345,7 +1369,16 @@ describe('Canary ETA for a single rail leg', () => {
       const { store, send, fix } = start();
       const trial = new ImuStopTrial();
       const moving = jest.spyOn(trial, 'startFromMovingFix');
-      jest.spyOn(trial, 'lastMotionTimeMs', 'get').mockReturnValue(73000);
+      trial.step(
+        {
+          timeMs: 73000,
+          acceleration: { x: 0, y: 0, z: 0 },
+          accelerationIncludingGravity: { x: 0, y: 0, z: 9.81 },
+          rotationDegPerSecond: 0,
+        },
+        true
+      );
+      trial.syncStopped(73000);
       send('running', 1000);
       const departure = store.get(activeImuDepartureAtom)?.etaDeparture;
       expect(departure).toBeDefined();
@@ -1368,6 +1401,45 @@ describe('Canary ETA for a single rail leg', () => {
         send('stop', 114000);
         expect(store.get(stationAtom)).toBe(target);
       }
+    }
+  );
+
+  it.each([10000, 10001])(
+    'retries a rejected moving request within the original stop deadline (%s ms)',
+    (elapsed) => {
+      const { store, send, fix } = start();
+      const trial = new ImuStopTrial();
+      const moving = jest
+        .spyOn(trial, 'startFromMovingFix')
+        .mockReturnValueOnce(false)
+        .mockReturnValue(true);
+      const latest = jest
+        .spyOn(trial, 'lastMotionTimeMs', 'get')
+        .mockReturnValue(73000);
+      send('running', 1000);
+      const departure = store.get(activeImuDepartureAtom)?.etaDeparture;
+      advance(71000);
+      fix(12, origin, 18);
+      act(() =>
+        store.set(recordedRidePhaseAtom, {
+          phase: 'stop',
+          timeMs: 72000,
+          trial,
+        })
+      );
+      advance(1000);
+      fix(12, origin, 17);
+      expect(moving).toHaveBeenCalledWith(73000);
+      advance(elapsed - 1000);
+      latest.mockReturnValue(72000 + elapsed);
+      fix(12, origin, 16);
+      expect(moving).toHaveBeenCalledTimes(elapsed === 10000 ? 2 : 1);
+      if (elapsed === 10000) expect(moving).toHaveBeenLastCalledWith(82000);
+      advance(32000);
+      send('stop', 114000);
+      expect(store.get(stationAtom)).toBe(elapsed === 10000 ? target : origin);
+      if (elapsed > 10000)
+        expect(store.get(activeImuDepartureAtom)?.etaDeparture).toBe(departure);
     }
   );
 

@@ -3406,7 +3406,10 @@ export class ImuStopTrial {
       this.committedGuidance?.syncRunning(t);
       this.assisted?.syncRunning(t);
       this.resetTunnelBarometerState();
+    } else {
+      return false;
     }
+    return true;
   }
 
   markArrivalApplied(comparison?: { observedMs: number; acceptedMs: number }) {

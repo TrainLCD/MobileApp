@@ -30,7 +30,8 @@ export type ImuEvent =
   | { kind: 'restoreImu'; state: ImuState }
   | { kind: 'resetTrial' }
   | { kind: 'incompleteMotion'; timeMs: number | null }
-  | { kind: 'moving' | 'stopped'; timeMs: number }
+  | { kind: 'moving'; timeMs: number; reportAccepted?: true }
+  | { kind: 'stopped'; timeMs: number }
   | { kind: 'applied'; comparison?: { observedMs: number; acceptedMs: number } }
   | { kind: 'field'; timeMs: number; magnitude: number }
   | ((
@@ -279,8 +280,9 @@ export function compareTrial(
       return accepted;
     },
     startFromMovingFix(timeMs) {
-      trial.startFromMovingFix(timeMs);
-      compare({ kind: 'moving', timeMs }, null);
+      const accepted = trial.startFromMovingFix(timeMs);
+      compare({ kind: 'moving', timeMs, reportAccepted: true }, accepted);
+      return accepted;
     },
     syncStopped(timeMs) {
       trial.syncStopped(timeMs);

@@ -494,9 +494,9 @@ test('only a current moving fix can release a stopped detector with history', ()
   const trial = run.trial();
   for (let i = 0; i < 250; i++) trial.step(sample(i * 100), true);
   trial.syncStopped(24900);
-  trial.startFromMovingFix(24800);
+  expect(trial.startFromMovingFix(24800)).toBe(false);
   expect(trial.step(sample(25000), true)?.guardedRestart).toBe('stop');
-  trial.startFromMovingFix(25000);
+  expect(trial.startFromMovingFix(25000)).toBe(true);
   for (let i = 251; i < 255; i++) trial.step(sample(i * 100), true);
   expect(trial.step(sample(25500), true)?.guardedRestart).toBe('running');
   run.verify();

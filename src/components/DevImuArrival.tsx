@@ -253,6 +253,7 @@ export const DevImuArrival = () => {
     pendingMovingAnchor: ExtractAtomValue<typeof etaAnchorAtom>;
     awaitingMovingSpeed: boolean;
     withheldAt?: number;
+    awaitingOriginFixSince?: number;
     movingStopAt?: number;
     phase: StopTrialPhase;
     firstDeparture: ReturnType<typeof observeDeparture> | null;
@@ -514,6 +515,7 @@ export const DevImuArrival = () => {
           pendingMovingAnchor: null,
           awaitingMovingSpeed: false,
           withheldAt: undefined,
+          awaitingOriginFixSince: undefined,
           movingStopAt: undefined,
           phase: (carryTrial ? 'stop' : 'waiting') as StopTrialPhase,
           recovery: new ImuStopRecovery(),
@@ -532,7 +534,12 @@ export const DevImuArrival = () => {
     session.current = ride;
     if (originObservedAt != null) ride.midLegStartMs = null;
     const showDeparture = () => {
-      if (store.get(rideKeyAtom) !== rideKey) return;
+      // A schedule refresh during the dwell must not reopen the previous run.
+      if (
+        store.get(rideKeyAtom) !== rideKey ||
+        ride.awaitingOriginFixSince != null
+      )
+        return;
       // A newer stationary fix can withhold a verified mid-leg departure.
       if (
         ride.awaitingMovingSpeed &&
@@ -558,6 +565,7 @@ export const DevImuArrival = () => {
         displayedLeg.current = leg;
         ride.awaitingMovingSpeed = false;
         ride.withheldAt = undefined;
+        ride.awaitingOriginFixSince = undefined;
       } else if (
         ride.firstDeparture &&
         !store.get(activeImuDepartureAtom) &&
@@ -625,6 +633,7 @@ export const DevImuArrival = () => {
           ride.recovery = new ImuStopRecovery();
           ride.movingStopAt = undefined;
           ride.withheldAt = undefined;
+          ride.awaitingOriginFixSince = undefined;
           ride.midLegStartMs = null;
         }
       },
@@ -824,6 +833,7 @@ export const DevImuArrival = () => {
         ...ride,
         phase: 'stop',
         movingStopAt: undefined,
+        awaitingOriginFixSince: undefined,
         station: store.get(stationAtom) ?? target,
         target: null,
         midLegStartMs: null,
@@ -861,13 +871,43 @@ export const DevImuArrival = () => {
       if (applyArrival(timeMs, { comparison }))
         acceptStop(timeMs, comparison.sensorMs);
     };
+    const checkOriginStop = () => {
+      if (ride.awaitingOriginFixSince == null || !matchesVisit()) return;
+      const fix = store.get(locationAtom);
+      const speed = freshRailSpeed(fix, Date.now());
+      if (
+        fix &&
+        fix.timestamp > ride.awaitingOriginFixSince &&
+        speed != null &&
+        speed <= MAX_STOP_SPEED_MPS &&
+        isPreciseRailFix(fix.coords.accuracy) &&
+        store.get(arrivedAtom) &&
+        !store.get(activeImuDepartureAtom) &&
+        origin.latitude != null &&
+        origin.longitude != null &&
+        getDistance(fix.coords, {
+          latitude: origin.latitude,
+          longitude: origin.longitude,
+        }) < ARRIVED_MIN_THRESHOLD
+      ) {
+        ride.firstDeparture = null;
+        ride.awaitingOriginFixSince = undefined;
+        ride.pendingStopArrival = false;
+        ride.awaitingStopConfirmation = false;
+        ride.heldAtTarget = false;
+        ride.stopElapsedSeconds = undefined;
+      }
+    };
     const applyPhase = (
       phase: StopTrialPhase | null,
       timeMs: number,
       confirmedAt?: NativeUpdate['confirmedAt']
     ) => {
       if (session.current !== ride) return;
-      if (phase !== 'stop') ride.movingStopAt = undefined;
+      if (phase !== 'stop') {
+        ride.movingStopAt = undefined;
+        ride.awaitingOriginFixSince = undefined;
+      }
       // A settings change is not a train restart. Discard a held assisted
       // arrival before normal motion can retry it after the fix expires.
       if (observation?.resumedUnassisted) {
@@ -901,28 +941,11 @@ export const DevImuArrival = () => {
       }
       // Retry an eligible stop while waiting for a fresh GPS fix to expire.
       if (phase !== 'running') {
-        // Motion on the platform can look like a short run. If we never
-        // published it and a newer fix still places us at rest at the origin,
-        // the next acceleration needs its own clock.
-        if (phase === 'stop' && ride.withheldAt != null) {
-          const fix = store.get(locationAtom);
-          const speed = freshRailSpeed(fix, Date.now());
-          if (
-            fix &&
-            fix.timestamp > ride.withheldAt &&
-            speed != null &&
-            speed <= MAX_STOP_SPEED_MPS &&
-            isPreciseRailFix(fix.coords.accuracy) &&
-            store.get(arrivedAtom) &&
-            !store.get(activeImuDepartureAtom) &&
-            origin.latitude != null &&
-            origin.longitude != null &&
-            getDistance(fix.coords, {
-              latitude: origin.latitude,
-              longitude: origin.longitude,
-            }) < ARRIVED_MIN_THRESHOLD
-          )
-            ride.firstDeparture = null;
+        if (phase === 'stop') {
+          // End the retry window, but keep checking for a stationary fix
+          // at the origin even if it arrives after repeated stop reports.
+          ride.awaitingOriginFixSince ??= ride.withheldAt;
+          checkOriginStop();
         }
         ride.withheldAt = undefined;
         ride.awaitingMovingSpeed = false;
@@ -1140,6 +1163,7 @@ export const DevImuArrival = () => {
         ? store.get(recordedRidePhaseAtom)?.trial
         : ride.trial;
       const motionMs = trial?.lastMotionTimeMs;
+      if (ride.phase === 'stop') checkOriginStop();
       const fix = store.get(locationAtom);
       const now = Date.now();
       if (
@@ -1171,13 +1195,19 @@ export const DevImuArrival = () => {
           now - stoppedAt <= LOCATION_TIME_INTERVAL &&
           isFastRailFix(fix.coords?.accuracy, freshRailSpeed(fix, now))
         ) {
-          trial.startFromMovingFix(motionMs);
-          ride.phase = 'running';
-          ride.pendingStopArrival = false;
-          ride.heldAtTarget = false;
-          ride.awaitingStopConfirmation = false;
-          ride.comparisonStop = undefined;
-          ride.recovery = new ImuStopRecovery();
+          // The native stream can advance between reading its clock and
+          // sending the request. Only a rejected request may retry.
+          if (!trial.startFromMovingFix(motionMs)) {
+            ride.movingStopAt = stoppedAt;
+          } else {
+            ride.phase = 'running';
+            ride.awaitingOriginFixSince = undefined;
+            ride.pendingStopArrival = false;
+            ride.heldAtTarget = false;
+            ride.awaitingStopConfirmation = false;
+            ride.comparisonStop = undefined;
+            ride.recovery = new ImuStopRecovery();
+          }
         }
       }
       observeStationFix();
@@ -1383,6 +1413,7 @@ export const DevImuArrival = () => {
           ride.recovery = new ImuStopRecovery();
           ride.movingStopAt = undefined;
           ride.withheldAt = undefined;
+          ride.awaitingOriginFixSince = undefined;
           ride.midLegStartMs = null;
           if (ride.distanceEstimator)
             observeDistance(
