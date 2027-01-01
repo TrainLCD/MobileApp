@@ -1,6 +1,6 @@
 import { BlurView } from 'expo-blur';
 import { useAtomValue } from 'jotai';
-import { useMemo } from 'react';
+import { type ReactNode, useMemo } from 'react';
 import {
   type LayoutChangeEvent,
   Platform,
@@ -34,17 +34,21 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   nowHeaderContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
     paddingHorizontal: 24,
     paddingBottom: 10,
   },
+  titleContainer: { flex: 1 },
   nowHeaderInline: {
     flexDirection: 'row',
     alignItems: 'flex-end',
     gap: 6,
     position: 'absolute',
-    left: 24,
-    right: 24,
-    bottom: 10,
+    left: 0,
+    right: 0,
+    bottom: 0,
   },
   nowStation: {
     fontSize: 32,
@@ -57,11 +61,12 @@ const styles = StyleSheet.create({
 
 type Props = {
   title: string;
+  action?: ReactNode;
   onLayout?: (event: LayoutChangeEvent) => void;
   scrollY: RNAnimated.Value;
 };
 
-export const SettingsHeader = ({ title, onLayout, scrollY }: Props) => {
+export const SettingsHeader = ({ title, action, onLayout, scrollY }: Props) => {
   const isLEDTheme = useAtomValue(isLEDThemeAtom);
   const colors = useAppColors();
   const insets = useSafeAreaInsets();
@@ -113,13 +118,27 @@ export const SettingsHeader = ({ title, onLayout, scrollY }: Props) => {
           />
         ) : null}
         <View style={[styles.nowHeaderContent, nowHeaderAdditionalStyle]}>
-          {/* Stacked layout (fades out) */}
-          <RNAnimated.View style={{ opacity: stackedOpacity }}>
+          <View style={styles.titleContainer}>
+            {/* Stacked layout (fades out) */}
+            <RNAnimated.View style={{ opacity: stackedOpacity }}>
+              <RNAnimated.View
+                style={[
+                  styles.nowStationScaleWrap,
+                  { transform: [{ scale: stationScale }] },
+                ]}
+              >
+                <Typography
+                  style={styles.nowStation}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                >
+                  {title}
+                </Typography>
+              </RNAnimated.View>
+            </RNAnimated.View>
+            {/* Inline layout (fades in) */}
             <RNAnimated.View
-              style={[
-                styles.nowStationScaleWrap,
-                { transform: [{ scale: stationScale }] },
-              ]}
+              style={[styles.nowHeaderInline, { opacity: inlineOpacity }]}
             >
               <Typography
                 style={styles.nowStation}
@@ -129,19 +148,8 @@ export const SettingsHeader = ({ title, onLayout, scrollY }: Props) => {
                 {title}
               </Typography>
             </RNAnimated.View>
-          </RNAnimated.View>
-          {/* Inline layout (fades in) */}
-          <RNAnimated.View
-            style={[styles.nowHeaderInline, { opacity: inlineOpacity }]}
-          >
-            <Typography
-              style={styles.nowStation}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-            >
-              {title}
-            </Typography>
-          </RNAnimated.View>
+          </View>
+          {action}
         </View>
       </View>
     </View>

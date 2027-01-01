@@ -24,10 +24,10 @@ import { useRideStats } from '~/hooks/useRideStats';
 import { useAppColors } from '~/providers/AppColorsProvider';
 import { isLEDThemeAtom } from '~/store/atoms/theme';
 import { translate } from '~/translation';
-import type { RidePeriod } from '~/utils/rideStats';
+import type { RidePeriodSelection } from '~/utils/rideStats';
 import { formatDistanceKm, formatRange } from '~/utils/rideStatsFormat';
 
-type RideRouteMapParams = { RideRouteMap: { period?: RidePeriod } };
+type RideRouteMapParams = { RideRouteMap: RidePeriodSelection };
 
 const LEGEND_SWATCH_HEIGHT = 6;
 
@@ -100,13 +100,16 @@ const styles = StyleSheet.create({
 
 /**
  * 振り返りの移動経路を全画面で表示する。振り返り画面の地図カードから開き、
- * カードと同じ期間(今週・今月・今年)の乗車を、ピンチとドラッグで動かせる地図に描く。
+ * カードと同じ期間の乗車を、ピンチとドラッグで動かせる地図に描く。
  */
 const RideRouteMapScreen: React.FC = () => {
   const navigation = useNavigation();
   const route = useRoute<RouteProp<RideRouteMapParams, 'RideRouteMap'>>();
   const period = route.params?.period ?? 'month';
-  const state = useRideStats(period, true);
+  const state = useRideStats(
+    { period, pastStart: route.params?.pastStart },
+    true
+  );
   const colors = useAppColors();
   const isLEDTheme = useAtomValue(isLEDThemeAtom);
   const insets = useSafeAreaInsets();
@@ -126,7 +129,7 @@ const RideRouteMapScreen: React.FC = () => {
     setSheetHeight(e.nativeEvent.layout.height);
   }, []);
 
-  const ready = state.status === 'ready' && state.period === period;
+  const ready = state.status === 'ready';
   const hasRoutes = ready && state.routes.lines.length > 0;
   // 凡例は地図に描いた路線だけにする(駅の座標を保存する前の乗車の路線は描いていない)
   const legendLines = hasRoutes
@@ -153,8 +156,7 @@ const RideRouteMapScreen: React.FC = () => {
         />
       ) : null}
 
-      {state.status === 'loading' ||
-      (state.status === 'ready' && state.period !== period) ? (
+      {state.status === 'loading' ? (
         <View style={styles.center}>
           <ActivityIndicator
             color={colors.secondaryText}
@@ -202,7 +204,8 @@ const RideRouteMapScreen: React.FC = () => {
             ]}
           >
             <Typography
-              numberOfLines={1}
+              numberOfLines={2}
+              adjustsFontSizeToFit
               accessibilityRole="header"
               style={styles.titleText}
             >

@@ -8,24 +8,27 @@ import {
 } from '~/utils/ridePrefectures';
 import { buildRideRoutes, type RideRoutes } from '~/utils/rideRoutes';
 import {
-  getRidePeriodRange,
   type RidePeriod,
   type RidePeriodRange,
+  type RidePeriodSelection,
   type RideStats,
+  selectedRideRange,
   summarizeRides,
 } from '~/utils/rideStats';
 
-type RideStatsState<Details extends boolean = true> =
+type RideStatsState<Details extends boolean = true> = {
+  period: RidePeriod;
+  range: RidePeriodRange;
+} & (
   | { status: 'loading' }
-  | { status: 'error' }
+  | { status: 'error'; retry: () => void }
   | ({
       status: 'ready';
-      period: RidePeriod;
-      range: RidePeriodRange;
       stats: RideStats;
     } & (Details extends true
       ? { routes: RideRoutes; prefectures: RidePrefectures }
-      : Record<never, never>));
+      : Record<never, never>))
+);
 
 // setTimeout に渡せる最大の待ち時間(約24.8日)。年の終わりまではこれより長いので、
 // 超える場合はここで一度起きて、終わりまでの残りを測り直す
@@ -34,15 +37,15 @@ const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 /**
  * 振り返り画面とホームのカードの集計を読み込む。
  *
- * 次のときに、その時点の期間(今週・今月・今年)で範囲を計算し直して読み直す。
+ * 次のときに選択した期間を読み直す。開始日の指定がなければ現在の期間に追従する。
  * - 画面が表示されたとき・期間を切り替えたとき
- * - 表示中に期間の終わり(週・月・年の変わり目)を迎えたとき
+ * - 現在の期間を表示中に期間の終わり(週・月・年の変わり目)を迎えたとき
  * - アプリが前面に戻ったとき(裏にいるあいだに期間が変わっていることがある)
  * 乗車中は Main 画面が前面にあり、この画面は表示されないので、表示中に記録が
  * 増えることは考えない。
  */
 export function useRideStats(
-  period: RidePeriod,
+  selection: RidePeriod | RidePeriodSelection,
   enabled: boolean
 ): RideStatsState;
 export function useRideStats(
@@ -51,13 +54,13 @@ export function useRideStats(
   details: false
 ): RideStatsState<false>;
 export function useRideStats(
-  period: RidePeriod,
+  selection: RidePeriod | RidePeriodSelection,
   enabled: boolean,
   details = true
 ): RideStatsState<false> {
-  const [state, setState] = useState<RideStatsState<false>>({
-    status: 'loading',
-  });
+  const { period, pastStart } =
+    typeof selection === 'string' ? { period: selection } : selection;
+  const [state, setState] = useState<RideStatsState<false> | null>(null);
 
   useFocusEffect(
     useCallback(() => {
@@ -88,10 +91,21 @@ export function useRideStats(
       };
 
       const load = () => {
+        if (cancelled) return;
         latestLoad += 1;
         const loadId = latestLoad;
-        const range = getRidePeriodRange(period, new Date());
-        scheduleBoundary(range);
+        const range = selectedRideRange({ period, pastStart }, new Date());
+        // 過去の終了境界でタイマーを予約すると、待ち時間が常に0になる。
+        if (!pastStart) {
+          scheduleBoundary(range);
+        }
+        setState((previous) =>
+          previous?.status === 'ready' &&
+          previous.period === period &&
+          previous.range.start.getTime() === range.start.getTime()
+            ? previous
+            : null
+        );
         getRideSessionsStartedBetween(
           range.start.getTime(),
           range.end.getTime()
@@ -116,7 +130,7 @@ export function useRideStats(
           .catch((error) => {
             console.error('Failed to load ride stats', error);
             if (!cancelled && loadId === latestLoad) {
-              setState({ status: 'error' });
+              setState({ status: 'error', period, range, retry: load });
             }
           });
       };
@@ -135,8 +149,16 @@ export function useRideStats(
           clearTimeout(boundaryTimer);
         }
       };
-    }, [details, enabled, period])
+    }, [details, enabled, period, pastStart])
   );
 
-  return state;
+  // 同じ単位のまま前後へ移動した直後にも、前の集計やエラーを表示しない。
+  const range = selectedRideRange({ period, pastStart }, new Date());
+  if (
+    state?.period === period &&
+    state.range.start.getTime() === range.start.getTime()
+  ) {
+    return state;
+  }
+  return { status: 'loading', period, range };
 }

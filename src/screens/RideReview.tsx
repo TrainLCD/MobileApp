@@ -36,7 +36,14 @@ import { translate } from '~/translation';
 import { showDialog } from '~/utils/dialogPresentation';
 import type { RidePrefectures } from '~/utils/ridePrefectures';
 import type { RideRoutes } from '~/utils/rideRoutes';
-import type { RidePeriod, RideStats, RideStatsBucket } from '~/utils/rideStats';
+import {
+  moveRidePeriod,
+  type RidePeriod,
+  type RidePeriodRange,
+  type RidePeriodSelection,
+  type RideStats,
+  type RideStatsBucket,
+} from '~/utils/rideStats';
 import {
   formatDistanceKm,
   formatDuration,
@@ -79,6 +86,12 @@ const PERIOD_LABEL_KEYS: Record<RidePeriod, string> = {
   year: 'rideReviewPeriodYear',
 };
 
+const RETURN_KEYS: Record<RidePeriod, string> = {
+  week: 'rideReviewReturnWeek',
+  month: 'rideReviewReturnMonth',
+  year: 'rideReviewReturnYear',
+};
+
 const CHART_TITLE_KEYS: Record<RidePeriod, string> = {
   week: 'rideReviewChartWeek',
   month: 'rideReviewChartMonth',
@@ -105,7 +118,26 @@ const styles = StyleSheet.create({
     borderRadius: 16,
   },
   segmentText: { fontSize: 14, fontWeight: 'bold' },
-  rangeText: { fontSize: 16, fontWeight: 'bold' },
+  periodControls: { gap: 12 },
+  pager: { flexDirection: 'row', alignItems: 'center' },
+  pagerButton: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pagerIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  disabled: { opacity: 0.3 },
+  rangeText: { flex: 1, textAlign: 'center', fontSize: 17, fontWeight: 'bold' },
+  textButton: { minHeight: 44, justifyContent: 'center', alignItems: 'center' },
+  actionText: { fontSize: 15, fontWeight: 'bold' },
+  loadError: { alignItems: 'center', gap: 6, marginTop: 24 },
   card: { padding: 16, gap: 8 },
   label: { fontSize: 12, fontWeight: 'bold' },
   distanceRow: { flexDirection: 'row', alignItems: 'baseline', gap: 4 },
@@ -299,6 +331,74 @@ const PeriodSegment = ({
   );
 };
 
+const PeriodPager = ({
+  selection,
+  range,
+  onSelect,
+}: {
+  selection: RidePeriodSelection;
+  range: RidePeriodRange;
+  onSelect: React.Dispatch<React.SetStateAction<RidePeriodSelection>>;
+}) => {
+  const colors = useAppColors();
+  const { period, pastStart } = selection;
+  const arrow = (direction: -1 | 1) => {
+    const previous = direction === -1;
+    const disabled = !previous && !pastStart;
+    return (
+      <Pressable
+        style={styles.pagerButton}
+        accessibilityRole="button"
+        accessibilityLabel={translate(
+          previous ? 'rideReviewPrevious' : 'rideReviewNext'
+        )}
+        accessibilityState={{ disabled }}
+        disabled={disabled}
+        onPress={() => {
+          const now = new Date();
+          onSelect((current) => moveRidePeriod(current, direction, now));
+        }}
+      >
+        <View
+          style={[
+            styles.pagerIcon,
+            { backgroundColor: colors.badgeBackground },
+            disabled && styles.disabled,
+          ]}
+        >
+          <Ionicons
+            name={previous ? 'chevron-back' : 'chevron-forward'}
+            color={colors.text}
+            size={22}
+          />
+        </View>
+      </Pressable>
+    );
+  };
+  return (
+    <View style={styles.periodControls}>
+      <PeriodSegment
+        value={period}
+        onChange={(unit) => {
+          if (unit !== period) onSelect({ period: unit });
+        }}
+      />
+      <View style={styles.pager}>
+        {arrow(-1)}
+        <Typography
+          style={styles.rangeText}
+          accessibilityLiveRegion="polite"
+          numberOfLines={1}
+          adjustsFontSizeToFit
+        >
+          {formatRange(period, range)}
+        </Typography>
+        {arrow(1)}
+      </View>
+    </View>
+  );
+};
+
 const SummaryCard = ({ stats }: { stats: RideStats }) => {
   const colors = useAppColors();
   return (
@@ -390,11 +490,11 @@ const DistanceChart = ({
 };
 
 const RouteMapCard = ({
-  period,
+  selection,
   stats,
   routes,
 }: {
-  period: RidePeriod;
+  selection: RidePeriodSelection;
   stats: RideStats;
   routes: RideRoutes;
 }) => {
@@ -406,9 +506,9 @@ const RouteMapCard = ({
 
   const handleExpand = useCallback(() => {
     navigation.dispatch(
-      CommonActions.navigate({ name: 'RideRouteMap', params: { period } })
+      CommonActions.navigate({ name: 'RideRouteMap', params: selection })
     );
-  }, [navigation, period]);
+  }, [navigation, selection]);
 
   // 地図は読み上げられないので、描いた路線の名前をまとめて伝える
   const accessibilityLabel = translate('rideReviewRouteMapLabel', {
@@ -754,34 +854,38 @@ const Intro = () => {
   );
 };
 
-const Empty = () => {
+const Empty = ({ past }: { past: boolean }) => {
   const colors = useAppColors();
   return (
     <Card>
       <Typography style={styles.cardTitle}>
-        {translate('rideReviewEmptyTitle')}
+        {translate(past ? 'rideReviewPastEmptyTitle' : 'rideReviewEmptyTitle')}
       </Typography>
       <Typography style={[styles.bodyText, { color: colors.secondaryText }]}>
-        {translate('rideReviewEmptyBody')}
+        {translate(past ? 'rideReviewPastEmptyBody' : 'rideReviewEmptyBody')}
       </Typography>
     </Card>
   );
 };
 
 const Report = ({
+  selection,
+  onSelect,
   walkthroughRefs,
   onWalkthroughReadyChange,
 }: {
+  selection: RidePeriodSelection;
+  onSelect: React.Dispatch<React.SetStateAction<RidePeriodSelection>>;
   walkthroughRefs: WalkthroughTargetRefs;
   // 案内するカードがすべて表示されたか。ウォークスルーを始めてよいかに使う
   onWalkthroughReadyChange: (ready: boolean) => void;
 }) => {
   const colors = useAppColors();
-  const [period, setPeriod] = useState<RidePeriod>('month');
-  const state = useRideStats(period, true);
+  const { period, pastStart } = selection;
+  const state = useRideStats(selection, true);
+  const periodKey = `${period}:${state.range.start.getTime()}`;
   const walkthroughReady =
     state.status === 'ready' &&
-    state.period === period &&
     state.stats.rideCount > 0 &&
     state.stats.lines.length > 0;
 
@@ -792,17 +896,31 @@ const Report = ({
   return (
     <>
       <View ref={walkthroughRefs.rideReviewPeriod} collapsable={false}>
-        <PeriodSegment value={period} onChange={setPeriod} />
+        <PeriodPager
+          selection={selection}
+          range={state.range}
+          onSelect={onSelect}
+        />
       </View>
       {state.status === 'error' ? (
-        <Typography style={[styles.bodyText, { color: colors.secondaryText }]}>
-          {translate('rideReviewLoadFailed')}
-        </Typography>
+        <View style={styles.loadError}>
+          <Typography
+            style={[styles.bodyText, { color: colors.secondaryText }]}
+          >
+            {translate('rideReviewLoadFailed')}
+          </Typography>
+          <Pressable
+            accessibilityRole="button"
+            onPress={state.retry}
+            style={styles.textButton}
+          >
+            <Typography style={[styles.actionText, { color: colors.accent }]}>
+              {translate('rideReviewReload')}
+            </Typography>
+          </Pressable>
+        </View>
       ) : null}
-      {/* 初回の読み込み中と、期間を切り替えた直後(前の期間の結果しか無い間)は
-          読み込み中の表示を出す */}
-      {state.status === 'loading' ||
-      (state.status === 'ready' && state.period !== period) ? (
+      {state.status === 'loading' ? (
         <ActivityIndicator
           style={styles.loading}
           color={colors.secondaryText}
@@ -810,18 +928,13 @@ const Report = ({
           testID="ride-review-loading"
         />
       ) : null}
-      {state.status === 'ready' && state.period === period ? (
+      {state.status === 'ready' ? (
         <>
-          <Typography
-            style={[styles.rangeText, { color: colors.secondaryText }]}
-          >
-            {formatRange(period, state.range)}
-          </Typography>
           <View ref={walkthroughRefs.rideReviewSummary} collapsable={false}>
             <SummaryCard stats={state.stats} />
           </View>
           {state.stats.rideCount === 0 ? (
-            <Empty />
+            <Empty past={!!pastStart} />
           ) : (
             <>
               <DistanceChart period={period} buckets={state.stats.buckets} />
@@ -830,7 +943,7 @@ const Report = ({
                 collapsable={false}
               >
                 <RouteMapCard
-                  period={period}
+                  selection={selection}
                   stats={state.stats}
                   routes={state.routes}
                 />
@@ -840,9 +953,9 @@ const Report = ({
                 collapsable={false}
                 style={styles.walkthroughGroup}
               >
-                <TopLines key={period} stats={state.stats} />
+                <TopLines key={periodKey} stats={state.stats} />
               </View>
-              <Prefectures key={period} prefectures={state.prefectures} />
+              <Prefectures key={periodKey} prefectures={state.prefectures} />
               <Typography
                 style={[styles.note, { color: colors.secondaryText }]}
               >
@@ -857,6 +970,9 @@ const Report = ({
 };
 
 const RideReviewScreen: React.FC = () => {
+  const [selection, setSelection] = useState<RidePeriodSelection>({
+    period: 'month',
+  });
   const [headerHeight, setHeaderHeight] = useState(0);
   const scrollY = useRef(new RNAnimated.Value(0)).current;
   const isLEDTheme = useAtomValue(isLEDThemeAtom);
@@ -999,6 +1115,8 @@ const RideReviewScreen: React.FC = () => {
         >
           {rideLogEnabled ? (
             <Report
+              selection={selection}
+              onSelect={setSelection}
               walkthroughRefs={walkthroughRefs}
               onWalkthroughReadyChange={setWalkthroughReady}
             />
@@ -1009,6 +1127,22 @@ const RideReviewScreen: React.FC = () => {
       </SafeAreaView>
       <SettingsHeader
         title={translate('rideReview')}
+        action={
+          rideLogEnabled && selection.pastStart ? (
+            <Pressable
+              hitSlop={12}
+              accessibilityRole="button"
+              onPress={() => {
+                setSelection({ period: selection.period });
+                scrollRef.current?.scrollTo({ y: 0, animated: true });
+              }}
+            >
+              <Typography style={[styles.actionText, { color: colors.accent }]}>
+                {translate(RETURN_KEYS[selection.period])}
+              </Typography>
+            </Pressable>
+          ) : null
+        }
         onLayout={(e) => setHeaderHeight(e.nativeEvent.layout.height)}
         scrollY={scrollY}
       />
