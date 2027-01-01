@@ -85,15 +85,15 @@ const expectNumberingStyle = (
   const symbol = {
     fontSize: 6.5,
     lineHeight: 10,
-    marginTop: os === 'ios' ? 0 : -2,
+    marginTop: os === 'ios' ? 0 : -0.5,
   };
   expect(view.getByText('M', options)).toHaveStyle({
     ...symbol,
-    marginBottom: os === 'ios' ? -1.5 : -3.5,
+    marginBottom: os === 'ios' ? -1.5 : -2,
   });
   expect(view.getByText('JY', options)).toHaveStyle({
     ...symbol,
-    marginBottom: os === 'ios' ? -1 : -3,
+    marginBottom: os === 'ios' ? -1 : -1.5,
   });
   expect(view.getByText('25', options)).toHaveStyle({
     fontSize: 8.5,
@@ -387,6 +387,10 @@ it('Android のカードでは画像化に失敗した駅だけをタップ不�
   );
   await layoutLabels(view);
   expect(view.getByText('池袋')).toBeVisible();
+  expect(view.getByText('M')).toHaveStyle({
+    marginTop: -0.5,
+    marginBottom: -2,
+  });
   expect(view.queryByText('御徒町')).toBeNull();
   expect(view.getByTestId('ride-station-overlay')).toHaveStyle({
     left: 150,
