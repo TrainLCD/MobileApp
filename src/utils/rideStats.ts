@@ -1,3 +1,4 @@
+import dayjs from 'dayjs';
 import type { RideSessionWithStops, RideStopRecord } from '~/lib/rideLog';
 
 /**
@@ -6,6 +7,10 @@ import type { RideSessionWithStops, RideStopRecord } from '~/lib/rideLog';
  */
 
 export type RidePeriod = 'week' | 'month' | 'year';
+
+// 過去の期間だけ開始日を端末の暦日 (YYYY-MM-DD) で持つ。月替わりでも
+// 相対的な「先月」にずれず、全画面地図にも同じ日付を渡せる。
+export type RidePeriodSelection = { period: RidePeriod; pastStart?: string };
 
 // [start, end) の半開区間
 export type RidePeriodRange = { start: Date; end: Date };
@@ -47,6 +52,31 @@ export const getRidePeriodRange = (
         end: new Date(now.getFullYear() + 1, 0, 1),
       };
   }
+};
+
+export const selectedRideRange = (
+  { period, pastStart }: RidePeriodSelection,
+  now: Date
+): RidePeriodRange =>
+  getRidePeriodRange(period, pastStart ? dayjs(pastStart).toDate() : now);
+
+export const moveRidePeriod = (
+  selection: RidePeriodSelection,
+  direction: -1 | 1,
+  now: Date
+): RidePeriodSelection => {
+  const { period } = selection;
+  const { start, end } = selectedRideRange(selection, now);
+  // 前の期間は開始日の前日、次の期間は終了境界を含む。月末や夏時間でも
+  // 固定のミリ秒数で加減せず、集計と同じ規則で先頭の日付を求める。
+  const target = getRidePeriodRange(
+    period,
+    direction === -1 ? addDays(start, -1) : end
+  );
+  if (target.start >= getRidePeriodRange(period, now).start) {
+    return { period };
+  }
+  return { period, pastStart: dayjs(target.start).format('YYYY-MM-DD') };
 };
 
 // 駅を検出した時刻。出発駅は到着を観測していないので発車時刻、それも無ければ乗車の開始時刻

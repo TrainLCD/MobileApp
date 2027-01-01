@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   waitFor,
@@ -18,6 +19,7 @@ import { storage } from '~/lib/storage';
 import { rideLogEnabledAtom } from '~/store/atoms/rideLog';
 import { getRidePeriodRange } from '~/utils/rideStats';
 import RideReviewScreen from './RideReview';
+import RideRouteMapScreen from './RideRouteMap';
 
 const mockDispatch = jest.fn();
 
@@ -29,6 +31,7 @@ jest.mock('@react-navigation/native', () => {
       useEffect(effect, [effect]);
     },
     useNavigation: () => ({ dispatch: mockDispatch }),
+    useRoute: () => mockDispatch.mock.lastCall?.[0].payload,
     CommonActions: {
       navigate: (payload: unknown) => ({ type: 'NAVIGATE', payload }),
     },
@@ -52,8 +55,9 @@ jest.mock('~/components/FooterTabBar', () => {
   const FooterTabBar = () => null;
   return { __esModule: true, default: FooterTabBar, useFooterHeight: () => 0 };
 });
-jest.mock('~/components/SettingsHeader', () => ({
-  SettingsHeader: () => null,
+jest.mock('react-native-safe-area-context', () => ({
+  SafeAreaView: require('react-native').View,
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 jest.mock('~/components/Button', () => {
   const { Pressable, Text } = require('react-native');
@@ -90,8 +94,8 @@ const renderScreen = (enabled: boolean) => {
 };
 
 // 今月の中で、2駅進んだ乗車(合計 2,500m・12分)
-const sampleRide = (): RideSessionWithStops => {
-  const { start } = getRidePeriodRange('month', new Date());
+const sampleRide = (date = new Date()): RideSessionWithStops => {
+  const { start } = getRidePeriodRange('month', date);
   const startedAt = start.getTime() + 8 * 60 * 60 * 1000;
   const base = {
     stationGroupId: null,
@@ -478,6 +482,137 @@ describe('RideReviewScreen', () => {
         week.end.getTime()
       )
     );
+  });
+
+  describe('期間のページング', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+      jest.setSystemTime(new Date('2027-01-14T12:00:00Z'));
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+      jest.restoreAllMocks();
+    });
+
+    it('記録のない月でも移動でき、現在に戻ると未来へは進めない', async () => {
+      const view = renderScreen(true);
+      await view.findByText('rideReviewEmptyTitle');
+      const next = () => view.getByLabelText('rideReviewNext');
+      expect(next()).toBeDisabled();
+      fireEvent.press(next());
+      expect(mockGetRides).toHaveBeenCalledTimes(1);
+      fireEvent.press(view.getByLabelText('rideReviewPrevious'));
+      await view.findByText('rideReviewPastEmptyTitle');
+      expect(mockGetRides).toHaveBeenLastCalledWith(
+        Date.UTC(2026, 11, 1),
+        Date.UTC(2027, 0, 1)
+      );
+      expect(next()).toBeEnabled();
+      fireEvent.press(next());
+      await view.findByText('rideReviewEmptyTitle');
+      expect(next()).toBeDisabled();
+      expect(view.queryByText('rideReviewReturnMonth')).toBeNull();
+      fireEvent.press(view.getByLabelText('rideReviewPrevious'));
+      fireEvent.press(view.getByLabelText('rideReviewPrevious'));
+      expect(mockGetRides).toHaveBeenLastCalledWith(
+        Date.UTC(2026, 10, 1),
+        Date.UTC(2026, 11, 1)
+      );
+      fireEvent.press(view.getByText('rideReviewReturnMonth'));
+      await view.findByText('rideReviewEmptyTitle');
+      expect(mockGetRides).toHaveBeenLastCalledWith(
+        Date.UTC(2027, 0, 1),
+        Date.UTC(2027, 1, 1)
+      );
+    });
+
+    it('年越しの週を表示し、単位を年に変えると今年に戻る', async () => {
+      const view = renderScreen(true);
+      await view.findByText('rideReviewEmptyTitle');
+      fireEvent.press(view.getByText('rideReviewPeriodWeek'));
+      fireEvent.press(view.getByLabelText('rideReviewPrevious'));
+      fireEvent.press(view.getByLabelText('rideReviewPrevious'));
+      await view.findByText('rideReviewPastEmptyTitle');
+      expect(
+        view.getByText(/rideReviewRangeCrossYear.*2026.*12\/28.*2027.*1\/3/)
+      ).toBeTruthy();
+      fireEvent.press(view.getByText('rideReviewPeriodYear'));
+      await view.findByText('rideReviewEmptyTitle');
+      expect(mockGetRides).toHaveBeenLastCalledWith(
+        Date.UTC(2027, 0, 1),
+        Date.UTC(2028, 0, 1)
+      );
+      expect(view.getByLabelText('rideReviewNext')).toBeDisabled();
+    });
+
+    it('同じ単位で連続して移動しても、前の集計や遅れて届いた結果を表示しない', async () => {
+      const ride = sampleRide(new Date('2026-11-10'));
+      let resolveDecember: (sessions: RideSessionWithStops[]) => void =
+        () => {};
+      mockGetRides
+        .mockResolvedValueOnce([sampleRide()])
+        .mockImplementationOnce(
+          () =>
+            new Promise<RideSessionWithStops[]>((resolve) => {
+              resolveDecember = resolve;
+            })
+        )
+        .mockResolvedValueOnce([ride]);
+      const view = renderScreen(true);
+      await view.findByTestId('ride-review-chart');
+      fireEvent.press(view.getByLabelText('rideReviewPrevious'));
+      expect(view.getByTestId('ride-review-loading')).toBeTruthy();
+      expect(view.getByText(/rideReviewRangeMonth.*2026.*12/)).toBeTruthy();
+      expect(view.queryByTestId('ride-review-chart')).toBeNull();
+      fireEvent.press(view.getByLabelText('rideReviewPrevious'));
+      await view.findByTestId('ride-review-chart');
+      await act(async () => {
+        resolveDecember([]);
+      });
+      expect(view.getByText(/rideReviewRangeMonth.*2026.*11/)).toBeTruthy();
+      expect(view.getByText('中央線快速')).toBeTruthy();
+    });
+
+    it('過去の期間で読み込みに失敗したら同じ期間を再試行する', async () => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      const view = renderScreen(true);
+      await view.findByText('rideReviewEmptyTitle');
+      mockGetRides.mockRejectedValueOnce(new Error('db'));
+      fireEvent.press(view.getByLabelText('rideReviewPrevious'));
+      await view.findByText('rideReviewLoadFailed');
+      expect(view.queryByText('rideReviewPastEmptyTitle')).toBeNull();
+      fireEvent.press(view.getByText('rideReviewReload'));
+      await view.findByText('rideReviewPastEmptyTitle');
+      expect(mockGetRides).toHaveBeenCalledTimes(3);
+      expect(mockGetRides).toHaveBeenLastCalledWith(
+        Date.UTC(2026, 11, 1),
+        Date.UTC(2027, 0, 1)
+      );
+    });
+
+    it('前月の地図を全画面で開いても同じ範囲の経路と凡例を表示する', async () => {
+      const ride = withCoordinates(sampleRide(new Date('2026-12-10')));
+      const view = renderScreen(true);
+      await view.findByText('rideReviewEmptyTitle');
+      mockGetRides.mockResolvedValueOnce([ride]).mockResolvedValueOnce([ride]);
+      fireEvent.press(view.getByLabelText('rideReviewPrevious'));
+      fireEvent.press(await view.findByTestId('ride-review-route-map-expand'));
+      expect(mockDispatch).toHaveBeenCalledWith({
+        type: 'NAVIGATE',
+        payload: {
+          name: 'RideRouteMap',
+          params: { period: 'month', pastStart: '2026-12-01' },
+        },
+      });
+      const map = render(<RideRouteMapScreen />);
+      await map.findByText('中央線快速');
+      expect(mockGetRides).toHaveBeenCalledTimes(3);
+      expect(mockGetRides).toHaveBeenLastCalledWith(
+        Date.UTC(2026, 11, 1),
+        Date.UTC(2027, 0, 1)
+      );
+      expect(map.getByText(/rideReviewRouteMapTitle.*2026.*12/)).toBeTruthy();
+    });
   });
 
   it('読み込みに失敗したら、エラーの文言を出す', async () => {

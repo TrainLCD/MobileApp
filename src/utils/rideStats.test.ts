@@ -3,6 +3,8 @@ import {
   getRidePeriodRange,
   MAX_STOP_GAP_MS,
   measureRide,
+  moveRidePeriod,
+  selectedRideRange,
   summarizeRides,
 } from './rideStats';
 
@@ -344,4 +346,26 @@ describe('summarizeRides', () => {
       [22, 5000, 1],
     ]);
   });
+});
+
+describe('moveRidePeriod', () => {
+  it.each([
+    ['week', '2027-01-04', '2026-12-28', '2027-01-04'],
+    ['month', '2024-03-31', '2024-02-01', '2024-03-01'],
+    ['month', '2027-01-31', '2026-12-01', '2027-01-01'],
+    ['year', '2025-12-31', '2024-01-01', '2025-01-01'],
+  ] as const)(
+    '%s の %s から1期間戻って現在まで進める',
+    (period, today, first, end) => {
+      const now = new Date(today);
+      const previous = moveRidePeriod({ period }, -1, now);
+      expect(previous).toEqual({ period, pastStart: first });
+      expect(selectedRideRange(previous, now)).toEqual({
+        start: new Date(first),
+        end: new Date(end),
+      });
+      expect(moveRidePeriod(previous, 1, now)).toEqual({ period });
+      expect(moveRidePeriod({ period }, 1, now)).toEqual({ period });
+    }
+  );
 });
