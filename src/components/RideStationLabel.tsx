@@ -43,15 +43,8 @@ const styles = StyleSheet.create({
   round: { width: 22, height: 22, borderRadius: 11, marginRight: 4 },
   square: { width: 20, height: 20, borderRadius: 3, marginRight: 5 },
   glyph: { fontWeight: 'bold', includeFontPadding: false, textAlign: 'center' },
-  // 数字だけのときは中央に残すため、行間は上段で詰める。
-  roundSymbol: { fontSize: 7.5, lineHeight: 7, marginBottom: -1 },
-  // 上端が欠けないように行高を6から8に広げ、上下の余白で文字と番号の位置を保つ。
-  squareSymbol: {
-    fontSize: 6.5,
-    lineHeight: 8,
-    marginTop: -1,
-    marginBottom: -2,
-  },
+  // 上端が欠けないように行高を確保し、数字が大きい角形は行間を少し広く取る。
+  symbol: { fontSize: 6.5, lineHeight: 10, marginTop: -2 },
   number: { lineHeight: 8 },
 });
 
@@ -258,8 +251,8 @@ export const useRideStationLabel = (
                   numberOfLines={1}
                   style={[
                     styles.glyph,
-                    round ? styles.roundSymbol : styles.squareSymbol,
-                    { color: ink },
+                    styles.symbol,
+                    { color: ink, marginBottom: round ? -3.5 : -3 },
                   ]}
                 >
                   {symbol}
