@@ -91,7 +91,7 @@ it.each(['card', 'fullscreen'] as const)(
     const numbers = view.getAllByTestId('ride-station-number');
     const pills = view.getAllByTestId('ride-station-pill');
     expect(numbers).toHaveLength(2);
-    expect(view.getByText('M')).toBeTruthy();
+    expect(view.getByText('M')).toHaveStyle({ marginBottom: -1 });
     expect(numbers[0]).toHaveStyle({
       width: 22,
       height: 22,
@@ -99,7 +99,7 @@ it.each(['card', 'fullscreen'] as const)(
       marginRight: 4,
     });
     expect(view.getByText('25')).toBeTruthy();
-    expect(view.getByText('JY')).toBeTruthy();
+    expect(view.getByText('JY')).toHaveStyle({ marginBottom: -1 });
     expect(numbers[1]).toHaveStyle({
       width: 20,
       height: 20,
@@ -122,6 +122,20 @@ it.each(['card', 'fullscreen'] as const)(
     ]);
   }
 );
+
+it('路線記号がない場合は行間を詰めず、駅番号だけを中央に置く', () => {
+  const station = { ...okachimachi, lineSymbol: null, stationNumber: '04' };
+  const view = render(
+    <LegacyRideRouteMapView
+      variant="card"
+      routes={{ ...routes, stations: [station] }}
+    />
+  );
+  const badge = view.getByTestId('ride-station-number');
+  expect(badge).toHaveStyle({ justifyContent: 'center' });
+  expect(badge.children).toHaveLength(1);
+  expect(view.getByText('04')).not.toHaveStyle({ marginBottom: -1 });
+});
 
 it.each([
   ['ios', 'card'],

@@ -43,7 +43,8 @@ const styles = StyleSheet.create({
   round: { width: 22, height: 22, borderRadius: 11, marginRight: 4 },
   square: { width: 20, height: 20, borderRadius: 3, marginRight: 5 },
   glyph: { fontWeight: 'bold', includeFontPadding: false, textAlign: 'center' },
-  symbol: { fontSize: 7.5, lineHeight: 7 },
+  // 数字だけのときは中央に残し、2段のときだけ文字の高さを保って行間を詰める。
+  symbol: { fontSize: 7.5, lineHeight: 7, marginBottom: -1 },
   number: { lineHeight: 8 },
 });
 
