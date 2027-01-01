@@ -2,7 +2,7 @@ import { act, render } from '@testing-library/react-native';
 import { Image } from 'expo-image';
 import { AppleMaps, GoogleMaps } from 'expo-maps';
 import { createStore, Provider } from 'jotai';
-import { Platform, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import MapView, { Marker } from 'react-native-maps';
 import { Path } from 'react-native-svg';
 import { captureRef, releaseCapture } from 'react-native-view-shot';
@@ -76,6 +76,24 @@ const layoutLabels = async (view: ReturnType<typeof render>) => {
   });
 };
 
+const expectNumberingStyle = (
+  view: ReturnType<typeof render>,
+  includeHiddenElements = false
+) => {
+  const options = { includeHiddenElements };
+  const symbol = { fontSize: 6.5, lineHeight: 10, marginTop: -2 };
+  expect(view.getByText('M', options)).toHaveStyle({
+    ...symbol,
+    marginBottom: -3.5,
+  });
+  expect(view.getByText('JY', options)).toHaveStyle({
+    ...symbol,
+    marginBottom: -3,
+  });
+  expect(view.getByText('25', options)).toHaveStyle({ fontSize: 8.5 });
+  expect(view.getByText('04', options)).toHaveStyle({ fontSize: 9 });
+};
+
 it.each(['card', 'fullscreen'] as const)(
   'iOS 16 の %s で丸形と角形を描き、駅番号のない駅名の両側は同じ余白にする',
   async (variant) => {
@@ -91,22 +109,19 @@ it.each(['card', 'fullscreen'] as const)(
     const numbers = view.getAllByTestId('ride-station-number');
     const pills = view.getAllByTestId('ride-station-pill');
     expect(numbers).toHaveLength(2);
-    expect(view.getByText('M')).toBeTruthy();
+    expectNumberingStyle(view);
     expect(numbers[0]).toHaveStyle({
       width: 22,
       height: 22,
       borderRadius: 11,
       marginRight: 4,
     });
-    expect(view.getByText('25')).toBeTruthy();
-    expect(view.getByText('JY')).toBeTruthy();
     expect(numbers[1]).toHaveStyle({
       width: 20,
       height: 20,
       borderRadius: 3,
       marginRight: 5,
     });
-    expect(view.getByText('04')).toBeTruthy();
     expect(pills[1]).toHaveStyle({ paddingLeft: 7 });
     expect(pills[2]).toHaveStyle({
       paddingLeft: 10,
@@ -122,6 +137,23 @@ it.each(['card', 'fullscreen'] as const)(
     ]);
   }
 );
+
+it('路線記号がない場合は行間を詰めず、駅番号だけを中央に置く', () => {
+  const station = { ...okachimachi, lineSymbol: null, stationNumber: '04' };
+  const view = render(
+    <LegacyRideRouteMapView
+      variant="card"
+      routes={{ ...routes, stations: [station] }}
+    />
+  );
+  const badge = view.getByTestId('ride-station-number');
+  expect(badge).toHaveStyle({ justifyContent: 'center' });
+  expect(badge.children).toHaveLength(1);
+  expect(view.getByText('04')).toHaveStyle({ fontSize: 9 });
+  const style = StyleSheet.flatten(view.getByText('04').props.style);
+  expect(style.marginTop).toBeUndefined();
+  expect(style.marginBottom).toBeUndefined();
+});
 
 it.each([
   ['ios', 'card'],
@@ -149,6 +181,7 @@ it.each([
         ? view.UNSAFE_getByType(AppleMaps.View).props.annotations
         : view.UNSAFE_getByType(GoogleMaps.View).props.markers;
     await layoutLabels(view);
+    expectNumberingStyle(view, true);
     expect(captureRef).toHaveBeenCalledTimes(3);
     expect(releaseCapture).toHaveBeenCalledTimes(3);
     expect(markers()[0]).toMatchObject({
