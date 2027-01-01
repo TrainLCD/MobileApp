@@ -34,10 +34,26 @@ export const formatRange = (
         range.end.getMonth(),
         range.end.getDate() - 1
       );
-      return translate('rideReviewRangeWeek', {
-        start: formatMonthDay(start),
-        end: formatMonthDay(lastDay),
-      });
+      if (start.getFullYear() !== lastDay.getFullYear()) {
+        return translate('rideReviewRangeCrossYear', {
+          startYear: start.getFullYear(),
+          start: formatMonthDay(start),
+          endYear: lastDay.getFullYear(),
+          end: formatMonthDay(lastDay),
+        });
+      }
+      return translate(
+        start.getMonth() === lastDay.getMonth()
+          ? 'rideReviewRangeWeek'
+          : 'rideReviewRangeCrossMonth',
+        {
+          year: start.getFullYear(),
+          month: start.getMonth() + 1,
+          day: start.getDate(),
+          endMonth: lastDay.getMonth() + 1,
+          endDay: lastDay.getDate(),
+        }
+      );
     }
     case 'month':
       return translate('rideReviewRangeMonth', {

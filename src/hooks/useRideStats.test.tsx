@@ -168,6 +168,30 @@ describe('useRideStats', () => {
     expect(prefectures).not.toHaveBeenCalled();
   });
 
+  it('過去の期間は境界で再読み込みせず、復帰後も同じ暦日で集計する', async () => {
+    jest.setSystemTime(new Date('2026-12-31T23:59:00Z'));
+    const { result } = renderHook(() =>
+      useRideStats({ period: 'month', pastStart: '2026-11-01' }, true)
+    );
+    await flushPromises();
+    await act(async () => {
+      jest.advanceTimersByTime(60000);
+    });
+    expect(mockGetRides).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      appStateHandler?.('active');
+    });
+    expect(mockGetRides).toHaveBeenCalledTimes(2);
+    expect(mockGetRides).toHaveBeenLastCalledWith(
+      at('2026-11-01'),
+      at('2026-12-01')
+    );
+    expect(result.current).toMatchObject({
+      status: 'ready',
+      range: { start: new Date('2026-11-01') },
+    });
+  });
+
   it('無効のときは読みに行かない', async () => {
     renderHook(() => useRideStats('month', false));
     await flushPromises();
