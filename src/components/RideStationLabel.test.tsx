@@ -91,22 +91,30 @@ it.each(['card', 'fullscreen'] as const)(
     const numbers = view.getAllByTestId('ride-station-number');
     const pills = view.getAllByTestId('ride-station-pill');
     expect(numbers).toHaveLength(2);
-    expect(view.getByText('M')).toHaveStyle({ marginBottom: -1 });
+    expect(view.getByText('M')).toHaveStyle({
+      fontSize: 7.5,
+      lineHeight: 7,
+      marginBottom: -1,
+    });
     expect(numbers[0]).toHaveStyle({
       width: 22,
       height: 22,
       borderRadius: 11,
       marginRight: 4,
     });
-    expect(view.getByText('25')).toBeTruthy();
-    expect(view.getByText('JY')).toHaveStyle({ marginBottom: -1 });
+    expect(view.getByText('25')).toHaveStyle({ fontSize: 8.5 });
+    expect(view.getByText('JY')).toHaveStyle({
+      fontSize: 6.5,
+      lineHeight: 6,
+      marginBottom: -1,
+    });
     expect(numbers[1]).toHaveStyle({
       width: 20,
       height: 20,
       borderRadius: 3,
       marginRight: 5,
     });
-    expect(view.getByText('04')).toBeTruthy();
+    expect(view.getByText('04')).toHaveStyle({ fontSize: 9 });
     expect(pills[1]).toHaveStyle({ paddingLeft: 7 });
     expect(pills[2]).toHaveStyle({
       paddingLeft: 10,
@@ -134,6 +142,7 @@ it('路線記号がない場合は行間を詰めず、駅番号だけを中央�
   const badge = view.getByTestId('ride-station-number');
   expect(badge).toHaveStyle({ justifyContent: 'center' });
   expect(badge.children).toHaveLength(1);
+  expect(view.getByText('04')).toHaveStyle({ fontSize: 9 });
   expect(view.getByText('04')).not.toHaveStyle({ marginBottom: -1 });
 });
 
@@ -163,6 +172,14 @@ it.each([
         ? view.UNSAFE_getByType(AppleMaps.View).props.annotations
         : view.UNSAFE_getByType(GoogleMaps.View).props.markers;
     await layoutLabels(view);
+    expect(view.getByText('JY', { includeHiddenElements: true })).toHaveStyle({
+      fontSize: 6.5,
+      lineHeight: 6,
+      marginBottom: -1,
+    });
+    expect(view.getByText('04', { includeHiddenElements: true })).toHaveStyle({
+      fontSize: 9,
+    });
     expect(captureRef).toHaveBeenCalledTimes(3);
     expect(releaseCapture).toHaveBeenCalledTimes(3);
     expect(markers()[0]).toMatchObject({
