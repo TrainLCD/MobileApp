@@ -172,8 +172,9 @@ export const useRideStationLabel = (
       : raw;
   const round = ROUND_SHAPES.has(station.lineSymbolShape ?? '');
   // 中央揃えなので上下の余白を同量増やすと、路線記号は動かず数字だけが下がる。
-  // iOS では文字が接するため 2pt 広げ、数字が大きい角形は丸形より 0.5pt 広く取る。
-  const symbolMargin = Platform.OS === 'ios' ? 0 : -2;
+  // Android は画面密度による丸めで上下の文字が接しないようにし、数字と枠の間にも余白を残す。
+  const symbolMargin =
+    Platform.OS === 'ios' ? 0 : Platform.OS === 'android' ? -0.5 : -2;
   const height = number ? NUMBERED_HEIGHT : 24;
   const radius = height / 2;
   const totalHeight = height + TIP_HEIGHT + 2 * PADDING;
@@ -263,6 +264,7 @@ export const useRideStationLabel = (
                     {
                       color: ink,
                       marginTop: symbolMargin,
+                      // 数字が大きい角形は丸形より行間を少し広く取る。
                       marginBottom: symbolMargin - (round ? 1.5 : 1),
                     },
                   ]}
