@@ -78,25 +78,37 @@ const layoutLabels = async (view: ReturnType<typeof render>) => {
 
 const expectNumberingStyle = (
   view: ReturnType<typeof render>,
+  os: 'ios' | 'android',
   includeHiddenElements = false
 ) => {
   const options = { includeHiddenElements };
-  const symbol = { fontSize: 6.5, lineHeight: 10, marginTop: -2 };
+  const symbol = {
+    fontSize: 6.5,
+    lineHeight: 10,
+    marginTop: os === 'ios' ? 0 : -2,
+  };
   expect(view.getByText('M', options)).toHaveStyle({
     ...symbol,
-    marginBottom: -3.5,
+    marginBottom: os === 'ios' ? -1.5 : -3.5,
   });
   expect(view.getByText('JY', options)).toHaveStyle({
     ...symbol,
-    marginBottom: -3,
+    marginBottom: os === 'ios' ? -1 : -3,
   });
-  expect(view.getByText('25', options)).toHaveStyle({ fontSize: 8.5 });
-  expect(view.getByText('04', options)).toHaveStyle({ fontSize: 9 });
+  expect(view.getByText('25', options)).toHaveStyle({
+    fontSize: 8.5,
+    lineHeight: 8,
+  });
+  expect(view.getByText('04', options)).toHaveStyle({
+    fontSize: 9,
+    lineHeight: 8,
+  });
 };
 
 it.each(['card', 'fullscreen'] as const)(
   'iOS 16 の %s で丸形と角形を描き、駅番号のない駅名の両側は同じ余白にする',
   async (variant) => {
+    Platform.OS = 'ios';
     const view = render(
       <LegacyRideRouteMapView variant={variant} routes={routes} />
     );
@@ -109,7 +121,7 @@ it.each(['card', 'fullscreen'] as const)(
     const numbers = view.getAllByTestId('ride-station-number');
     const pills = view.getAllByTestId('ride-station-pill');
     expect(numbers).toHaveLength(2);
-    expectNumberingStyle(view);
+    expectNumberingStyle(view, 'ios');
     expect(numbers[0]).toHaveStyle({
       width: 22,
       height: 22,
@@ -181,7 +193,7 @@ it.each([
         ? view.UNSAFE_getByType(AppleMaps.View).props.annotations
         : view.UNSAFE_getByType(GoogleMaps.View).props.markers;
     await layoutLabels(view);
-    expectNumberingStyle(view, true);
+    expectNumberingStyle(view, os, true);
     expect(captureRef).toHaveBeenCalledTimes(3);
     expect(releaseCapture).toHaveBeenCalledTimes(3);
     expect(markers()[0]).toMatchObject({

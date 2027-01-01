@@ -1,5 +1,10 @@
 import { useCallback, useId, useMemo, useState } from 'react';
-import { type LayoutChangeEvent, StyleSheet, View } from 'react-native';
+import {
+  type LayoutChangeEvent,
+  Platform,
+  StyleSheet,
+  View,
+} from 'react-native';
 import Svg, { Defs, FeGaussianBlur, Filter, Path } from 'react-native-svg';
 import { DARK_APP_COLORS, LIGHT_APP_COLORS } from '~/constants/colorScheme';
 import { ROUND_SHAPES } from '~/constants/numbering';
@@ -43,8 +48,8 @@ const styles = StyleSheet.create({
   round: { width: 22, height: 22, borderRadius: 11, marginRight: 4 },
   square: { width: 20, height: 20, borderRadius: 3, marginRight: 5 },
   glyph: { fontWeight: 'bold', includeFontPadding: false, textAlign: 'center' },
-  // 上端が欠けないように行高を確保し、数字が大きい角形は行間を少し広く取る。
-  symbol: { fontSize: 6.5, lineHeight: 10, marginTop: -2 },
+  // 路線記号の上端が欠けないように行高を確保する。
+  symbol: { fontSize: 6.5, lineHeight: 10 },
   number: { lineHeight: 8 },
 });
 
@@ -166,6 +171,9 @@ export const useRideStationLabel = (
       ? raw.slice(symbol.length).replace(/^-/, '')
       : raw;
   const round = ROUND_SHAPES.has(station.lineSymbolShape ?? '');
+  // 中央揃えなので上下の余白を同量増やすと、路線記号は動かず数字だけが下がる。
+  // iOS では文字が接するため 2pt 広げ、数字が大きい角形は丸形より 0.5pt 広く取る。
+  const symbolMargin = Platform.OS === 'ios' ? 0 : -2;
   const height = number ? NUMBERED_HEIGHT : 24;
   const radius = height / 2;
   const totalHeight = height + TIP_HEIGHT + 2 * PADDING;
@@ -252,7 +260,11 @@ export const useRideStationLabel = (
                   style={[
                     styles.glyph,
                     styles.symbol,
-                    { color: ink, marginBottom: round ? -3.5 : -3 },
+                    {
+                      color: ink,
+                      marginTop: symbolMargin,
+                      marginBottom: symbolMargin - (round ? 1.5 : 1),
+                    },
                   ]}
                 >
                   {symbol}
