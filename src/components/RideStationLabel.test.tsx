@@ -105,8 +105,9 @@ it.each(['card', 'fullscreen'] as const)(
     expect(view.getByText('25')).toHaveStyle({ fontSize: 8.5 });
     expect(view.getByText('JY')).toHaveStyle({
       fontSize: 6.5,
-      lineHeight: 6,
-      marginBottom: -1,
+      lineHeight: 8,
+      marginTop: -1,
+      marginBottom: -2,
     });
     expect(numbers[1]).toHaveStyle({
       width: 20,
@@ -174,8 +175,9 @@ it.each([
     await layoutLabels(view);
     expect(view.getByText('JY', { includeHiddenElements: true })).toHaveStyle({
       fontSize: 6.5,
-      lineHeight: 6,
-      marginBottom: -1,
+      lineHeight: 8,
+      marginTop: -1,
+      marginBottom: -2,
     });
     expect(view.getByText('04', { includeHiddenElements: true })).toHaveStyle({
       fontSize: 9,

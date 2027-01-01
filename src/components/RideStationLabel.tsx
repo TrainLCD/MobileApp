@@ -45,8 +45,13 @@ const styles = StyleSheet.create({
   glyph: { fontWeight: 'bold', includeFontPadding: false, textAlign: 'center' },
   // 数字だけのときは中央に残すため、行間は上段で詰める。
   roundSymbol: { fontSize: 7.5, lineHeight: 7, marginBottom: -1 },
-  // 小さい角形の枠では、幅の広い路線記号よりも駅番号を目立たせる。
-  squareSymbol: { fontSize: 6.5, lineHeight: 6, marginBottom: -1 },
+  // 上端が欠けないように行高を6から8に広げ、上下の余白で文字と番号の位置を保つ。
+  squareSymbol: {
+    fontSize: 6.5,
+    lineHeight: 8,
+    marginTop: -1,
+    marginBottom: -2,
+  },
   number: { lineHeight: 8 },
 });
 
