@@ -154,6 +154,19 @@ describe('Android の複数件配信', () => {
   });
   afterEach(() => jest.restoreAllMocks());
 
+  it.each([3000, null])(
+    '最新点の測位時刻が端末時計より1ms先でも、精度上限を超えなければ優先する（精度 %p）',
+    (accuracy) => {
+      const latest = fix(20001);
+      latest.coords.accuracy = accuracy;
+      handleLocationTaskBatch([latest, fix(19000)]);
+      expect(store.get(locationAtom)?.timestamp).toBe(20001);
+      expect(
+        getLocationDeliveryDiagnostics().recent.map((r) => r.outcome)
+      ).toEqual(['accepted', 'not-selected']);
+    }
+  );
+
   it('同時刻の精度上限ちょうどの点を選び、処理済みの watch を欠測扱いしない', () => {
     handleTrackingLocation(fix(10000), 'watch');
     handleLocationTaskBatch([fix(10000), fix(20000, 3000), fix(20000, 3001)]);

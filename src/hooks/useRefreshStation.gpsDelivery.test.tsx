@@ -260,6 +260,19 @@ it('接近圏を含むバッチが停車後に届くと、到着だけを一度�
   expect(requests).toEqual([[10, arrived]]);
 });
 
+it('端末時計より1ms先の停車点で到着し、再配信を待たずに一度だけ通知する', () => {
+  const { store, task, watch, requests, arrived } = ride();
+  const stopped = fix(1);
+  task(stopped.timestamp - 1, fix(-5), stopped);
+  expect(store.get(locationAtom)?.timestamp).toBe(stopped.timestamp);
+  expect(store.get(displayArrivedAtom)).toBe(true);
+  expect(store.get(stationAtom)?.id).toBe(2);
+  expect(requests).toEqual([[0.999, arrived]]);
+  watch(stopped);
+  expect(outcomes().at(-1)).toBe('rejectedAsDuplicate');
+  expect(requests).toEqual([[0.999, arrived]]);
+});
+
 it('初回のバッチがすでに停車点を含む場合も接近を遡って送らない', () => {
   const { task, requests, arrived } = ride();
   task(arrival + 10000, fix(-40), fix(1));

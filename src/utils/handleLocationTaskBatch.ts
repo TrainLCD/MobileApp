@@ -32,10 +32,16 @@ function selectIndex(locations: Location.LocationObject[]) {
     )
       candidate = i;
   }
-  if (candidate < 0 || candidate === latest) return latest;
-  return isNewTrackingLocation(locations[candidate].timestamp)
-    ? candidate
-    : latest;
+  // 鮮度の条件は代替点だけに適用する。端末時計とのずれで最新点を捨てない。
+  const accuracy = locations[latest].coords.accuracy;
+  if (
+    accuracy != null &&
+    accuracy > limit &&
+    candidate >= 0 &&
+    isNewTrackingLocation(locations[candidate].timestamp)
+  )
+    return candidate;
+  return latest;
 }
 
 export const handleLocationTaskBatch = (
