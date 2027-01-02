@@ -310,6 +310,7 @@ export const useRefreshStation = (): void => {
         guidance: {
           canGoForward,
           awaitingEta: !!departure?.etaDeparture,
+          skippedFix: !!location?.skippedFix && !autoModeEnabled,
           etaApproach: stopRef(stations, etaApproachStation),
           imuArrival: stopRef(stations, imuArrivalStation),
           next: stopRef(stations, nextStation),

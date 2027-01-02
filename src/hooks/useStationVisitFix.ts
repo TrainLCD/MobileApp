@@ -17,7 +17,9 @@ import { autoModeEnabledAtom } from '~/store/atoms/navigation';
 import {
   activeImuDepartureAtom,
   confirmedGpsRecoveryAtom,
+  displayArrivedAtom,
   selectedDirectionAtom,
+  stationAtom,
   stationsAtom,
 } from '~/store/atoms/station';
 import {
@@ -28,6 +30,7 @@ import { getEffectiveArrivalThreshold } from '~/utils/accuracyBonus';
 import { fixConfirmsEarlyStop } from '~/utils/imuStopRecovery';
 import getIsPass from '~/utils/isPass';
 import { memoizeLastCalls } from '~/utils/memoizeLastCalls';
+import { MIN_RAIL_MOVING_SPEED_MPS } from '~/utils/railStopSpeed';
 import {
   sameStop,
   stationVisitIndices,
@@ -146,6 +149,8 @@ export const useStationVisitFix = (record = false) => {
   const store = useStore();
   const fix = useAtomValue(locationAtom);
   const visit = useAtomValue(positionVisitAtom);
+  const current = useAtomValue(stationAtom);
+  const arrived = useAtomValue(displayArrivedAtom);
   const stations = useAtomValue(stationsAtom);
   const direction = useAtomValue(selectedDirectionAtom);
   const simulation = useAtomValue(autoModeEnabledAtom);
@@ -280,6 +285,45 @@ export const useStationVisitFix = (record = false) => {
         // Keep the revalidated candidate without counting the same fix twice.
         candidate = previous.candidate;
       }
+    }
+  }
+  // 出発駅ではまだ visit がない。停車中の粗い測位で両駅が誤差内に入り、
+  // 精度補正だけで両方の到着圏が重なったときは次駅を確定しない。
+  const accuracy = fix?.coords?.accuracy;
+  if (
+    !held &&
+    arrived &&
+    !simulation &&
+    !departure &&
+    !recovery &&
+    !recovered &&
+    fix &&
+    accuracy != null &&
+    arrivedThreshold != null &&
+    accuracy > arrivedThreshold &&
+    (fix.coords.speed ?? 0) < MIN_RAIL_MOVING_SPEED_MPS &&
+    current &&
+    nearest &&
+    next &&
+    sameStop(nearest, next) &&
+    !sameStop(current, nearest) &&
+    (nearest.line?.transportType ?? nearest.transportType) ===
+      TransportType.Rail &&
+    !getIsPass(current, fix.timestamp) &&
+    !getIsPass(nearest, fix.timestamp)
+  ) {
+    const from = point(current);
+    const to = point(nearest);
+    if (from && to) {
+      const distance = getDistance(fix.coords, to);
+      const overlap = Math.min(
+        accuracy,
+        getEffectiveArrivalThreshold(arrivedThreshold, accuracy, null)
+      );
+      held =
+        distance > arrivedThreshold &&
+        distance <= overlap &&
+        getDistance(fix.coords, from) <= overlap;
     }
   }
   const usable = held ? (previous?.usable ?? null) : fix;

@@ -2,6 +2,7 @@ use super::{
     Arrival, Deserialize, Effects, FRESH_MS, Fix, History, Notice, Outside, Point, STOP_SPEED,
     Stop, Warning,
 };
+const MOVING_SPEED: f64 = 5.;
 const GRACE_MS: f64 = 15_000.;
 
 #[derive(Deserialize)]
@@ -36,6 +37,8 @@ pub(super) struct Observation {
 pub(super) struct Guidance {
     pub(super) can_go_forward: bool,
     pub(super) awaiting_eta: bool,
+    #[serde(default)]
+    pub(super) skipped_fix: bool,
     pub(super) eta_approach: Option<Stop>,
     pub(super) imu_arrival: Option<Stop>,
     pub(super) targets: Vec<i64>,
@@ -75,9 +78,17 @@ impl History {
     fn notify(&mut self, input: &Observation, at: f64, effects: &mut Effects) {
         let g = &input.guidance;
         let gps = g.can_go_forward && effects.accept_fix;
-        let approach = g.eta_approach.or(input
-            .approach
-            .filter(|_| gps && effects.near && !g.awaiting_eta));
+        // Keep normal paired notices for the same stop. A dwell must not
+        // consume the next stop's approach, or replay a missed approach.
+        let dwelling = input.rail && !input.pass && self.arrived;
+        let approach = g.eta_approach.or(input.approach.filter(|s| {
+            gps && effects.near
+                && !g.awaiting_eta
+                && (!dwelling
+                    || (!g.skipped_fix
+                        && input.station == Some(*s)
+                        && self.notified.arrival != s.id))
+        }));
         let arrival = g
             .imu_arrival
             .or(input.station.filter(|_| gps && self.arrived));
@@ -196,11 +207,21 @@ impl History {
         }
         let within = point.within(center, input.radius);
         if input.rail && !input.pass {
-            let speed = fix.speed_at(if within && input.heartbeat {
-                input.receipt_ms
+            // An expired high-speed observation is still not a stopping
+            // position. Keep the normal freshness rule for departures.
+            let speed = if within
+                && !input.auto
+                && fix.speed.is_some_and(|v| v >= MOVING_SPEED)
+                && fix.timestamp.is_some_and(|t| t <= at)
+            {
+                fix.speed
             } else {
-                at
-            });
+                fix.speed_at(if within && input.heartbeat {
+                    input.receipt_ms
+                } else {
+                    at
+                })
+            };
             let distance = if within { 0. } else { point.distance(center) };
             let overlaps = !within
                 && input.imu_same_stop
@@ -224,7 +245,7 @@ impl History {
             {
                 // A moving train must not arrive merely because delivery stops.
                 if input.heartbeat
-                    && speed < 5.
+                    && speed < MOVING_SPEED
                     && let Some(timestamp) = fix.timestamp
                 {
                     let deadline = (timestamp + FRESH_MS).floor() + 1.;
