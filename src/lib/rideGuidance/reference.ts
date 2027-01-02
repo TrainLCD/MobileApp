@@ -85,10 +85,15 @@ function position(result: Decision, input: PositionInput, at: number): string {
     // ETA does not expand the GPS radius (#6950).
     const within = isPointWithinRadius(fix.point, center, radius);
     if (input.rail && !input.pass) {
-      const speed = speedAt(
-        fix,
-        within && input.heartbeat ? input.receiptMs : at
-      );
+      const speed =
+        within &&
+        !input.auto &&
+        fix.speed != null &&
+        fix.speed >= MIN_RAIL_MOVING_SPEED_MPS &&
+        fix.timestamp != null &&
+        fix.timestamp <= at
+          ? fix.speed
+          : speedAt(fix, within && input.heartbeat ? input.receiptMs : at);
       const distance = within ? 0 : getDistance(fix.point, center);
       const overlaps =
         !within &&
@@ -395,8 +400,17 @@ function notify(result: Decision, input: PositionInput, at: number) {
     warning,
   } = input.guidance;
   const gps = canGoForward && result.acceptFix;
+  const dwelling = input.rail && !input.pass && state.arrived;
+  const paired =
+    !input.guidance.skippedFix &&
+    input.station?.id === input.approach?.id &&
+    input.station?.index === input.approach?.index &&
+    state.notified.arrival !== input.approach?.id;
   const approach =
-    etaApproach ?? (gps && result.near && !awaitingEta ? input.approach : null);
+    etaApproach ??
+    (gps && result.near && !awaitingEta && (!dwelling || paired)
+      ? input.approach
+      : null);
   const arrival = imuArrival ?? (gps && state.arrived ? input.station : null);
   const sent = { ...state.notified };
   if (sent.wrong !== next?.id) sent.wrong = null;

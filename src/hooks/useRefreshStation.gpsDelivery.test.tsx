@@ -37,6 +37,7 @@ import {
   findStops,
   GPX_DIR,
   parseGpx,
+  type TrackPoint,
   toLocation,
   trackDistance,
   truthAt,
@@ -63,12 +64,15 @@ jest.mock('~/constants/location', () => ({
 const track = parseGpx(join(GPX_DIR, 'KeioSpecialExpress.gpx'));
 const stops = findStops(track).slice(0, 5);
 const arrival = stops[1].arriveAt;
-const fix = (seconds: number, accuracy = 10) => {
-  const point = truthAt(track, arrival + seconds * 1000);
+function sample(track: TrackPoint[], time: number, accuracy: number) {
+  const point = truthAt(track, time);
   const location = toLocation(point, accuracy);
   location.coords.speed = trackDistance(truthAt(track, point.t - 1000), point);
   return location;
-};
+}
+const fix = (seconds: number, accuracy = 10) =>
+  sample(track, arrival + seconds * 1000, accuracy);
+
 // 位置の採否と通知の要求時刻を記録する。OS の提示順や画面を描画した時刻は対象外。
 const originalOS = Platform.OS;
 beforeAll(setI18nConfig);
@@ -85,7 +89,12 @@ afterEach(() => {
   jest.clearAllMocks();
 });
 
-function ride(target = 2, points = stops.map((s) => s.anchor)) {
+function ride(
+  target = 2,
+  points = stops.map((s) => s.anchor),
+  baseline = arrival,
+  targets = [target]
+) {
   const { store } = appStore;
   const route = points.map(({ lat, lon }, i) =>
     createStation(i + 1, {
@@ -100,14 +109,14 @@ function ride(target = 2, points = stops.map((s) => s.anchor)) {
   store.set(selectedBoundAtom, route[route.length - 1]);
   store.set(selectedDirectionAtom, 'INBOUND');
   store.set(notifyState, {
-    targetStationIds: [target],
+    targetStationIds: targets,
     wrongDirectionNotifyEnabled: false,
   });
 
-  const clock = jest.spyOn(Date, 'now').mockReturnValue(track[0].t);
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(points[0].t);
   const requests: [number, string][] = [];
   jest.mocked(sendNotificationAsync).mockImplementation(async ({ body }) => {
-    requests.push([(Date.now() - arrival) / 1000, body]);
+    requests.push([(Date.now() - baseline) / 1000, body]);
   });
   renderHook(useRefreshStation, {
     wrapper: ({ children }) => <Provider store={store}>{children}</Provider>,
@@ -164,28 +173,74 @@ it('10秒ごとの watch で接近し、同じ測位の task 再配信では通�
   ]);
 });
 
+// dev (046b81eed) と比較した通常配信の到着時刻。最初の途中駅の停車開始を
+// 0秒として、途中4駅の到着状態と通知を別々に確認する。
+describe.each([
+  { file: 'KeioSpecialExpress', times: [10, 150, 450, 780] },
+  { file: 'KatamachiRapid', times: [7, 127, 297, 487] },
+  { file: 'SobuRapid', times: [2, 312, 702, 922] },
+])('$file', ({ file, times }) => {
+  const route = parseGpx(join(GPX_DIR, `${file}.gpx`));
+  const stations = findStops(route).slice(0, 5);
+  const start = stations[1].arriveAt;
+  it.each([10, 300])(
+    '10秒間隔で4駅分の到着時刻を維持し、停車中に次駅の接近を通知しない（精度%im）',
+    (accuracy) => {
+      const { store, watch, requests } = ride(
+        2,
+        stations.map((s) => s.anchor),
+        start,
+        [2, 3, 4, 5]
+      );
+      const arrivals: [number, number | undefined | null][] = [];
+      let dwelling = true;
+      for (let t = route[0].t; t <= stations[4].arriveAt + 10000; t += 10000) {
+        const count = requests.length;
+        watch(sample(route, t, accuracy));
+        const arrived = store.get(displayArrivedAtom);
+        if (arrived && !dwelling)
+          arrivals.push([(t - start) / 1000, store.get(stationAtom)?.id]);
+        if (arrived && dwelling) expect(requests).toHaveLength(count);
+        dwelling = arrived;
+      }
+      expect(arrivals).toEqual(times.map((t, i) => [t, i + 2]));
+      expect(requests).toHaveLength(8);
+      times.forEach((time, i) => {
+        const station = `Station${i + 2}`;
+        expect(requests[i * 2][1]).toBe(
+          translate('notificationApproaching', { station })
+        );
+        expect(requests[i * 2][0]).toBeLessThan(time);
+        expect(requests[i * 2 + 1]).toEqual([
+          time,
+          translate('notificationArrived', { station }),
+        ]);
+      });
+    }
+  );
+});
+
 it.each([10000, 10001])(
-  '到着圏内の同じ走行点でも受信時の古さで速度の扱いが変わる（%i ms）',
+  '到着圏内を高速走行中の測位は受信が遅れても到着に使わない（%i ms）',
   (delay) => {
     const { store, watch, requests, approach, arrived } = ride();
     const moving = fix(-10);
     expect(moving.coords.speed).toBeGreaterThan(1.5);
     watch(moving, moving.timestamp + delay);
     const at = (delay - 10000) / 1000;
-    expect(store.get(displayArrivedAtom)).toBe(delay > 10000);
-    expect(requests).toEqual(
-      delay === 10000
-        ? [[at, approach]]
-        : [
-            [at, approach],
-            [at, arrived],
-          ]
-    );
+    expect(store.get(displayArrivedAtom)).toBe(false);
+    expect(requests).toEqual([[at, approach]]);
+    watch(fix(10));
+    expect(store.get(displayArrivedAtom)).toBe(true);
+    expect(requests).toEqual([
+      [at, approach],
+      [10, arrived],
+    ]);
   }
 );
 
-it('接近圏を含むバッチが停車後に届くと、末尾の停車点で接近と到着を一緒に要求する', () => {
-  const { store, watch, task, requests, approach, arrived } = ride();
+it('接近圏を含むバッチが停車後に届くと、到着だけを一度要求する', () => {
+  const { store, watch, task, requests, arrived } = ride();
   watch(fix(-100));
   expect(requests).toEqual([]);
   task(arrival + 10000, fix(-40), fix(-10), fix(1));
@@ -198,32 +253,58 @@ it('接近圏を含むバッチが停車後に届くと、末尾の停車点で�
   expect(store.get(locationAtom)?.timestamp).toBe(arrival + 1000);
   expect(store.get(displayApproachingAtom)).toBe(false);
   expect(store.get(displayArrivedAtom)).toBe(true);
-  expect(requests).toEqual([
-    [10, approach],
-    [10, arrived],
-  ]);
+  expect(requests).toEqual([[10, arrived]]);
+  watch(fix(11));
+  expect(requests).toEqual([[10, arrived]]);
 });
 
-it('末尾が精度上限を超えると直前の良好な点は選外になり、遅れて届く watch も時刻で棄却する', () => {
+it('初回のバッチがすでに停車点を含む場合も接近を遡って送らない', () => {
+  const { task, requests, arrived } = ride();
+  task(arrival + 10000, fix(-40), fix(1));
+  expect(requests).toEqual([[10, arrived]]);
+});
+
+it.each([4.99, 5])(
+  '期限を過ぎた速度が %f m/s のとき、走行速度以上だけ到着を保留する',
+  (speed) => {
+    const { store, watch, requests, approach, arrived } = ride();
+    const point = fix(-10);
+    point.coords.speed = speed;
+    watch(point, point.timestamp + 10001);
+    expect(store.get(displayArrivedAtom)).toBe(speed < 5);
+    expect(requests).toEqual(
+      speed < 5
+        ? [
+            [0.001, approach],
+            [0.001, arrived],
+          ]
+        : [[0.001, approach]]
+    );
+  }
+);
+
+it('末尾が精度上限を超えた場合は直前の良好な点を採用し、watch と重複させない', () => {
   const { store, watch, task, requests, approach, arrived } = ride();
   watch(fix(-100));
   task(arrival, fix(-10), fix(0, 1501));
+  expect(store.get(locationAtom)?.timestamp).toBe(arrival - 10000);
+  expect(store.get(locationAccuracyOutlierAtom)).toBe(false);
+  expect(requests).toEqual([[0, approach]]);
   watch(fix(-10), arrival + 1000);
   watch(fix(0), arrival + 2000);
   expect(outcomes()).toEqual([
     'accepted',
+    'accepted',
     'not-selected',
-    'rejectedByAccuracy',
     'rejectedAsDuplicate',
-    'rejectedAsDuplicate',
+    'accepted',
   ]);
-  expect(store.get(locationAtom)?.timestamp).toBe(arrival - 100000);
-  expect(store.get(locationAccuracyOutlierAtom)).toBe(true);
-  expect(requests).toEqual([]);
+  expect(store.get(locationAtom)?.timestamp).toBe(arrival);
+  expect(store.get(displayArrivedAtom)).toBe(false);
   watch(fix(10));
   expect(store.get(locationAccuracyOutlierAtom)).toBe(false);
   expect(requests).toEqual([
-    [10, approach],
+    [0, approach],
     [10, arrived],
   ]);
 });
@@ -242,17 +323,14 @@ it('先に watch が接近点を受理していれば末尾の精度棄却後も
   ]);
 });
 
-it('末尾が古い再配信なら、時刻が新しい先頭も採用せず後続の watch で受理する', () => {
+it('末尾が古い再配信なら、時刻が新しい先頭を採用して後続の watch を除外する', () => {
   const { store, watch, task, requests, approach } = ride();
   watch(fix(-100));
   task(arrival - 40000, fix(-40), fix(-100));
-  expect(outcomes()).toEqual([
-    'accepted',
-    'not-selected',
-    'rejectedAsDuplicate',
-  ]);
-  expect(requests).toEqual([]);
+  expect(outcomes()).toEqual(['accepted', 'accepted', 'not-selected']);
+  expect(requests).toEqual([[-40, approach]]);
   watch(fix(-40));
+  expect(outcomes().at(-1)).toBe('rejectedAsDuplicate');
   expect(store.get(locationAtom)?.timestamp).toBe(arrival - 40000);
   expect(requests).toEqual([[-40, approach]]);
 });
@@ -267,29 +345,68 @@ const shortSection = [
 it.each([10, 300])(
   '約300mの短い駅間で前駅に停車中の通知と表示を区別する（精度%im）',
   (accuracy) => {
-    const { store, watch, requests, approach } = ride(2, shortSection);
+    const { store, watch, requests, approach, arrived } = ride(2, shortSection);
     const location = toLocation(origin, accuracy);
     location.coords.speed = 0;
     watch(location);
     expect(store.get(stationAtom)?.id).toBe(1);
     expect(store.get(displayArrivedAtom)).toBe(true);
     expect(store.get(displayApproachingAtom)).toBe(false);
-    expect(requests).toEqual(
-      accuracy === 10 ? [] : [[(origin.t - arrival) / 1000, approach]]
+    expect(requests).toEqual([]);
+    // 前駅では通知済みにしない。発車後に接近し、続いて停車する。
+    const moving = toLocation(
+      { ...origin, lat: origin.lat + 0.0018, t: origin.t + 20000 },
+      10
     );
+    moving.coords.speed = 8;
+    watch(moving);
+    expect(store.get(displayApproachingAtom)).toBe(true);
+    const stopped = toLocation({ ...shortSection[1], t: origin.t + 30000 }, 10);
+    stopped.coords.speed = 0;
+    watch(stopped);
+    expect(store.get(stationAtom)?.id).toBe(2);
+    const at = (origin.t - arrival) / 1000;
+    expect(requests).toEqual([
+      [at + 20, approach],
+      [at + 30, arrived],
+    ]);
   }
 );
 
-it('短い駅間で最初の測位を約180m先にずらすと次駅の到着圏にも入る', () => {
+it('短い駅間で両駅の補正圏が重なったら、次駅を特定できるまで保留する', () => {
   const { store, watch, requests, approach, arrived } = ride(2, shortSection);
   const displaced = toLocation({ ...origin, lat: origin.lat + 0.00162 }, 300);
   displaced.coords.speed = 0;
   watch(displaced);
-  const at = (origin.t - arrival) / 1000;
+  expect(store.get(stationAtom)?.id).toBe(1);
+  expect(store.get(displayArrivedAtom)).toBe(true);
+  expect(requests).toEqual([]);
+  const stopped = toLocation({ ...shortSection[1], t: origin.t + 10000 }, 10);
+  stopped.coords.speed = 0;
+  watch(stopped);
+  const at = (stopped.timestamp - arrival) / 1000;
   expect(store.get(stationAtom)?.id).toBe(2);
   expect(requests).toEqual([
     [at, approach],
     [at, arrived],
+  ]);
+});
+
+it('短い駅間でも走行速度の測位では停車を引き延ばさず、その後の到着を通知する', () => {
+  const { store, watch, requests, approach, arrived } = ride(2, shortSection);
+  const moving = toLocation({ ...origin, lat: origin.lat + 0.00162 }, 300);
+  moving.coords.speed = 5;
+  watch(moving);
+  expect(store.get(displayArrivedAtom)).toBe(false);
+  expect(store.get(displayApproachingAtom)).toBe(true);
+  const stopped = toLocation({ ...shortSection[1], t: origin.t + 10000 }, 10);
+  stopped.coords.speed = 0;
+  watch(stopped);
+  expect(store.get(stationAtom)?.id).toBe(2);
+  const at = (origin.t - arrival) / 1000;
+  expect(requests).toEqual([
+    [at, approach],
+    [at + 10, arrived],
   ]);
 });
 

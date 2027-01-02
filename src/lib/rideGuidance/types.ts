@@ -89,6 +89,7 @@ export type PositionInput = {
   guidance: {
     canGoForward: boolean;
     awaitingEta: boolean;
+    skippedFix?: boolean;
     etaApproach: Stop | null;
     imuArrival: Stop | null;
     targets: number[];

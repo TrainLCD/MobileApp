@@ -141,6 +141,7 @@ impl Fields<'_> {
             guidance: Guidance {
                 can_go_forward: self.flag()?,
                 awaiting_eta: self.flag()?,
+                skipped_fix: self.flag()?,
                 eta_approach: self.stop()?,
                 imu_arrival: self.stop()?,
                 next: self.stop()?,

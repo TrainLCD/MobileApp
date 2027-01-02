@@ -146,3 +146,39 @@ it('走行位置を先に受け取っても通常バッチ末尾の停車位置�
   expect(store.get(locationAtom)?.timestamp).toBe(stopped.timestamp);
   expect(acceptTrainLCDMovingFix.mock.calls).toEqual([['recovery-2']]);
 });
+
+describe('Android の複数件配信', () => {
+  beforeEach(() => {
+    Platform.OS = 'android';
+    jest.spyOn(Date, 'now').mockReturnValue(20000);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('同時刻の精度上限ちょうどの点を選び、処理済みの watch を欠測扱いしない', () => {
+    handleTrackingLocation(fix(10000), 'watch');
+    handleLocationTaskBatch([fix(10000), fix(20000, 3000), fix(20000, 3001)]);
+    expect(store.get(locationAtom)?.timestamp).toBe(20000);
+    expect(store.get(locationAtom)?.skippedFix).toBeUndefined();
+    expect(
+      getLocationDeliveryDiagnostics().recent.map((r) => r.outcome)
+    ).toEqual(['accepted', 'not-selected', 'accepted', 'not-selected']);
+  });
+
+  it.each([fix(9999), fix(10001, 3001)])(
+    '古い点や上限超過の点で代替せず最新点の棄却を記録する（%j）',
+    (other) => {
+      handleLocationTaskBatch([other, fix(20000, 3001)]);
+      expect(store.get(locationAtom)).toBeNull();
+      expect(
+        getLocationDeliveryDiagnostics().recent.map((r) => r.outcome)
+      ).toEqual(['not-selected', 'rejectedByAccuracy']);
+    }
+  );
+
+  it('時刻が欠けた末尾を除外し、精度不明の点は共通入口で判定する', () => {
+    const sample = fix(20000);
+    sample.coords.accuracy = null;
+    handleLocationTaskBatch([sample, fix(Number.NaN)]);
+    expect(store.get(locationAtom)?.timestamp).toBe(20000);
+  });
+});
