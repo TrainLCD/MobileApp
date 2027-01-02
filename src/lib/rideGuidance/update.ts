@@ -151,6 +151,7 @@ export function sendUpdate(
         a.etaStart,
         g.canGoForward,
         g.awaitingEta,
+        !!g.skippedFix,
         g.etaApproach != null,
         g.etaApproach?.id,
         g.etaApproach?.index,

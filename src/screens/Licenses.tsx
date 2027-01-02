@@ -3,7 +3,6 @@ import { useNavigation } from '@react-navigation/native';
 import { useAtomValue } from 'jotai';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
-  Linking,
   Platform,
   Animated as RNAnimated,
   StyleSheet,
@@ -21,6 +20,7 @@ import { isLEDThemeAtom } from '~/store/atoms/theme';
 import { translate } from '~/translation';
 import { getActionSheetColorOptions } from '~/utils/actionSheetColors';
 import { isDevApp } from '~/utils/isDevApp';
+import { openExternalLink } from '~/utils/openExternalLink';
 
 type ExternalLicenseId =
   | 'ekidata_jp'
@@ -404,14 +404,14 @@ const Licenses: React.FC = () => {
           },
           (selectedIndex) => {
             if (selectedIndex === 0) {
-              Linking.openURL(item.href);
+              void openExternalLink(item.href);
             } else if (selectedIndex === 1) {
-              Linking.openURL(licenseUrl);
+              void openExternalLink(licenseUrl);
             }
           }
         );
       } else {
-        Linking.openURL(item.href);
+        void openExternalLink(item.href);
       }
     },
     [actionSheetColors, navigation, showActionSheetWithOptions]

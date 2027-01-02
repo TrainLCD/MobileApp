@@ -49,10 +49,18 @@ export const stationVisitFixTimeAtom = atom((get) => {
   const fix = get(locationAtom);
   const previous = get(lastStationVisitFixAtom);
   if (
-    fix &&
-    previous?.visit &&
-    previous.visit === get(positionVisitAtom) &&
-    !get(autoModeEnabledAtom) &&
+    !fix ||
+    !previous ||
+    previous.visit !== get(positionVisitAtom) ||
+    get(autoModeEnabledAtom)
+  )
+    return fix?.timestamp ?? null;
+
+  // 初回の訪問を確定する前は、実際に保留した測位だけを除外する。
+  if (!previous.visit)
+    return previous.fix === fix && previous.held ? null : fix.timestamp;
+
+  if (
     (previous.visit.station.line?.transportType ??
       previous.visit.station.transportType) === TransportType.Rail &&
     !getIsPass(previous.visit.station, previous.visit.timestamp) &&
@@ -62,5 +70,5 @@ export const stationVisitFixTimeAtom = atom((get) => {
         fix.timestamp <= previous.fix.timestamp)
   )
     return null;
-  return fix?.timestamp ?? null;
+  return fix.timestamp;
 });

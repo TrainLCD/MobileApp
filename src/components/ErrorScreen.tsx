@@ -1,5 +1,4 @@
 import { StackActions, useNavigation } from '@react-navigation/native';
-import * as Linking from 'expo-linking';
 import { useAtomValue } from 'jotai';
 import React, { useCallback } from 'react';
 import { StyleSheet, TouchableOpacity, View } from 'react-native';
@@ -8,6 +7,7 @@ import { STATUS_URL } from '~/constants';
 import { useAppColors } from '~/providers/AppColorsProvider';
 import { isLEDThemeAtom } from '~/store/atoms/theme';
 import { translate } from '~/translation';
+import { openExternalLink } from '~/utils/openExternalLink';
 import { RFValue } from '~/utils/rfValue';
 import Typography from './Typography';
 
@@ -63,7 +63,7 @@ const ErrorScreen: React.FC<Props> = ({
   showStatus,
   isFetching,
 }: Props) => {
-  const openStatusPage = useCallback(() => Linking.openURL(STATUS_URL), []);
+  const openStatusPage = useCallback(() => openExternalLink(STATUS_URL), []);
   const navigation = useNavigation();
   const handleToStationSearch = useCallback(
     () =>
