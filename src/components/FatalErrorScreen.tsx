@@ -1,5 +1,5 @@
 // ErrorScreenのnavigationない版
-import * as Linking from 'expo-linking';
+import * as ExpoLinking from 'expo-linking';
 import * as SplashScreen from 'expo-splash-screen';
 import type React from 'react';
 import { useCallback, useEffect } from 'react';
@@ -8,6 +8,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import Typography from '~/components/Typography';
 import { showDialog } from '~/utils/dialogPresentation';
 import { isDevApp } from '~/utils/isDevApp';
+import { openExternalLink } from '~/utils/openExternalLink';
 import { STATUS_URL } from '../constants';
 import { translate } from '../translation';
 import { RFValue } from '../utils/rfValue';
@@ -75,7 +76,10 @@ const FatalErrorScreen: React.FC<Props> = ({
     });
   }, []);
 
-  const openStatusPage = useCallback(() => Linking.openURL(STATUS_URL), []);
+  const openStatusPage = useCallback(
+    () => openExternalLink(STATUS_URL, ExpoLinking),
+    []
+  );
   const showStacktrace = useCallback(() => {
     if (!isDevApp || !stacktrace) {
       return;
