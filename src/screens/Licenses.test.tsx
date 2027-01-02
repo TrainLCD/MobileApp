@@ -1,9 +1,13 @@
-import { fireEvent, render } from '@testing-library/react-native';
+import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import { FlatList, Linking, Platform } from 'react-native';
 import { isClip } from 'react-native-app-clip';
+import { showDialog } from '~/utils/dialogPresentation';
 import Licenses from './Licenses';
 
 const mockNavigate = jest.fn();
+const mockShowActionSheet = jest.fn();
+
+jest.mock('~/utils/dialogPresentation', () => ({ showDialog: jest.fn() }));
 
 jest.mock('~/utils/isDevApp', () => ({
   isDevApp: false,
@@ -14,7 +18,7 @@ jest.mock('@react-navigation/native', () => ({
 }));
 
 jest.mock('@expo/react-native-action-sheet', () => ({
-  useActionSheet: () => ({ showActionSheetWithOptions: jest.fn() }),
+  useActionSheet: () => ({ showActionSheetWithOptions: mockShowActionSheet }),
 }));
 
 jest.mock('react-native-app-clip', () => ({
@@ -40,6 +44,7 @@ const setPlatformOS = (os: typeof Platform.OS) => {
 
 describe('Licenses', () => {
   afterEach(() => {
+    jest.restoreAllMocks();
     jest.clearAllMocks();
     mockedIsClip.mockReturnValue(false);
     setPlatformOS(originalPlatformOS);
@@ -86,14 +91,66 @@ describe('Licenses', () => {
     (os) => {
       setPlatformOS(os);
       const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
-      try {
-        const screen = render(<Licenses />);
-        fireEvent.press(screen.getByText('busDataSources'));
-        expect(mockNavigate).toHaveBeenCalledWith('BusDataLicenses');
+      const screen = render(<Licenses />);
+      fireEvent.press(screen.getByText('busDataSources'));
+      expect(mockNavigate).toHaveBeenCalledWith('BusDataLicenses');
+      expect(open).not.toHaveBeenCalled();
+    }
+  );
+
+  it('駅データ.jp は選択シートを出さずに直接開く', async () => {
+    const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+    const screen = render(<Licenses />);
+    await fireEvent.press(screen.getByText('ekidatajp'));
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledWith('https://www.ekidata.jp/');
+    expect(mockShowActionSheet).not.toHaveBeenCalled();
+    expect(showDialog).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['ekidatajp', undefined, 'https://www.ekidata.jp/'],
+    ['toei', 0, 'https://www.kotsu.metro.tokyo.jp/'],
+    ['toei', 1, 'https://creativecommons.org/licenses/by/4.0/'],
+  ] as const)(
+    'Android で %s（選択 %s）を開けないときにエラーを表示する',
+    async (title, index, url) => {
+      setPlatformOS('android');
+      const open = jest
+        .spyOn(Linking, 'openURL')
+        .mockRejectedValueOnce(new Error('No Activity found to handle Intent'));
+      const screen = render(<Licenses />);
+      fireEvent.press(screen.getByText(title));
+      if (index !== undefined) {
         expect(open).not.toHaveBeenCalled();
-      } finally {
-        open.mockRestore();
+        const [options, select] = mockShowActionSheet.mock.calls[0];
+        expect(options.options).toEqual(['toei', 'ccby', 'cancel']);
+        select(index);
       }
+
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(open).toHaveBeenCalledWith(url);
+      await waitFor(() =>
+        expect(showDialog).toHaveBeenCalledWith(
+          'errorTitle',
+          'failedToOpenLink'
+        )
+      );
+      expect(showDialog).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each([2, undefined])(
+    '選択を取り消した場合（%s）は何も開かない',
+    (index) => {
+      const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+      const screen = render(<Licenses />);
+      fireEvent.press(screen.getByText('toei'));
+      const [options, select] = mockShowActionSheet.mock.calls[0];
+      expect(options.cancelButtonIndex).toBe(2);
+      select(index);
+      expect(open).not.toHaveBeenCalled();
+      expect(showDialog).not.toHaveBeenCalled();
     }
   );
 

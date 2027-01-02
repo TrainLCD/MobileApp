@@ -5,7 +5,6 @@ import { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
-  Linking,
   Pressable,
   StyleSheet,
   TextInput,
@@ -20,18 +19,10 @@ import { GET_BUS_DATA_LICENSES } from '~/lib/graphql/queries';
 import { useAppColors } from '~/providers/AppColorsProvider';
 import { isLEDThemeAtom } from '~/store/atoms/theme';
 import { translate } from '~/translation';
-import { showDialog } from '~/utils/dialogPresentation';
+import { openExternalLink } from '~/utils/openExternalLink';
 
 const normalize = (value: string) =>
   value.normalize('NFKC').toLowerCase().trim();
-
-const openLink = async (url: string) => {
-  try {
-    await Linking.openURL(url);
-  } catch {
-    showDialog(translate('errorTitle'), translate('failedToOpenLink'));
-  }
-};
 
 const BusDataLicenses = () => {
   const navigation = useNavigation();
@@ -146,7 +137,7 @@ const BusDataLicenses = () => {
               <View style={[styles.row, { borderColor }]}>
                 <Pressable
                   accessibilityRole="link"
-                  onPress={() => openLink(item.sourceUrl)}
+                  onPress={() => openExternalLink(item.sourceUrl)}
                   style={styles.action}
                 >
                   <Typography style={[styles.name, styles.link]}>
@@ -159,7 +150,7 @@ const BusDataLicenses = () => {
                 {licenseUrl ? (
                   <Pressable
                     accessibilityRole="link"
-                    onPress={() => openLink(licenseUrl)}
+                    onPress={() => openExternalLink(licenseUrl)}
                     style={styles.action}
                   >
                     <Typography style={styles.link}>{item.license}</Typography>

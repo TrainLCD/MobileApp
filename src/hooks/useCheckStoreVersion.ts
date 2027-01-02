@@ -1,9 +1,10 @@
 import { useSetAtom } from 'jotai';
 import { useCallback, useEffect } from 'react';
-import { Linking, Platform } from 'react-native';
+import { Platform } from 'react-native';
 import VersionCheck from 'react-native-version-check';
 import { APP_STORE_URL, GOOGLE_PLAY_URL } from '~/constants';
 import navigationState from '~/store/atoms/navigation';
+import { openExternalLink } from '~/utils/openExternalLink';
 import { translate } from '../translation';
 import { showDialogWhilePresenting } from '../utils/dialogPresentation';
 
@@ -20,9 +21,7 @@ export const useCheckStoreVersion = (): void => {
         {
           text: translate('update'),
           style: 'destructive',
-          onPress: () => {
-            Linking.openURL(storeURL);
-          },
+          onPress: () => openExternalLink(storeURL),
         },
       ]
     );
