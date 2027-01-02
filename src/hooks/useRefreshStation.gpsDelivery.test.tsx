@@ -42,6 +42,7 @@ import {
   trackDistance,
   truthAt,
 } from '~/utils/test/gpxTrack';
+import { useEtaAnchor } from './useEtaAnchor';
 import { useRefreshStation } from './useRefreshStation';
 
 jest.mock('~/utils/native/ios/sensitiveNotificationMoudle', () => ({
@@ -86,6 +87,7 @@ beforeEach(() => {
 afterEach(() => {
   Platform.OS = originalOS;
   jest.restoreAllMocks();
+  jest.useRealTimers();
   jest.clearAllMocks();
 });
 
@@ -390,6 +392,31 @@ it('短い駅間で両駅の補正圏が重なったら、次駅を特定でき�
     [at, approach],
     [at, arrived],
   ]);
+});
+
+it('出発駅で保留した測位では停車時刻を記録せず、次の確かな測位で ETA を更新する', () => {
+  jest.useFakeTimers();
+  const { store, watch } = ride(2, shortSection);
+  renderHook(useEtaAnchor, {
+    wrapper: ({ children }) => <Provider store={store}>{children}</Provider>,
+  });
+  const displaced = toLocation({ ...origin, lat: origin.lat + 0.00162 }, 300);
+  displaced.coords.speed = 0;
+  watch(displaced);
+  expect(store.get(displayArrivedAtom)).toBe(true);
+  expect(store.get(stationAtom)?.id).toBe(1);
+  expect(store.get(etaAnchorAtom)).toBeNull();
+  act(() => jest.advanceTimersByTime(5000));
+  expect(store.get(etaAnchorAtom)).toBeNull();
+
+  const stopped = toLocation({ ...shortSection[1], t: origin.t + 10000 }, 10);
+  stopped.coords.speed = 0;
+  watch(stopped);
+  expect(store.get(etaAnchorAtom)).toMatchObject({
+    kind: 'AT_STATION',
+    stationId: 2,
+    observedAtMs: stopped.timestamp,
+  });
 });
 
 it('短い駅間でも走行速度の測位では停車を引き延ばさず、その後の到着を通知する', () => {
