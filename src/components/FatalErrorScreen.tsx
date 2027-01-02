@@ -1,5 +1,4 @@
 // ErrorScreenのnavigationない版
-import * as ExpoLinking from 'expo-linking';
 import * as SplashScreen from 'expo-splash-screen';
 import type React from 'react';
 import { useCallback, useEffect } from 'react';
@@ -76,10 +75,7 @@ const FatalErrorScreen: React.FC<Props> = ({
     });
   }, []);
 
-  const openStatusPage = useCallback(
-    () => openExternalLink(STATUS_URL, ExpoLinking),
-    []
-  );
+  const openStatusPage = useCallback(() => openExternalLink(STATUS_URL), []);
   const showStacktrace = useCallback(() => {
     if (!isDevApp || !stacktrace) {
       return;

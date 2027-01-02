@@ -1,5 +1,4 @@
 import { StackActions, useNavigation } from '@react-navigation/native';
-import * as ExpoLinking from 'expo-linking';
 import { useAtomValue } from 'jotai';
 import React, { useCallback } from 'react';
 import { StyleSheet, TouchableOpacity, View } from 'react-native';
@@ -64,10 +63,7 @@ const ErrorScreen: React.FC<Props> = ({
   showStatus,
   isFetching,
 }: Props) => {
-  const openStatusPage = useCallback(
-    () => openExternalLink(STATUS_URL, ExpoLinking),
-    []
-  );
+  const openStatusPage = useCallback(() => openExternalLink(STATUS_URL), []);
   const navigation = useNavigation();
   const handleToStationSearch = useCallback(
     () =>
